@@ -144,6 +144,28 @@ export const jobCancelMessageSchema = z.object({
 });
 export type JobCancelMessage = z.infer<typeof jobCancelMessageSchema>;
 
+/** One-shot, short-lived on-demand VNC session pushed from the portal. */
+export const remoteSessionStartSchema = z.object({
+  id: z.string().min(1),
+  relayUrl: z.string().url(),
+  token: z.string().min(1),
+  expiresAt: z.string().min(1),
+});
+export type RemoteSessionStart = z.infer<typeof remoteSessionStartSchema>;
+
+export const remoteSessionMessageSchema = z.object({
+  type: z.literal("remote_session"),
+  session: remoteSessionStartSchema,
+});
+
+export const remoteSessionStatusMessageSchema = z.object({
+  type: z.literal("remote_session_status"),
+  sessionId: z.string().min(1),
+  status: z.enum(["started", "failed"]),
+  message: z.string().max(500).optional(),
+});
+export type RemoteSessionStatusMessage = z.infer<typeof remoteSessionStatusMessageSchema>;
+
 export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("job"),
@@ -157,6 +179,7 @@ export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   jobCancelMessageSchema,
   softwareMessageSchema,
   monitoringPolicyMessageSchema,
+  remoteSessionMessageSchema,
 ]);
 export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
 
@@ -216,6 +239,7 @@ export const agentToServerMessageSchema = z.discriminatedUnion("type", [
   agentOutputMessageSchema,
   agentExitMessageSchema,
   softwareStatusMessageSchema,
+  remoteSessionStatusMessageSchema,
 ]);
 export type AgentToServerMessage = z.infer<typeof agentToServerMessageSchema>;
 

@@ -8,6 +8,7 @@
     "build": "pnpm --filter @rmm/web build",
     "deploy": "pnpm stage:agent && pnpm --filter @rmm/web run deploy",
     "stage:agent": "node scripts/stage-agent.mjs",
+    "stage:govnc": "node scripts/stage-govnc.mjs",
     "preview": "pnpm --filter @rmm/web preview",
     "test": "pnpm --filter @rmm/protocol test && pnpm --filter @rmm/web test",
     "test:all": "pnpm test && pnpm agent:test",

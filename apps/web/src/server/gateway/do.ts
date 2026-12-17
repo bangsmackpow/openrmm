@@ -7,6 +7,8 @@ import {
   type GatewayEvent,
   type JobView,
   type ProtocolJob,
+  type RemoteSessionStart,
+  type RemoteSessionStatusMessage,
   type SoftwareApp,
   type SoftwareStatusMessage,
   type SoftwareView,
@@ -135,6 +137,53 @@ export class Gateway extends DurableObject<Env> {
     server.serializeAttachment(attachment);
     this.ctx.acceptWebSocket(server);
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** RPC: ask an online agent to start an on-demand remote VNC session. */
+  async startRemoteSession(session: RemoteSessionStart & { deviceId: string; tenantId: string }): Promise<{ delivered: boolean }> {
+    const target = this.findAgentSocket(session.deviceId, session.tenantId);
+    if (!target) return { delivered: false };
+    try {
+      target.send(
+        JSON.stringify({
+          type: "remote_session",
+          session: {
+            id: session.id,
+            relayUrl: session.relayUrl,
+            token: session.token,
+            expiresAt: session.expiresAt,
+          },
+        }),
+      );
+      return { delivered: true };
+    } catch {
+      return { delivered: false };
+    }
+  }
+
+  private async handleRemoteSessionStatus(att: AgentAttachment, msg: RemoteSessionStatusMessage): Promise<void> {
+    if (msg.status === "failed") {
+      const now = isoNow();
+      try {
+        await this.env.DB.prepare(
+          `UPDATE remote_sessions
+              SET status = 'failed', ended_at = COALESCE(ended_at, ?), ended_reason = COALESCE(ended_reason, ?)
+            WHERE id = ? AND tenant_id = ? AND status NOT IN ('ended', 'expired', 'failed')`,
+        )
+          .bind(now, (msg.message ?? "Agent failed to start remote session.").slice(0, 300), msg.sessionId, att.tenantId)
+          .run();
+      } catch (error) {
+        console.warn("Gateway: failed to record remote session failure", error);
+      }
+      try {
+        await this.env.REMOTE_SESSION.get(this.env.REMOTE_SESSION.idFromName(msg.sessionId)).endSession(
+          msg.sessionId,
+          "agent_failed",
+        );
+      } catch {
+        // DO may not exist if the session failed before connecting.
+      }
+    }
   }
 
   /** RPC: push a job to a connected agent. Returns delivered=false when offline. */
@@ -290,6 +339,10 @@ export class Gateway extends DurableObject<Env> {
     }
     if (msg.type === "software_status") {
       await this.handleSoftwareStatus(att, msg);
+      return;
+    }
+    if (msg.type === "remote_session_status") {
+      await this.handleRemoteSessionStatus(att, msg);
       return;
     }
 

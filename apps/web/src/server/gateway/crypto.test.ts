@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { mintRealtimeTicket, randomToken, sha256Hex, timingSafeEqualText, verifyRealtimeTicket } from "./crypto";
+import {
+  mintRealtimeTicket,
+  mintRemoteTicket,
+  randomToken,
+  sha256Hex,
+  timingSafeEqualText,
+  verifyRealtimeTicket,
+  verifyRemoteTicket,
+} from "./crypto";
 
 describe("realtime tickets", () => {
   const secret = "test-secret-that-is-long-enough-for-hmac";
@@ -31,6 +39,26 @@ describe("realtime tickets", () => {
     const claims = await verifyRealtimeTicket(secret, ticket);
     expect(claims).not.toBeNull();
     expect(await verifyRealtimeTicket(secret, ticket, claims!.exp + 1)).toBeNull();
+  });
+});
+
+describe("remote session tickets", () => {
+  const secret = "test-secret-that-is-long-enough-for-hmac";
+
+  it("round-trips remote session claims and rejects realtime tickets", async () => {
+    const ticket = await mintRemoteTicket(
+      secret,
+      { sessionId: "rem_1", tenantId: "tenant_1", userId: "user_1" },
+      300,
+    );
+    const claims = await verifyRemoteTicket(secret, ticket);
+    expect(claims?.sessionId).toBe("rem_1");
+    expect(claims?.tenantId).toBe("tenant_1");
+    expect(claims?.userId).toBe("user_1");
+
+    const realtime = await mintRealtimeTicket(secret, { tenantId: "tenant_1", userId: "user_1" });
+    expect(await verifyRemoteTicket(secret, realtime)).toBeNull();
+    expect(await verifyRealtimeTicket(secret, ticket)).toBeNull();
   });
 });
 

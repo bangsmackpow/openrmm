@@ -97,6 +97,26 @@ describe("protocol schemas", () => {
     expect(isTerminalJobStatus("cancelling")).toBe(false);
   });
 
+  it("validates on-demand remote session frames and agent status", () => {
+    const start = serverToAgentMessageSchema.parse({
+      type: "remote_session",
+      session: {
+        id: "rem_1",
+        relayUrl: "wss://openrmm.example/agent/v1/remote/connect?session=rem_1",
+        token: "rem_1.secret",
+        expiresAt: "2026-12-17T12:30:00.000Z",
+      },
+    });
+    expect(start.type).toBe("remote_session");
+    const status = agentToServerMessageSchema.parse({
+      type: "remote_session_status",
+      sessionId: "rem_1",
+      status: "failed",
+      message: "No active session",
+    });
+    expect(status.type).toBe("remote_session_status");
+  });
+
   it("validates console events", () => {
     const event = gatewayEventSchema.parse({
       type: "job.output",

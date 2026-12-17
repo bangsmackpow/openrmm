@@ -1,8 +1,14 @@
 import handler from "@tanstack/react-start/server-entry";
-import { handleAgentApi, handleRealtimeConnect } from "#/server/gateway/agent-api";
+import {
+  handleAgentApi,
+  handleAgentRemoteConnect,
+  handleRealtimeConnect,
+  handleRemoteViewerConnect,
+} from "#/server/gateway/agent-api";
 import { runMonitoringTick } from "#/server/monitoring/tick";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
 export { Gateway } from "#/server/gateway/do";
+export { RemoteSession } from "#/server/gateway/remote-session";
 
 const CATALOG_CRON = "23 */6 * * *";
 
@@ -10,6 +16,10 @@ export default {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
+    if (url.pathname === "/agent/v1/remote/connect") {
+      const env = (await import("cloudflare:workers")).env;
+      return handleAgentRemoteConnect(request, env);
+    }
     if (url.pathname.startsWith("/agent/v1/")) {
       const env = (await import("cloudflare:workers")).env;
       return handleAgentApi(request, env);
@@ -17,6 +27,10 @@ export default {
     if (url.pathname === "/realtime/connect") {
       const env = (await import("cloudflare:workers")).env;
       return handleRealtimeConnect(request, env);
+    }
+    if (url.pathname === "/remote/connect") {
+      const env = (await import("cloudflare:workers")).env;
+      return handleRemoteViewerConnect(request, env);
     }
 
     // TanStack Start reads its own bindings from cloudflare:workers.

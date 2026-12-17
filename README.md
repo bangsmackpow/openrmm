@@ -5,7 +5,7 @@ Windows-first remote monitoring and management, built around two ideas:
 1. **Speed:** press Run in the browser and PowerShell is already executing on the endpoint. The agent holds a persistent WebSocket; no polling queue sits in the hot path.
 2. **One software lifecycle:** install and update are the same policy/reconciler. If RMM deployed it, RMM keeps it current.
 
-> **Current status — Milestones 1 & 2 are live.** Production console: **https://rmm.builtnetworks.com**. Working end to end: admin bootstrap, Better Auth sessions, workspace tenancy, one-time enrollment, hosted one-line Windows installer, automatic bootstrap enrollment, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, latency telemetry, a LocalSystem Windows service with self-updating agent, software install/update management (Chrome, Firefox ESR, PowerShell 7), edge-evaluated endpoint health telemetry, curated major Windows events, alert evaluation, and email alert delivery through Cloudflare Email Service (activates once the sender domain and values are configured). Agent/execution hardening and remote-desktop integration are next (see [Roadmap](#roadmap)).
+> **Current status — Milestones 1 & 2 are live, plus remote access v1.** Production console: **https://rmm.builtnetworks.com**. Working end to end: admin bootstrap, Better Auth sessions, workspace tenancy, one-time/reusable enrollment, hosted one-line Windows installer, automatic bootstrap enrollment, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, cancellation, a LocalSystem Windows service with self-updating agent, software install/update management (Chrome, Firefox ESR, PowerShell 7), edge-evaluated endpoint health telemetry, curated major Windows events, alert evaluation, Cloudflare Email Service notifications, and on-demand GoVNC remote sessions over a Cloudflare WebSocket relay. Agent/execution hardening is next (see [Roadmap](#roadmap)).
 
 ## What works today
 
@@ -22,7 +22,8 @@ Windows-first remote monitoring and management, built around two ideas:
 - **Timing** — every job records created → dispatched → received → started → completed. The device page shows push, ack, total time-to-start, run time, and exit code. Cold-start time-to-start has measured 446 ms–1.09 s; a warm runspace pool is still planned.
 - **Software lifecycle** — a **Software** page lists catalog applications with the number of devices where each is installed, and a per-computer view (`/software?device=…`) shows what is installed vs. in progress vs. still installable (searchable for larger catalogs). It deploys and updates **Google Chrome**, **Mozilla Firefox ESR**, and **PowerShell 7**. A device's desired state is pushed over its existing control socket; the agent downloads, verifies, installs, re-detects, and reports progress live. New catalog releases automatically retarget managed devices, so install and update are the same pipeline. PowerShell 7 is seeded automatically for every endpoint. See [Software lifecycle](#software-lifecycle).
 - **Monitoring & alerts** — agents evaluate health thresholds locally from server-pushed policy, upload state transitions with evidence, 5-minute rollups, and curated major Windows events. A **Monitoring** page (refreshing every 30 s while visible) shows endpoint health, major events, and open/resolved alerts; email notifications go to the support address through Cloudflare Email Service. See [Monitoring & alerts](#monitoring--alerts).
-- **Tests** — protocol schemas, gateway ticket crypto, console formatters, email/alert-rule unit tests, Go executor tests (auto engine, explicit 5.1, non-zero exit, timeout/kill, bootstrap state), Go software tests (version compare, zip extraction/pointer activation, Authenticode verification, MSI registry detection), Go telemetry tests (CPU/memory/disk sampling and event collector), and a Playwright E2E script that drives the real UI and the staged agent binary through commands, Software, and Monitoring.
+- **Remote access (v1, on-demand VNC)** — **Remote access** on an online device starts a short-lived (30 min) session through the portal. The agent downloads the SHA-256-verified `GoVNCServer.exe`, launches it only for that session in the logged-in user's desktop, and the server connects outbound to a per-session Cloudflare `RemoteSession` Durable Object relay — no listening port or persistent VNC service is installed. The operator's GoVNC viewer (`apps/web/public/govnc/GoVNC.exe`) connects through the same relay. GoVNC registers a per-user `govnc://` URL handler so the portal button can pop the viewer directly; the session modal also offers Download GoVNC, copy-command, status polling, and **End session**. Sessions end when the viewer disconnects, the operator ends them, or they expire, and the endpoint process is killed. Clipboard sync is on; no endpoint consent prompt (per current policy). Requires an active logged-in interactive Windows session on the endpoint. See [Remote access](#remote-access).
+- **Tests** — protocol schemas, gateway ticket crypto (realtime/remote), console formatters, email/alert-rule/built-in-script unit tests, Go executor tests (auto engine, explicit 5.1, non-zero exit, timeout/kill, ANSI stripping, bootstrap state), Go software/telemetry/updater/netinfo tests, and a Playwright E2E script that drives the real UI and staged agent through commands, Software, Scripts (run, cancel, custom save/delete), Monitoring, and a full on-demand remote VNC session/relay handshake.
 
 ## Quick start (local)
 
@@ -172,6 +173,35 @@ Local development simulates the `EMAIL` binding in Wrangler (messages are logged
 
 **Retention:** 5-minute metric rollups 30 days; major events 30 days; resolved alerts 30 days; open alerts remain until resolved; `device_health` keeps the latest sample per device. Correlation rules (failed-logon aggregation, service crash loops, update failure counts) and a per-tenant policy editor UI are not implemented yet (the `monitoring_policies` plumbing and policy push are in place). Metric storage is D1 for the current 20–300 seat target and should move to a time-series store if the fleet grows much larger.
 
+## Remote access
+
+Remote access v1 uses VNC with an on-demand server and a WebSocket relay:
+
+```text
+Operator GoVNC (govnc:// handler or --relay) ──WSS──► /remote/connect?ticket=…
+                                                          │
+                                            RemoteSession Durable Object (per session)
+                                                          │  relays raw RFB binary frames
+Device OpenRMMAgent ──launches──► GoVNCServer.exe ──WSS──► /agent/v1/remote/connect?session=…
+                                   (logged-in user's desktop, outbound only)
+```
+
+- **Nothing runs by default:** no VNC service is installed or listening; `GoVNCServer.exe` is started only when an authenticated admin clicks **Remote access** for an online device and is killed on viewer disconnect, operator **End session**, agent disconnect, or the 30-minute expiry.
+- **Outbound relay only:** the endpoint never opens a local TCP port; both the server and viewer connect outbound over TLS WebSockets to a per-session `RemoteSession` Durable Object with one server and one viewer socket, a size-bounded pre-viewer buffer, idle/close teardown, and an expiry alarm.
+- **Session credentials:** the server uses a per-session random token (stored hashed in D1); the viewer uses a short-lived HMAC ticket bound to session + tenant + operator. Each server request ends any previous live session for that device.
+- **Endpoint isolation:** the server runs in the active console user's session (agent launches it via `CreateProcessAsUser` when running as the LocalSystem service), captures the virtual screen via GDI, and injects input via `user32` calls. It requires an interactive logged-in Windows session; lock-screen/Secure Desktop and unattended pre-login capture are not supported in v1.
+- **Viewer:** GoVNC (vendored source in `govnc/`, MIT) adds a WebSocket relay transport (`--relay <wss-url>`). Running `GoVNC.exe` normally registers a per-user `govnc://` handler so the portal's **Remote access** button can pop the viewer. If the handler is not registered yet, the session modal provides **Download GoVNC**, **Open in GoVNC**, and a copyable command.
+- **Audit:** `remote.session_requested` and `remote.session_ended` are written to `audit_events`; `remote_sessions` stores lifecycle/status/expiry and a hashed server token.
+
+**Build GoVNC:** requires Windows and the .NET Framework `csc.exe`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File govnc\build.ps1
+pnpm stage:govnc     # copies dist\GoVNC.exe + GoVNCServer.exe + manifest.json into apps/web/public/govnc
+```
+
+The compiled executables are committed under `apps/web/public/govnc` because Cloudflare's Linux build image cannot run Windows `csc.exe`; `scripts/stage-agent.mjs` builds the Go agent separately.
+
 ## Tests
 
 ```powershell
@@ -185,7 +215,7 @@ pnpm stage:agent     # build + stage rmm-agent.exe and its SHA-256
 pnpm e2e
 ```
 
-`pnpm e2e` signs in with (or creates) `admin@builtnetwork.test` / `E2E-Strong-Passphrase-2026!` in the local database, issues an enrollment token, writes the same `bootstrap.json` the installer writes, starts the staged agent, asserts that bootstrap enrollment saves `identity.json` and removes `bootstrap.json`, then runs PowerShell commands through the UI (including a large-output command that verifies the D1 preview + R2 full-output flow), checks exit codes and latency, checks the Devices table, device Software view, catalog Software table, Scripts page (built-in run, live cancellation of a sleeping job, custom script save/delete), and Monitoring. Screenshots go to `artifacts/`.
+`pnpm e2e` signs in with (or creates) `admin@builtnetwork.test` / `E2E-Strong-Passphrase-2026!` in the local database, issues an enrollment token, writes the same `bootstrap.json` the installer writes, starts the staged agent, asserts that bootstrap enrollment saves `identity.json` and removes `bootstrap.json`, then runs PowerShell commands through the UI (including a large-output command that verifies the D1 preview + R2 full-output flow), checks exit codes and latency, checks the Devices table, device Software view, catalog Software table, Scripts page (built-in run, live cancellation of a sleeping job, custom script save/delete), Monitoring, and starts/relays/ends an on-demand remote VNC session through the RemoteSession Durable Object. Screenshots go to `artifacts/`.
 
 To reset local state for a clean first-run flow, stop the dev server, remove `apps/web/.wrangler/state`, and run `pnpm db:migrate:local`. Never use the E2E credentials outside local development.
 
@@ -196,8 +226,8 @@ apps/web/                  TanStack Start console + Cloudflare Worker
   public/install.ps1       Installer/upgrader/uninstaller served at /install.ps1
   public/download/         Generated agent + SHA-256 (gitignored, staged before dev/deploy)
   src/server.ts            Custom Worker entry: /agent/v1/*, /realtime/connect, TanStack
-  src/server/gateway/      Agent API, Gateway Durable Object, HMAC tickets, crypto helpers
-  src/server/functions/    Authenticated server functions (devices, jobs, workspace, software, scripts)
+  src/server/gateway/      Agent API, Gateway + RemoteSession Durable Objects, HMAC tickets, crypto
+  src/server/functions/    Authenticated server functions (devices, jobs, workspace, software, scripts, remote)
   src/server/scripts/      Built-in diagnostic/maintenance runbooks
   src/server/software/     Catalog definitions, version comparison, vendor feed sync
   src/server/monitoring/   Alert engine, Cloudflare Email Service adapter, policy, offline tick + retention
@@ -214,7 +244,10 @@ agent/                     Go Windows agent
   internal/state/          identity.json + bootstrap.json persistence
   internal/telemetry/      CPU/memory/disk + curated event collectors, edge rules, rollups, uploader
   internal/netinfo/        Primary LAN IPv4 detection for device display
+  internal/remote/         On-demand GoVNCServer download/launch, user-session creation, watchdog
   internal/updater/        Agent manifest check, verified download, Windows helper swap/restart
+govnc/                     Vendored GoVNC client + new GoVNCServer source and build script
+apps/web/public/govnc/     Committed GoVNC.exe, GoVNCServer.exe, manifest.json
   internal/protocol/       Wire messages (mirrors packages/protocol)
 scripts/e2e.mjs            Playwright-core end-to-end test
 scripts/stage-agent.mjs    Cross-compile Windows x64 agent into public/download + checksum
@@ -281,7 +314,7 @@ The repo name is `openrmm`; the product UI is branded BuiltNetwork RMM. No licen
 - There is no invitation or role-management UI yet (Better Auth organization/RBAC/two-factor tables are already in the schema). First-run signup is single-admin only.
 - The gateway is a single `global` Durable Object; sharding by region/tenant comes when the fleet grows.
 - Devices table LAN IP, live script cancellation, and local alert evaluation require agent 0.6.0+; older agents show `—`/ignore cancel and are still handled server-side. Auto-update applies to agents 0.5.0+ only, so older installs need one manual reinstall.
-- Remote access is a disabled placeholder on the Devices table until the remote-desktop integration is built. The software catalog currently has three built-in applications; installed/installable views cover the managed catalog, not arbitrary endpoint software inventory.
+- Remote access v1 uses `GoVNCServer` launched in the active interactive desktop session with RFB security type None inside the authenticated TLS WebSocket relay tunnel (clipboard on, no endpoint prompt). It is not a persistent service and does not listen on a local port; end-to-end VeNCrypt/TLS inside the tunnel, endpoint consent prompts, pre-login/lock-screen capture, and file transfer are not implemented yet. The software catalog currently has three built-in applications; installed/installable views cover the managed catalog, not arbitrary endpoint software inventory.
 - Software installation requires an elevated agent (the installed service is LocalSystem; a manual console agent launched from a normal shell will report “administrator rights are required”). Vendor installers run silently with no forced browser close or reboot; `3010`/`1641` are reported as reboot required.
 - The agent still uses a system PowerShell 7 when no OpenRMM-managed copy exists; automatic PowerShell 7 installation is part of the software reconcile path and takes effect on the next job.
 - Linux/macOS agents and Bash exist in the protocol/UI scaffolding but are not built or tested yet.
@@ -292,5 +325,5 @@ The repo name is `openrmm`; the product UI is branded BuiltNetwork RMM. No licen
 2. **Monitoring & events — v1 shipped:** edge-evaluated health telemetry, 5-minute rollups, curated Windows events, built-in alert rules, offline detection, retention, and Cloudflare Email Service notifications are live. Next increments: correlation rules (failed-logon aggregation, service/app crash loops, update failures), per-tenant policy editor UI and maintenance windows, recovery emails, time-series rollups beyond 30 days.
 3. **Agent & execution hardening (next):** signed jobs + Ed25519 device identity, Authenticode signing, signed auto-update, MSI packaging, DPAPI secret storage, warm PowerShell runspace pool, Server Core validation.
 4. **Tenancy & identity:** invitation flow, technician/viewer roles, 2FA/passkey UI, audit views, rate limits, per-tenant quotas.
-5. **Remote desktop:** integrate [`bangsmackpow/managed`](https://github.com/bangsmackpow/managed) (Rust agent, Cloudflare `SessionRoom` DO, Realtime TURN, React viewer) through shared device identity, session tickets, RBAC, and audit. GoVNC (`dev\govnc`) is a portable VNC viewer option, not a full remote desktop data plane.
+5. **Remote access — v1 shipped:** on-demand GoVNC server/client over the `RemoteSession` DO relay with portal session lifecycle, per-user `govnc://` popup handler, clipboard on, audit, and expiry. Next increments: endpoint consent prompt, VeNCrypt/TLS inside the tunnel, lock-screen/pre-login support, multi-monitor/performance improvements (Hextile/ZRLE server encodings), and later the [`bangsmackpow/managed`](https://github.com/bangsmackpow/managed) WebRTC data plane if richer remote desktop is needed.
 6. **Later:** Linux (RHEL/Debian) and recent macOS agents, own infrastructure/microservice split, MSP ergonomics, OS patch management, reporting/API integrations.

@@ -1,0 +1,708 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using GoVnc;
+
+namespace GoVnc.Server
+{
+    /// <summary>
+    /// Minimal on-demand RFB 3.8 server for OpenRMM remote sessions. It has no
+    /// listening socket: it connects outbound to the OpenRMM RemoteSession relay
+    /// over WebSocket, presents a plain BGRX framebuffer in Raw encoding, and
+    /// injects mouse/keyboard input plus clipboard text. Intended to be launched
+    /// only for an approved short-lived session and killed when the relay closes.
+    /// Security type None is used inside the authenticated TLS WebSocket tunnel.
+    /// </summary>
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            string logPath = Environment.GetEnvironmentVariable("GOVNC_LOG");
+            if (string.IsNullOrEmpty(logPath))
+            {
+                logPath = Path.Combine(Path.GetTempPath(), "OpenRMM-goVNC.log");
+            }
+            Log.Path = logPath;
+            try
+            {
+                string relayUrl = Environment.GetEnvironmentVariable("GOVNC_RELAY_URL");
+                string relayAuth = Environment.GetEnvironmentVariable("GOVNC_RELAY_AUTH") ?? "";
+                if (string.IsNullOrEmpty(relayUrl))
+                {
+                    Log.Write("GOVNC_RELAY_URL is required");
+                    return 2;
+                }
+                int maxSeconds = 1800;
+                int.TryParse(Environment.GetEnvironmentVariable("GOVNC_MAX_SECONDS") ?? "", out maxSeconds);
+                if (maxSeconds <= 0 || maxSeconds > 3600) maxSeconds = 1800;
+
+                NativeInput.Initialize();
+                WebSocketStream stream = WebSocketStream.Connect(relayUrl, relayAuth, 15000);
+                Log.Write("connected to relay");
+                try
+                {
+                    RfbServer server = new RfbServer(stream, maxSeconds);
+                    server.Run();
+                }
+                finally
+                {
+                    try { stream.Dispose(); } catch (Exception) { }
+                }
+                Log.Write("session ended");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("fatal: " + ex);
+                return 1;
+            }
+        }
+    }
+
+    internal static class Log
+    {
+        public static string Path = "";
+        private static readonly object Sync = new object();
+        public static void Write(string message)
+        {
+            try
+            {
+                lock (Sync)
+                {
+                    if (string.IsNullOrEmpty(Path)) return;
+                    File.AppendAllText(Path, DateTime.UtcNow.ToString("o") + " " + message + Environment.NewLine);
+                }
+            }
+            catch (Exception) { }
+        }
+    }
+
+    internal sealed class RfbServer
+    {
+        private const int TileSize = 64;
+        private readonly Stream stream;
+        private readonly int maxSeconds;
+        private readonly DateTime expiresAt;
+        private readonly object requestLock = new object();
+        private readonly ConcurrentQueue<byte[]> clientClipboard = new ConcurrentQueue<byte[]>();
+        private readonly object writeLock = new object();
+
+        private int width;
+        private int height;
+        private int left;
+        private int top;
+        private byte[] lastFrame;
+        private bool requestPending;
+        private bool requestFull;
+        private int requestX;
+        private int requestY;
+        private int requestWidth;
+        private int requestHeight;
+        private volatile bool stop;
+        private string lastClipboard;
+
+        public RfbServer(Stream stream, int maxSeconds)
+        {
+            this.stream = stream;
+            this.maxSeconds = maxSeconds;
+            this.expiresAt = DateTime.UtcNow.AddSeconds(maxSeconds);
+        }
+
+        public void Run()
+        {
+            Rectangle virtualScreen = SystemInformation.VirtualScreen;
+            if (virtualScreen.Width <= 0 || virtualScreen.Height <= 0 || virtualScreen.Width > 8192 || virtualScreen.Height > 8192)
+            {
+                throw new InvalidOperationException("Unsupported virtual screen size: " + virtualScreen.Width + "x" + virtualScreen.Height);
+            }
+            left = virtualScreen.Left;
+            top = virtualScreen.Top;
+            width = virtualScreen.Width;
+            height = virtualScreen.Height;
+            byte[] initial = CaptureScreen();
+            if (initial == null)
+            {
+                throw new InvalidOperationException("Could not capture the active desktop (no interactive desktop session?).");
+            }
+            lastFrame = initial;
+
+            // --- RFB 3.8 handshake (on main thread) ---
+            Write(Encoding.ASCII.GetBytes("RFB 003.008\n"));
+            byte[] version = ReadExact(12);
+            string versionText = Encoding.ASCII.GetString(version);
+            if (!versionText.StartsWith("RFB 003.", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("Unsupported RFB version: " + versionText.Trim());
+            }
+            int minor = 8;
+            int.TryParse(versionText.Substring(8, 3), out minor);
+
+            if (minor >= 7)
+            {
+                // One security type: None (1). The authenticated relay tunnel is the boundary.
+                Write(new byte[] { 1, 1 });
+                byte[] chosen = ReadExact(1);
+                if (chosen[0] != 1) throw new InvalidOperationException("Client did not select security type None.");
+                if (minor >= 8)
+                {
+                    Write(new byte[] { 0, 0, 0, 0 });
+                }
+            }
+            else
+            {
+                Write(new byte[] { 0, 0, 0, 1 });
+            }
+
+            ReadExact(1); // ClientInit shared flag
+
+            // ServerInit: 20-byte framebuffer header (w, h, 16-byte pixel format) + name
+            byte[] init = new byte[20];
+            WriteU16(init, 0, (ushort)width);
+            WriteU16(init, 2, (ushort)height);
+            init[4] = 32; // bits per pixel
+            init[5] = 24; // depth
+            init[6] = 0;  // big endian
+            init[7] = 1;  // true colour
+            WriteU16(init, 8, 255);  // red max
+            WriteU16(init, 10, 255); // green max
+            WriteU16(init, 12, 255); // blue max
+            init[14] = 16; // red shift
+            init[15] = 8;  // green shift
+            init[16] = 0;  // blue shift
+            // bytes 17-19 padding
+            Write(init);
+            string name = "OpenRMM Remote (" + Environment.MachineName + ")";
+            byte[] nameBytes = Encoding.ASCII.GetBytes(name);
+            byte[] length = new byte[4];
+            WriteU32(length, 0, (uint)nameBytes.Length);
+            Write(length);
+            Write(nameBytes);
+
+            try
+            {
+                if (minor >= 7)
+                {
+                    try { lastClipboard = Clipboard.GetText(); } catch (Exception) { lastClipboard = null; }
+                }
+
+                Thread reader = new Thread(ReadLoop);
+                reader.IsBackground = true;
+                reader.Name = "RfbServerReader";
+                reader.Start();
+
+                UpdateLoop();
+            }
+            finally
+            {
+                stop = true;
+            }
+        }
+
+        private void UpdateLoop()
+        {
+            int iteration = 0;
+            while (!stop)
+            {
+                if (DateTime.UtcNow >= expiresAt)
+                {
+                    Log.Write("session reached max duration");
+                    break;
+                }
+
+                // Apply clipboard text received from the viewer.
+                byte[] clipBytes;
+                while (clientClipboard.TryDequeue(out clipBytes))
+                {
+                    try
+                    {
+                        string text = Encoding.GetEncoding("ISO-8859-1").GetString(clipBytes);
+                        if (text.Length > 0)
+                        {
+                            Clipboard.SetText(text);
+                            lastClipboard = text;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Write("clipboard set failed: " + ex.Message);
+                    }
+                }
+
+                // Send local clipboard changes to the viewer.
+                try
+                {
+                    string currentClip = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+                    if (currentClip != null && currentClip.Length > 0 && currentClip != lastClipboard)
+                    {
+                        lastClipboard = currentClip;
+                        byte[] textBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(currentClip);
+                        int sendLength = Math.Min(textBytes.Length, 256 * 1024);
+                        byte[] header = new byte[8];
+                        header[0] = 3; // ServerCutText
+                        WriteU32(header, 4, (uint)sendLength);
+                        Write(header);
+                        if (sendLength > 0)
+                        {
+                            byte[] body = new byte[sendLength];
+                            Buffer.BlockCopy(textBytes, 0, body, 0, sendLength);
+                            Write(body);
+                        }
+                    }
+                }
+                catch (Exception) { }
+
+                bool full;
+                int rx, ry, rw, rh;
+                lock (requestLock)
+                {
+                    full = requestPending;
+                    rx = requestX;
+                    ry = requestY;
+                    rw = requestWidth;
+                    rh = requestHeight;
+                    full = full && requestFull;
+                }
+
+                bool pending;
+                lock (requestLock) { pending = requestPending; if (pending) { full = requestFull; rx = requestX; ry = requestY; rw = requestWidth; rh = requestHeight; } }
+
+                if (pending)
+                {
+                    byte[] current = CaptureScreen();
+                    if (current != null)
+                    {
+                        if (full)
+                        {
+                            SendFullUpdate(current);
+                            Array.Copy(current, lastFrame, current.Length);
+                            lock (requestLock) { requestPending = false; requestFull = false; }
+                        }
+                        else
+                        {
+                            List<Rectangle> tiles = FindChangedTiles(current, rx, ry, rw, rh);
+                            if (tiles.Count > 0)
+                            {
+                                SendTileUpdate(current, tiles);
+                                Array.Copy(current, lastFrame, current.Length);
+                                lock (requestLock) { requestPending = false; }
+                            }
+                        }
+                    }
+                }
+                iteration++;
+                Thread.Sleep(pending ? 80 : 60);
+            }
+            stop = true;
+            try { stream.Dispose(); } catch (Exception) { }
+        }
+
+        private void ReadLoop()
+        {
+            try
+            {
+                while (!stop)
+                {
+                    int type = stream.ReadByte();
+                    if (type < 0) break;
+                    switch (type)
+                    {
+                        case 0: // SetPixelFormat
+                            ReadExact(19);
+                            break;
+                        case 2: // SetEncodings
+                            {
+                                ReadExact(1);
+                                byte[] countBytes = ReadExact(2);
+                                int count = (countBytes[0] << 8) | countBytes[1];
+                                if (count > 0) ReadExact(count * 4);
+                            }
+                            break;
+                        case 3: // FramebufferUpdateRequest
+                            {
+                                byte[] body = ReadExact(9);
+                                int incremental = body[0];
+                                int x = (body[1] << 8) | body[2];
+                                int y = (body[3] << 8) | body[4];
+                                int w = (body[5] << 8) | body[6];
+                                int h = (body[7] << 8) | body[8];
+                                lock (requestLock)
+                                {
+                                    requestPending = true;
+                                    if (incremental == 0) requestFull = true;
+                                    requestX = x;
+                                    requestY = y;
+                                    requestWidth = w;
+                                    requestHeight = h;
+                                }
+                            }
+                            break;
+                        case 4: // KeyEvent
+                            {
+                                byte[] body = ReadExact(7);
+                                bool down = body[0] != 0;
+                                uint keysym = ((uint)body[3] << 24) | ((uint)body[4] << 16) | ((uint)body[5] << 8) | body[6];
+                                NativeInput.KeyEvent(down, keysym);
+                            }
+                            break;
+                        case 5: // PointerEvent
+                            {
+                                byte[] body = ReadExact(5);
+                                byte mask = body[0];
+                                int x = (body[1] << 8) | body[2];
+                                int y = (body[3] << 8) | body[4];
+                                NativeInput.PointerEvent(mask, x, y);
+                            }
+                            break;
+                        case 6: // ClientCutText
+                            {
+                                ReadExact(3);
+                                byte[] lenBytes = ReadExact(4);
+                                uint len = ((uint)lenBytes[0] << 24) | ((uint)lenBytes[1] << 16) | ((uint)lenBytes[2] << 8) | lenBytes[3];
+                                if (len > 1024 * 1024) throw new IOException("Client clipboard text is too large.");
+                                if (len > 0) clientClipboard.Enqueue(ReadExact((int)len));
+                            }
+                            break;
+                        default:
+                            throw new IOException("Unsupported RFB client message type " + type);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!stop) Log.Write("reader ended: " + ex.Message);
+            }
+            finally
+            {
+                stop = true;
+                try { stream.Dispose(); } catch (Exception) { }
+            }
+        }
+
+        private byte[] CaptureScreen()
+        {
+            try
+            {
+                using (Bitmap bitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb))
+                {
+                    using (Graphics graphics = Graphics.FromImage(bitmap))
+                    {
+                        graphics.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                    }
+                    BitmapData data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                    try
+                    {
+                        int rowBytes = width * 4;
+                        byte[] pixels = new byte[rowBytes * height];
+                        for (int y = 0; y < height; y++)
+                        {
+                            IntPtr rowPtr = new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride);
+                            Marshal.Copy(rowPtr, pixels, y * rowBytes, rowBytes);
+                        }
+                        return pixels;
+                    }
+                    finally
+                    {
+                        bitmap.UnlockBits(data);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("capture failed: " + ex.Message);
+                return null;
+            }
+        }
+
+        private void SendFullUpdate(byte[] current)
+        {
+            lock (writeLock)
+            {
+                byte[] header = new byte[16];
+                header[0] = 0; // FramebufferUpdate
+                WriteU16(header, 2, 1);
+                WriteU16(header, 4, 0);
+                WriteU16(header, 6, 0);
+                WriteU16(header, 8, (ushort)width);
+                WriteU16(header, 10, (ushort)height);
+                WriteU32(header, 12, 0);
+                Write(header);
+                Write(current);
+            }
+        }
+
+        private void SendTileUpdate(byte[] current, List<Rectangle> tiles)
+        {
+            lock (writeLock)
+            {
+                byte[] header = new byte[4];
+                header[0] = 0;
+                WriteU16(header, 2, (ushort)tiles.Count);
+                Write(header);
+                int stride = width * 4;
+                foreach (Rectangle tile in tiles)
+                {
+                    byte[] rectHeader = new byte[12];
+                    WriteU16(rectHeader, 0, (ushort)tile.X);
+                    WriteU16(rectHeader, 2, (ushort)tile.Y);
+                    WriteU16(rectHeader, 4, (ushort)tile.Width);
+                    WriteU16(rectHeader, 6, (ushort)tile.Height);
+                    WriteU32(rectHeader, 8, 0); // Raw encoding
+                    Write(rectHeader);
+                    for (int row = 0; row < tile.Height; row++)
+                    {
+                        int offset = (tile.Y + row) * stride + tile.X * 4;
+                        byte[] line = new byte[tile.Width * 4];
+                        Buffer.BlockCopy(current, offset, line, 0, line.Length);
+                        Write(line);
+                    }
+                }
+            }
+        }
+
+        private List<Rectangle> FindChangedTiles(byte[] current, int rx, int ry, int rw, int rh)
+        {
+            if (rw <= 0 || rh <= 0) { rx = 0; ry = 0; rw = width; rh = height; }
+            int x1 = Math.Max(0, Math.Min(width, rx));
+            int y1 = Math.Max(0, Math.Min(height, ry));
+            int x2 = Math.Max(x1, Math.Min(width, rx + rw));
+            int y2 = Math.Max(y1, Math.Min(height, ry + rh));
+            List<Rectangle> tiles = new List<Rectangle>();
+            int stride = width * 4;
+            for (int ty = y1; ty < y2; ty += TileSize)
+            {
+                for (int tx = x1; tx < x2; tx += TileSize)
+                {
+                    int tw = Math.Min(TileSize, x2 - tx);
+                    int th = Math.Min(TileSize, y2 - ty);
+                    bool changed = false;
+                    for (int row = 0; row < th && !changed; row++)
+                    {
+                        int offset = (ty + row) * stride + tx * 4;
+                        for (int col = 0; col < tw * 4; col++)
+                        {
+                            if (current[offset + col] != lastFrame[offset + col])
+                            {
+                                changed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (changed)
+                    {
+                        tiles.Add(new Rectangle(tx, ty, tw, th));
+                    }
+                }
+            }
+            return tiles;
+        }
+
+        private byte[] ReadExact(int count)
+        {
+            byte[] buffer = new byte[count];
+            int offset = 0;
+            while (offset < count)
+            {
+                int read = stream.Read(buffer, offset, count - offset);
+                if (read <= 0) throw new IOException("Relay stream closed.");
+                offset += read;
+            }
+            return buffer;
+        }
+
+        private void Write(byte[] data)
+        {
+            stream.Write(data, 0, data.Length);
+            stream.Flush();
+        }
+
+        private static void WriteU16(byte[] buffer, int offset, ushort value)
+        {
+            buffer[offset] = (byte)(value >> 8);
+            buffer[offset + 1] = (byte)(value & 0xff);
+        }
+
+        private static void WriteU32(byte[] buffer, int offset, uint value)
+        {
+            buffer[offset] = (byte)(value >> 24);
+            buffer[offset + 1] = (byte)((value >> 16) & 0xff);
+            buffer[offset + 2] = (byte)((value >> 8) & 0xff);
+            buffer[offset + 3] = (byte)(value & 0xff);
+        }
+    }
+
+    internal static class NativeInput
+    {
+        private const int SM_XVIRTUALSCREEN = 76;
+        private const int SM_YVIRTUALSCREEN = 77;
+        private const int SM_CXVIRTUALSCREEN = 78;
+        private const int SM_CYVIRTUALSCREEN = 79;
+
+        private const uint MOUSEEVENTF_MOVE = 0x0001;
+        private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+        private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+        private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+        private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+        private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+        private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
+        private const uint MOUSEEVENTF_WHEEL = 0x0800;
+        private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+        private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+
+        private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+
+        private static byte lastPointerMask;
+        private static readonly HashSet<byte> PressedModifiers = new HashSet<byte>();
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")]
+        private static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extraInfo);
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extraInfo);
+        [DllImport("user32.dll")]
+        private static extern short VkKeyScanEx(char ch, IntPtr keyboardLayout);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetKeyboardLayout(uint threadId);
+
+        public static void Initialize()
+        {
+            try { SetProcessDPIAware(); } catch (Exception) { }
+        }
+
+        public static void PointerEvent(byte mask, int x, int y)
+        {
+            int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            int width = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+            int height = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            int dx = (int)Math.Round((double)(Math.Max(0, Math.Min(width - 1, x)) * 65535) / Math.Max(1, width - 1));
+            int dy = (int)Math.Round((double)(Math.Max(0, Math.Min(height - 1, y)) * 65535) / Math.Max(1, height - 1));
+            mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, (uint)dx, (uint)dy, 0, UIntPtr.Zero);
+
+            EmitButton((lastPointerMask & 0x01) != 0, (mask & 0x01) != 0, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
+            EmitButton((lastPointerMask & 0x02) != 0, (mask & 0x02) != 0, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
+            EmitButton((lastPointerMask & 0x04) != 0, (mask & 0x04) != 0, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP);
+
+            if ((mask & 0x08) != 0 && (lastPointerMask & 0x08) == 0)
+            {
+                mouse_event(MOUSEEVENTF_WHEEL, 0, 0, 120, UIntPtr.Zero);
+            }
+            if ((mask & 0x10) != 0 && (lastPointerMask & 0x10) == 0)
+            {
+                mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -120, UIntPtr.Zero);
+            }
+            lastPointerMask = mask;
+        }
+
+        private static void EmitButton(bool wasDown, bool isDown, uint downFlag, uint upFlag)
+        {
+            if (!wasDown && isDown) mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+            else if (wasDown && !isDown) mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+        }
+
+        public static void KeyEvent(bool down, uint keysym)
+        {
+            int vk;
+            bool extended;
+            bool needShift = false;
+            if (TryMapSpecial(keysym, out vk, out extended))
+            {
+                if (keysym == 0xffe1 || keysym == 0xffe2 || keysym == 0xffe3 || keysym == 0xffe4 ||
+                    keysym == 0xffe9 || keysym == 0xffea || keysym == 0xffeb || keysym == 0xffec)
+                {
+                    if (down) PressedModifiers.Add((byte)vk); else PressedModifiers.Remove((byte)vk);
+                }
+                SendKey((byte)vk, extended, down);
+                return;
+            }
+            if (keysym >= 0x20 && keysym <= 0xff)
+            {
+                char ch = (char)keysym;
+                short scan = VkKeyScanEx(ch, GetKeyboardLayout(0));
+                if (scan != -1)
+                {
+                    byte mapVk = (byte)(scan & 0xff);
+                    byte modifiers = (byte)((scan >> 8) & 0xff);
+                    if ((modifiers & 1) != 0) needShift = true;
+                    bool control = (modifiers & 2) != 0;
+                    bool alt = (modifiers & 4) != 0;
+                    if (down)
+                    {
+                        if (needShift && !PressedModifiers.Contains(0x10)) keybd_event(0x10, 0, 0, UIntPtr.Zero);
+                        if (control && !PressedModifiers.Contains(0x11)) keybd_event(0x11, 0, 0, UIntPtr.Zero);
+                        if (alt && !PressedModifiers.Contains(0x12)) keybd_event(0x12, 0, 0, UIntPtr.Zero);
+                        SendKey(mapVk, false, true);
+                    }
+                    else
+                    {
+                        SendKey(mapVk, false, false);
+                        if (needShift && !PressedModifiers.Contains(0x10)) keybd_event(0x10, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                        if (control && !PressedModifiers.Contains(0x11)) keybd_event(0x11, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                        if (alt && !PressedModifiers.Contains(0x12)) keybd_event(0x12, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    }
+                }
+            }
+        }
+
+        private static void SendKey(byte vk, bool extended, bool down)
+        {
+            uint flags = (down ? 0u : KEYEVENTF_KEYUP) | (extended ? KEYEVENTF_EXTENDEDKEY : 0u);
+            keybd_event(vk, 0, flags, UIntPtr.Zero);
+        }
+
+        private static bool TryMapSpecial(uint keysym, out int vk, out bool extended)
+        {
+            extended = false;
+            switch (keysym)
+            {
+                case 0xff08: vk = 0x08; return true; // BackSpace
+                case 0xff09: vk = 0x09; return true; // Tab
+                case 0xff0d: vk = 0x0d; return true; // Return
+                case 0xff1b: vk = 0x1b; return true; // Escape
+                case 0xffff: vk = 0x2e; extended = true; return true; // Delete
+                case 0xff63: vk = 0x2d; extended = true; return true; // Insert
+                case 0xff50: vk = 0x24; extended = true; return true; // Home
+                case 0xff57: vk = 0x23; extended = true; return true; // End
+                case 0xff55: vk = 0x21; extended = true; return true; // Page_Up
+                case 0xff56: vk = 0x22; extended = true; return true; // Page_Down
+                case 0xff51: vk = 0x25; extended = true; return true; // Left
+                case 0xff52: vk = 0x26; extended = true; return true; // Up
+                case 0xff53: vk = 0x27; extended = true; return true; // Right
+                case 0xff54: vk = 0x28; extended = true; return true; // Down
+                case 0xffe1: vk = 0x10; return true; // Shift_L
+                case 0xffe2: vk = 0xa1; return true; // Shift_R
+                case 0xffe3: vk = 0x11; return true; // Control_L
+                case 0xffe4: vk = 0xa3; return true; // Control_R
+                case 0xffe5: vk = 0x14; return true; // Caps_Lock
+                case 0xffe7: vk = 0x5b; extended = true; return true; // Meta_L
+                case 0xffe9: vk = 0x12; return true; // Alt_L
+                case 0xffea: vk = 0xa5; extended = true; return true; // Alt_R
+                case 0xffeb: vk = 0x5b; extended = true; return true; // Super_L
+                case 0xffec: vk = 0x5c; extended = true; return true; // Super_R
+                case 0xff7f: vk = 0x90; return true; // Num_Lock
+                case 0xff61: vk = 0x2c; extended = true; return true; // Print
+                case 0xff14: vk = 0x91; return true; // Scroll_Lock
+                case 0xff13: vk = 0x13; return true; // Pause
+            }
+            if (keysym >= 0xffbe && keysym <= 0xffc9)
+            {
+                vk = 0x70 + (int)(keysym - 0xffbe); // F1..F12
+                return true;
+            }
+            vk = 0;
+            return false;
+        }
+    }
+}

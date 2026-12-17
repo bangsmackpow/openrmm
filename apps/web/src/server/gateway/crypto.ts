@@ -23,6 +23,7 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 }
 
 export interface RealtimeTicketClaims {
+  scope: "realtime";
   tenantId: string;
   userId: string;
   exp: number;
@@ -30,11 +31,12 @@ export interface RealtimeTicketClaims {
 
 export async function mintRealtimeTicket(
   secret: string,
-  claims: Omit<RealtimeTicketClaims, "exp">,
+  claims: Omit<RealtimeTicketClaims, "exp" | "scope">,
   ttlSeconds = 300,
 ): Promise<string> {
   const body: RealtimeTicketClaims = {
     ...claims,
+    scope: "realtime",
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
   const payload = bytesToBase64Url(encoder.encode(JSON.stringify(body)));
@@ -62,6 +64,7 @@ export async function verifyRealtimeTicket(
     if (!valid) return null;
     const parsed = JSON.parse(decoder.decode(base64UrlToBytes(payload))) as Partial<RealtimeTicketClaims>;
     if (
+      parsed.scope !== "realtime" ||
       typeof parsed.tenantId !== "string" ||
       typeof parsed.userId !== "string" ||
       typeof parsed.exp !== "number" ||
@@ -69,7 +72,70 @@ export async function verifyRealtimeTicket(
     ) {
       return null;
     }
-    return { tenantId: parsed.tenantId, userId: parsed.userId, exp: parsed.exp };
+    return { scope: "realtime", tenantId: parsed.tenantId, userId: parsed.userId, exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
+export interface RemoteTicketClaims {
+  scope: "remote";
+  sessionId: string;
+  tenantId: string;
+  userId: string;
+  exp: number;
+}
+
+export async function mintRemoteTicket(
+  secret: string,
+  claims: Omit<RemoteTicketClaims, "exp" | "scope">,
+  ttlSeconds: number,
+): Promise<string> {
+  const body: RemoteTicketClaims = {
+    ...claims,
+    scope: "remote",
+    exp: Math.floor(Date.now() / 1000) + Math.max(1, ttlSeconds),
+  };
+  const payload = bytesToBase64Url(encoder.encode(JSON.stringify(body)));
+  const key = await importHmacKey(secret);
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(payload)));
+  return `${payload}.${bytesToBase64Url(signature)}`;
+}
+
+export async function verifyRemoteTicket(
+  secret: string,
+  token: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<RemoteTicketClaims | null> {
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra) return null;
+  try {
+    const key = await importHmacKey(secret);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      base64UrlToBytes(signature) as unknown as BufferSource,
+      encoder.encode(payload),
+    );
+    if (!valid) return null;
+    const parsed = JSON.parse(decoder.decode(base64UrlToBytes(payload))) as Partial<RemoteTicketClaims>;
+    if (
+      parsed.scope !== "remote" ||
+      typeof parsed.sessionId !== "string" ||
+      typeof parsed.tenantId !== "string" ||
+      typeof parsed.userId !== "string" ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= nowSeconds
+    ) {
+      return null;
+    }
+    return {
+      scope: "remote",
+      sessionId: parsed.sessionId,
+      tenantId: parsed.tenantId,
+      userId: parsed.userId,
+      exp: parsed.exp,
+    };
   } catch {
     return null;
   }

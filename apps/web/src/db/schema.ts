@@ -274,6 +274,25 @@ export const customScripts = sqliteTable(
   ],
 );
 
+/** Short-lived, on-demand remote VNC sessions requested from the portal. */
+export const remoteSessions = sqliteTable(
+  "remote_sessions",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    requestedBy: text("requested_by").notNull(),
+    status: text("status").notNull().default("requested"),
+    serverTokenHash: text("server_token_hash").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    createdAt: text("created_at").notNull(),
+    startedAt: text("started_at"),
+    endedAt: text("ended_at"),
+    endedReason: text("ended_reason"),
+  },
+  (table) => [index("remote_sessions_tenant_created_idx").on(table.tenantId, table.createdAt)],
+);
+
 export const auditEvents = sqliteTable(
   "audit_events",
   {

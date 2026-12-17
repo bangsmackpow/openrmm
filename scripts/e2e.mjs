@@ -343,6 +343,54 @@ async function main() {
     console.log("   Monitoring shows the endpoint's latest health sample; email configuration notice visible.");
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-monitoring.png"), fullPage: true });
 
+    console.log("12. Checking on-demand remote VNC session and relay");
+    await page.getByRole("link", { name: "Devices", exact: true }).first().click();
+    await waitForPath(page, (url) => url.pathname === "/devices", { label: "devices page for remote" });
+    await page.locator('[data-hydrated="true"]').waitFor({ timeout: 20_000 });
+    const remoteRow = page.locator("tbody tr").filter({ hasText: deviceName }).first();
+    await remoteRow.waitFor({ timeout: 15_000 });
+    await remoteRow.getByRole("button", { name: "Remote access" }).click();
+    await page.getByText("On-demand VNC session").waitFor({ timeout: 15_000 });
+    const relayUrl = await waitUntil(
+      async () => {
+        const pre = page.locator('[role="dialog"] pre');
+        if ((await pre.count()) === 0) return null;
+        const match = (await pre.first().innerText()).match(/--relay "([^"]+)"/);
+        return match ? match[1] : null;
+      },
+      { timeout: 15_000, label: "remote session relay URL" },
+    );
+    await waitUntil(async () => (await page.locator('[role="dialog"]').innerText()).includes("Waiting for GoVNC viewer"), {
+      timeout: 20_000,
+      label: "on-demand VNC server to connect to the relay",
+    });
+    const greeting = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(relayUrl);
+      ws.binaryType = "arraybuffer";
+      let received = Buffer.alloc(0);
+      const timer = setTimeout(() => {
+        try { ws.close(); } catch {}
+        reject(new Error("timed out waiting for RFB greeting from relay"));
+      }, 20_000);
+      ws.addEventListener("error", () => {
+        clearTimeout(timer);
+        reject(new Error("viewer relay WebSocket failed"));
+      });
+      ws.addEventListener("message", (event) => {
+        received = Buffer.concat([received, Buffer.from(event.data)]);
+        if (received.length >= 12) {
+          clearTimeout(timer);
+          try { ws.close(); } catch {}
+          resolve(received.subarray(0, 12).toString("ascii"));
+        }
+      });
+    });
+    assert.equal(greeting, "RFB 003.008\n");
+    await page.getByRole("button", { name: /End session|Close/ }).click();
+    await page.getByText("On-demand VNC session").waitFor({ state: "detached", timeout: 10_000 });
+    console.log("   Remote session started on demand, relayed RFB through the RemoteSession DO, and ended cleanly.");
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-devices-remote.png"), fullPage: true });
+
     console.log("\nE2E PASSED");
     console.log(`Artifacts: ${ARTIFACTS}`);
     console.log(`Device: ${deviceName}`);

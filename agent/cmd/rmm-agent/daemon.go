@@ -31,7 +31,7 @@ func runDaemon(ctx context.Context, stateDir, serverOverride string, logger *slo
 		go updateRunner.Run(runCtx, cancel)
 	}
 
-	client := agent.NewClient(identity, logger)
+	client := agent.NewClient(identity, stateDir, autoUpdate, logger)
 	logger.Info("starting agent",
 		"agentVersion", agent.AgentVersion,
 		"server", identity.Server,

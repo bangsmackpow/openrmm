@@ -1,0 +1,217 @@
+import { env } from "cloudflare:workers";
+import { createServerFn } from "@tanstack/react-start";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { requireAdmin, writeAudit } from "#/server/authz";
+import { mintRemoteTicket, randomToken, sha256Hex } from "#/server/gateway/crypto";
+import { isoNow } from "#/server/gateway/shared";
+import { gatewayStub } from "#/server/gateway/stub";
+
+const DEFAULT_DURATION_MINUTES = 30;
+const MAX_DURATION_MINUTES = 120;
+
+interface RemoteSessionRow {
+  id: string;
+  tenant_id: string;
+  device_id: string;
+  device_name?: string | null;
+  status: string;
+  expires_at: string;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  ended_reason: string | null;
+}
+
+function agentOrigin(): string {
+  return (env.AGENT_ORIGIN ?? "").trim().replace(/\/+$/, "");
+}
+
+function websocketOrigin(): string {
+  const origin = agentOrigin() || (env.BETTER_AUTH_URL ?? "").trim().replace(/\/+$/, "");
+  return origin.replace(/^https:/i, "wss:").replace(/^http:/i, "ws:");
+}
+
+export const startRemoteSessionFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z
+      .object({
+        deviceId: z.string().min(1),
+        durationMinutes: z.number().int().min(5).max(MAX_DURATION_MINUTES).optional(),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
+      .bind(data.deviceId, ctx.tenant.id)
+      .first<{ id: string; name: string }>();
+    if (!device) throw new Error("Device not found in this workspace.");
+
+    const onlineIds = await gatewayStub(env).getOnlineDeviceIds();
+    if (!onlineIds.includes(device.id)) throw new Error("Device is offline; remote access requires a live agent connection.");
+
+    const nowMs = Date.now();
+    const now = isoNow();
+    // Replace any stale session for this device so only one remote server can run.
+    const existing = await env.DB.prepare(
+      `SELECT id FROM remote_sessions
+        WHERE tenant_id = ? AND device_id = ? AND expires_at > ?
+          AND status NOT IN ('ended', 'expired', 'failed')`,
+    )
+      .bind(ctx.tenant.id, device.id, now)
+      .all<{ id: string }>();
+    for (const row of existing.results ?? []) {
+      try {
+        await env.REMOTE_SESSION.get(env.REMOTE_SESSION.idFromName(row.id)).endSession(
+          row.id,
+          "replaced_by_new_session",
+        );
+      } catch {
+        await env.DB.prepare("UPDATE remote_sessions SET status = 'ended', ended_at = ?, ended_reason = ? WHERE id = ? AND tenant_id = ?")
+          .bind(now, "replaced_by_new_session", row.id, ctx.tenant.id)
+          .run();
+      }
+    }
+
+    const sessionId = `rem_${randomUUID()}`;
+    const secret = randomToken(32);
+    const serverToken = `${sessionId}.${secret}`;
+    const serverTokenHash = await sha256Hex(serverToken);
+    const durationMinutes = data.durationMinutes ?? DEFAULT_DURATION_MINUTES;
+    const expiresAtMs = nowMs + durationMinutes * 60 * 1000;
+    const expiresAt = new Date(expiresAtMs).toISOString();
+
+    await env.DB.prepare(
+      `INSERT INTO remote_sessions
+         (id, tenant_id, device_id, requested_by, status, server_token_hash, expires_at, created_at)
+       VALUES (?, ?, ?, ?, 'requested', ?, ?, ?)`,
+    )
+      .bind(sessionId, ctx.tenant.id, device.id, ctx.user.id, serverTokenHash, expiresAt, now)
+      .run();
+
+    const relayUrl = `${websocketOrigin()}/agent/v1/remote/connect?session=${encodeURIComponent(sessionId)}`;
+    let delivered = false;
+    try {
+      const result = await gatewayStub(env).startRemoteSession({
+        id: sessionId,
+        deviceId: device.id,
+        tenantId: ctx.tenant.id,
+        relayUrl,
+        token: serverToken,
+        expiresAt,
+      });
+      delivered = Boolean(result.delivered);
+    } catch (error) {
+      console.error("startRemoteSession failed", error);
+    }
+
+    if (!delivered) {
+      await env.DB.prepare(
+        "UPDATE remote_sessions SET status = 'failed', ended_at = ?, ended_reason = ? WHERE id = ? AND tenant_id = ?",
+      )
+        .bind(now, "Device went offline while requesting remote access.", sessionId, ctx.tenant.id)
+        .run();
+      throw new Error("Device went offline while requesting remote access. Try again when it is connected.");
+    }
+
+    const ttlSeconds = Math.max(30, Math.floor((expiresAtMs - nowMs) / 1000));
+    const ticket = await mintRemoteTicket(
+      env.REALTIME_TICKET_SECRET,
+      { sessionId, tenantId: ctx.tenant.id, userId: ctx.user.id },
+      ttlSeconds,
+    );
+    const viewerRelayUrl = `${websocketOrigin()}/remote/connect?ticket=${encodeURIComponent(ticket)}`;
+    const govncUri = `govnc://connect?relay=${encodeURIComponent(viewerRelayUrl)}`;
+
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "remote.session_requested",
+      targetType: "device",
+      targetId: device.id,
+      metadata: { sessionId, durationMinutes, expiresAt },
+    });
+
+    return {
+      sessionId,
+      deviceId: device.id,
+      deviceName: device.name,
+      expiresAt,
+      govncUri,
+      viewerRelayUrl,
+      downloadUrl: "/govnc/GoVNC.exe",
+    };
+  });
+
+export const endRemoteSessionFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ sessionId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const row = await env.DB.prepare("SELECT id FROM remote_sessions WHERE id = ? AND tenant_id = ?")
+      .bind(data.sessionId, ctx.tenant.id)
+      .first<{ id: string }>();
+    if (!row) throw new Error("Remote session not found in this workspace.");
+    try {
+      await env.REMOTE_SESSION.get(env.REMOTE_SESSION.idFromName(data.sessionId)).endSession(
+        data.sessionId,
+        "operator_ended",
+      );
+    } catch (error) {
+      console.error("endRemoteSession DO call failed", error);
+      await env.DB.prepare(
+        `UPDATE remote_sessions
+            SET status = CASE WHEN status IN ('ended','expired','failed') THEN status ELSE 'ended' END,
+                ended_at = COALESCE(ended_at, ?), ended_reason = COALESCE(ended_reason, 'operator_ended')
+          WHERE id = ? AND tenant_id = ?`,
+      )
+        .bind(isoNow(), data.sessionId, ctx.tenant.id)
+        .run();
+    }
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "remote.session_ended",
+      targetType: "remote_session",
+      targetId: data.sessionId,
+    });
+    return { ok: true };
+  });
+
+export const getRemoteSessionFn = createServerFn({ method: "GET" })
+  .validator((data: unknown) => z.object({ sessionId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const row = await env.DB.prepare(
+      `SELECT r.id, r.tenant_id, r.device_id, d.name AS device_name, r.status, r.expires_at, r.created_at,
+              r.started_at, r.ended_at, r.ended_reason
+         FROM remote_sessions r
+         LEFT JOIN devices d ON d.id = r.device_id AND d.tenant_id = r.tenant_id
+        WHERE r.id = ? AND r.tenant_id = ?`,
+    )
+      .bind(data.sessionId, ctx.tenant.id)
+      .first<RemoteSessionRow>();
+    if (!row) throw new Error("Remote session not found in this workspace.");
+    let serverConnected = false;
+    let viewerConnected = false;
+    try {
+      const status = await env.REMOTE_SESSION.get(env.REMOTE_SESSION.idFromName(row.id)).status();
+      serverConnected = Boolean(status.serverConnected);
+      viewerConnected = Boolean(status.viewerConnected);
+    } catch {
+      // The session DO may not exist yet / any more.
+    }
+    return {
+      sessionId: row.id,
+      deviceId: row.device_id,
+      deviceName: row.device_name ?? "Unknown device",
+      status: row.status,
+      expiresAt: row.expires_at,
+      createdAt: row.created_at,
+      startedAt: row.started_at,
+      endedAt: row.ended_at,
+      endedReason: row.ended_reason,
+      serverConnected,
+      viewerConnected,
+    };
+  });

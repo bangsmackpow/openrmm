@@ -18,12 +18,13 @@ import (
 
 	"builtnetwork.com/rmm/agent/internal/executor"
 	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetwork.com/rmm/agent/internal/remote"
 	"builtnetwork.com/rmm/agent/internal/software"
 	"builtnetwork.com/rmm/agent/internal/state"
 	"builtnetwork.com/rmm/agent/internal/telemetry"
 )
 
-const AgentVersion = "0.6.2"
+const AgentVersion = "0.7.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -55,9 +56,10 @@ type Client struct {
 
 	software  *software.Manager
 	telemetry *telemetry.Sender
+	remote    *remote.Manager
 }
 
-func NewClient(identity state.Identity, logger *slog.Logger) *Client {
+func NewClient(identity state.Identity, stateDir string, serviceMode bool, logger *slog.Logger) *Client {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -71,6 +73,15 @@ func NewClient(identity state.Identity, logger *slog.Logger) *Client {
 	}
 	client.software = software.New(client.send, logger.With("component", "software"))
 	client.telemetry = telemetry.New(identity, logger.With("component", "telemetry"))
+	client.remote = remote.New(identity, stateDir, serviceMode, logger.With("component", "remote"),
+		func(status, sessionID, message string) {
+			client.send(protocol.RemoteSessionStatusMessage{
+				Type:      "remote_session_status",
+				SessionID: sessionID,
+				Status:    status,
+				Message:   message,
+			}, false)
+		})
 	return client
 }
 
@@ -222,6 +233,13 @@ func (c *Client) runConnection(ctx context.Context) error {
 				continue
 			}
 			c.telemetry.SetPolicy(msg.Policy)
+		case "remote_session":
+			var msg protocol.RemoteSessionMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed remote session request", "error", err)
+				continue
+			}
+			c.remote.Start(sessionCtx, msg.Session)
 		case "cancel":
 			var msg protocol.CancelMessage
 			if err := json.Unmarshal(data, &msg); err != nil {

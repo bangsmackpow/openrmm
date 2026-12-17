@@ -9,6 +9,7 @@ import {
   sha256Hex,
   timingSafeEqualText,
   verifyRealtimeTicket,
+  verifyRemoteTicket,
 } from "./crypto";
 import { isoNow } from "./shared";
 
@@ -173,6 +174,87 @@ async function handleAgentConnect(request: Request, env: Env): Promise<Response>
   target.search = "";
 
   return gatewayStub(env).fetch(new Request(target.toString(), { method: "GET", headers }));
+}
+
+interface RemoteSessionRow {
+  id: string;
+  tenant_id: string;
+  server_token_hash: string;
+  status: string;
+  expires_at: string;
+}
+
+function remoteSessionOpen(row: RemoteSessionRow | null, now: string): row is RemoteSessionRow {
+  return Boolean(row && row.expires_at > now && !["ended", "expired", "failed"].includes(row.status));
+}
+
+/** Handles /agent/v1/remote/connect?session=... for the on-demand GoVNC server process. */
+export async function handleAgentRemoteConnect(request: Request, env: Env): Promise<Response> {
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
+  const url = new URL(request.url);
+  const sessionId = url.searchParams.get("session")?.trim();
+  const header = request.headers.get("Authorization");
+  if (!sessionId || !header?.startsWith("Bearer ")) return errorJson("unauthorized", 401);
+  const token = header.slice("Bearer ".length).trim();
+  if (!token) return errorJson("unauthorized", 401);
+
+  const row = await env.DB.prepare(
+    "SELECT id, tenant_id, server_token_hash, status, expires_at FROM remote_sessions WHERE id = ?",
+  )
+    .bind(sessionId)
+    .first<RemoteSessionRow>();
+  const now = isoNow();
+  if (!remoteSessionOpen(row, now)) return errorJson("session_unavailable", 410);
+  const hash = await sha256Hex(token);
+  if (!timingSafeEqualText(hash, row.server_token_hash)) return errorJson("unauthorized", 401);
+
+  const headers = new Headers(request.headers);
+  headers.delete("x-rmm-remote-role");
+  headers.delete("x-rmm-session-id");
+  headers.delete("x-rmm-tenant-id");
+  headers.set("x-rmm-remote-role", "server");
+  headers.set("x-rmm-session-id", row.id);
+  headers.set("x-rmm-tenant-id", row.tenant_id);
+  const target = new URL(request.url);
+  target.pathname = "/server/connect";
+  target.search = "";
+  return env.REMOTE_SESSION.get(env.REMOTE_SESSION.idFromName(row.id)).fetch(
+    new Request(target.toString(), { method: "GET", headers }),
+  );
+}
+
+/** Handles /remote/connect?ticket=... for an authenticated console operator viewer. */
+export async function handleRemoteViewerConnect(request: Request, env: Env): Promise<Response> {
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
+  const url = new URL(request.url);
+  const ticket = url.searchParams.get("ticket");
+  if (!ticket) return errorJson("ticket_required", 401);
+  const claims = await verifyRemoteTicket(env.REALTIME_TICKET_SECRET, ticket);
+  if (!claims) return errorJson("invalid_ticket", 401);
+
+  const row = await env.DB.prepare(
+    "SELECT id, tenant_id, server_token_hash, status, expires_at FROM remote_sessions WHERE id = ? AND tenant_id = ?",
+  )
+    .bind(claims.sessionId, claims.tenantId)
+    .first<RemoteSessionRow>();
+  const now = isoNow();
+  if (!remoteSessionOpen(row, now)) return errorJson("session_unavailable", 410);
+
+  const headers = new Headers(request.headers);
+  headers.delete("x-rmm-remote-role");
+  headers.delete("x-rmm-session-id");
+  headers.delete("x-rmm-tenant-id");
+  headers.delete("x-rmm-user-id");
+  headers.set("x-rmm-remote-role", "viewer");
+  headers.set("x-rmm-session-id", row.id);
+  headers.set("x-rmm-tenant-id", row.tenant_id);
+  headers.set("x-rmm-user-id", claims.userId);
+  const target = new URL(request.url);
+  target.pathname = "/viewer/connect";
+  target.search = "";
+  return env.REMOTE_SESSION.get(env.REMOTE_SESSION.idFromName(row.id)).fetch(
+    new Request(target.toString(), { method: "GET", headers }),
+  );
 }
 
 /** Handles /realtime/connect?ticket=... for authenticated console subscribers. */

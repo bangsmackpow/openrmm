@@ -24,6 +24,11 @@ import {
   type DeviceListView,
   type EnrollmentTokenView,
 } from "#/server/functions/devices";
+import {
+  endRemoteSessionFn,
+  getRemoteSessionFn,
+  startRemoteSessionFn,
+} from "#/server/functions/remote";
 
 export const Route = createFileRoute("/_app/devices/")({
   loader: () => listDevicesFn(),
@@ -142,6 +147,24 @@ function DevicesPage() {
   const [copied, setCopied] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const copyTimer = useRef<number | null>(null);
+  const [remoteStartingId, setRemoteStartingId] = useState<string | null>(null);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [remoteSession, setRemoteSession] = useState<{
+    sessionId: string;
+    deviceId: string;
+    deviceName: string;
+    expiresAt: string;
+    govncUri: string;
+    viewerRelayUrl: string;
+    downloadUrl: string;
+  } | null>(null);
+  const [remoteStatus, setRemoteStatus] = useState<{
+    status: string;
+    serverConnected: boolean;
+    viewerConnected: boolean;
+    endedReason: string | null;
+  } | null>(null);
+  const [remoteEnding, setRemoteEnding] = useState(false);
 
   useEffect(() => {
     if (!initial.agentOrigin) setOrigin(window.location.origin);
@@ -232,6 +255,85 @@ function DevicesPage() {
     return `Reusable · up to ${maxUses}`;
   }
 
+  async function handleRemoteAccess(device: DeviceListView) {
+    if (!device.online || remoteStartingId) return;
+    setRemoteStartingId(device.id);
+    setRemoteError(null);
+    try {
+      const session = await startRemoteSessionFn({ data: { deviceId: device.id } });
+      setRemoteSession(session);
+      setRemoteStatus({
+        status: "requested",
+        serverConnected: false,
+        viewerConnected: false,
+        endedReason: null,
+      });
+      // Try to launch GoVNC through the per-user govnc:// handler. If the
+      // operator hasn't run GoVNC yet the modal offers download/retry links.
+      try {
+        const anchor = document.createElement("a");
+        anchor.href = session.govncUri;
+        anchor.rel = "noopener";
+        anchor.style.display = "none";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      } catch {
+        // fall back to the manual buttons in the modal
+      }
+    } catch (cause) {
+      setRemoteError(friendlyError(cause));
+    } finally {
+      setRemoteStartingId(null);
+    }
+  }
+
+  async function endRemoteSession(closeAfter: boolean) {
+    if (!remoteSession) return;
+    setRemoteEnding(true);
+    try {
+      await endRemoteSessionFn({ data: { sessionId: remoteSession.sessionId } });
+      setRemoteStatus((previous) =>
+        previous
+          ? { ...previous, status: "ended", viewerConnected: false, serverConnected: false }
+          : previous,
+      );
+    } catch (cause) {
+      setRemoteError(friendlyError(cause));
+    } finally {
+      setRemoteEnding(false);
+      if (closeAfter) {
+        setRemoteSession(null);
+        setRemoteStatus(null);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!remoteSession) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const current = await getRemoteSessionFn({ data: { sessionId: remoteSession.sessionId } });
+        if (!active) return;
+        setRemoteStatus({
+          status: current.status,
+          serverConnected: current.serverConnected,
+          viewerConnected: current.viewerConnected,
+          endedReason: current.endedReason,
+        });
+      } catch {
+        // keep last known status on transient failures
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [remoteSession]);
+
   async function copyText(text: string, key: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -279,6 +381,16 @@ function DevicesPage() {
           </button>
         </div>
       </header>
+
+      {remoteError && !remoteSession && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-200"
+        >
+          <CircleAlert className="mt-0.5 h-4 w-4 flex-none" />
+          <span>{remoteError}</span>
+        </div>
+      )}
 
       {enrollOpen && (
         <section className="panel fade-in overflow-hidden">
@@ -552,7 +664,7 @@ function DevicesPage() {
                             <span className="truncate text-sm font-semibold text-mist-100 group-hover:text-brand-300">
                               {device.name}
                             </span>
-                            <span className="truncate text-[11px] text-mist-500">
+                            <span className="truncate text-[11px] text-mist-500" suppressHydrationWarning>
                               {device.hostname}
                               {!device.online && device.lastSeenAt ? ` · last seen ${formatRelativeTime(device.lastSeenAt)}` : ""}
                             </span>
@@ -590,11 +702,20 @@ function DevicesPage() {
                             </Link>
                             <button
                               type="button"
-                              className="btn btn-sm cursor-not-allowed opacity-45"
-                              disabled
-                              title="Remote access is coming soon"
+                              className="btn btn-sm"
+                              disabled={!device.online || remoteStartingId !== null}
+                              onClick={() => void handleRemoteAccess(device)}
+                              title={
+                                device.online
+                                  ? `Start an on-demand remote VNC session on ${device.name}`
+                                  : "Remote access requires an online device"
+                              }
                             >
-                              <Monitor className="h-3.5 w-3.5" />
+                              {remoteStartingId === device.id ? (
+                                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Monitor className="h-3.5 w-3.5" />
+                              )}
                               Remote access
                             </button>
                           </div>
@@ -608,6 +729,98 @@ function DevicesPage() {
           </>
         )}
       </section>
+
+      {remoteSession && (() => {
+        const status = remoteStatus;
+        const ended = !status || ["ended", "expired", "failed"].includes(status.status);
+        const statusText =
+          status?.viewerConnected
+            ? "Connected"
+            : ended
+              ? status?.status === "failed"
+                ? "Session failed"
+                : "Session ended"
+              : status?.serverConnected
+                ? "Waiting for GoVNC viewer"
+                : "Starting remote server…";
+        const command = `GoVNC.exe --relay "${remoteSession.viewerRelayUrl}"`;
+        return (
+          <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+            <div className="panel w-full max-w-xl p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-brand-300">On-demand VNC session</p>
+                  <h2 className="mt-1 text-base font-semibold text-mist-100">Remote access — {remoteSession.deviceName}</h2>
+                </div>
+                <span className={`badge ${status?.viewerConnected ? "badge-ok" : ended ? "badge-muted" : "badge-warn"}`}>
+                  {statusText}
+                </span>
+              </div>
+
+              <p className="mt-3 text-xs leading-relaxed text-mist-500">
+                The GoVNC server runs only for this session on the endpoint, connects outbound through Cloudflare, and is
+                killed when you end the session or it expires at{" "}
+                <strong className="font-semibold text-mist-300">{formatDateTime(remoteSession.expiresAt)}</strong>.
+                {status?.endedReason ? ` ${status.endedReason}` : ""}
+              </p>
+
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <a href={remoteSession.govncUri} className="btn btn-primary btn-sm no-underline">
+                  <Monitor className="h-3.5 w-3.5" />
+                  Open in GoVNC
+                </a>
+                <a href={remoteSession.downloadUrl} download className="btn btn-sm no-underline">
+                  Download GoVNC
+                </a>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void copyText(command, "remote-command")}
+                  disabled={ended}
+                >
+                  {copied === "remote-command" ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied === "remote-command" ? "Copied" : "Copy command"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm text-red-200"
+                  onClick={() => void endRemoteSession(true)}
+                  disabled={remoteEnding}
+                >
+                  {remoteEnding ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
+                  {ended ? "Close" : "End session"}
+                </button>
+              </div>
+
+              {!status?.viewerConnected && !ended && (
+                <div className="mt-4 rounded-xl border border-white/[0.07] bg-black/20 p-3.5">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Launching GoVNC</p>
+                  <p className="mt-1.5 text-xs leading-relaxed text-mist-300">
+                    GoVNC should open automatically. If nothing happened, run{" "}
+                    <span className="font-mono text-mist-200">GoVNC.exe</span> once on this operator PC (no admin required)
+                    so it registers the <span className="font-mono text-mist-200">govnc://</span> link handler, then click{" "}
+                    <strong className="font-semibold text-mist-100">Open in GoVNC</strong>. You can also run the command
+                    manually after copying it.
+                  </p>
+                  <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-white/[0.06] bg-black/30 px-3 py-2 font-mono text-[11px] text-mist-400">
+                    {command}
+                  </pre>
+                </div>
+              )}
+
+              {remoteError && (
+                <div
+                  role="alert"
+                  className="mt-3 flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200"
+                >
+                  <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                  <span>{remoteError}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

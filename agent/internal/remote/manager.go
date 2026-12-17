@@ -1,0 +1,338 @@
+// Package remote manages on-demand GoVNC server sessions requested from the
+// portal. A server process is never started unless an authenticated session
+// request arrives over the agent control socket; it is killed on session end
+// or expiry.
+package remote
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetwork.com/rmm/agent/internal/state"
+)
+
+const (
+	manifestTimeout  = 20 * time.Second
+	binaryTimeout    = 60 * time.Second
+	maxServerBytes   = 4 * 1024 * 1024
+	maxSessionSecond = 3600
+	statusStarted    = "started"
+	statusFailed     = "failed"
+)
+
+var sha256Pattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+type govncManifest struct {
+	Version string `json:"version"`
+	Server  struct {
+		File   string `json:"file"`
+		SHA256 string `json:"sha256"`
+		Size   int64  `json:"size"`
+	} `json:"server"`
+}
+
+type Manager struct {
+	identity    state.Identity
+	stateDir    string
+	serviceMode bool
+	logger      *slog.Logger
+	client      *http.Client
+	onStatus    func(status, sessionID, message string)
+
+	mu       sync.Mutex
+	active   context.CancelFunc
+	activeID string
+}
+
+func New(
+	identity state.Identity,
+	stateDir string,
+	serviceMode bool,
+	logger *slog.Logger,
+	onStatus func(status, sessionID, message string),
+) *Manager {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Manager{
+		identity:    identity,
+		stateDir:    stateDir,
+		serviceMode: serviceMode,
+		logger:      logger.With("component", "remote"),
+		client:      &http.Client{Timeout: 30 * time.Second},
+		onStatus:    onStatus,
+	}
+}
+
+// Start launches (or replaces) the on-demand VNC server for one session.
+func (m *Manager) Start(parent context.Context, session protocol.RemoteSessionStart) {
+	if strings.TrimSpace(session.ID) == "" || strings.TrimSpace(session.RelayURL) == "" || strings.TrimSpace(session.Token) == "" {
+		m.logger.Warn("ignoring incomplete remote session request")
+		return
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, session.ExpiresAt)
+	if err != nil {
+		expiresAt, err = time.Parse(time.RFC3339, session.ExpiresAt)
+	}
+	if err != nil {
+		m.logger.Warn("remote session has invalid expiry", "sessionId", session.ID, "error", err)
+		if m.onStatus != nil {
+			m.onStatus(statusFailed, session.ID, "Invalid remote session expiry.")
+		}
+		return
+	}
+	remaining := time.Until(expiresAt)
+	if remaining <= 0 {
+		m.logger.Warn("ignoring expired remote session request", "sessionId", session.ID)
+		if m.onStatus != nil {
+			m.onStatus(statusFailed, session.ID, "Remote session request had already expired.")
+		}
+		return
+	}
+	if remaining > maxSessionSecond*time.Second {
+		remaining = maxSessionSecond * time.Second
+	}
+
+	m.mu.Lock()
+	if m.active != nil {
+		m.active()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	m.active = cancel
+	m.activeID = session.ID
+	m.mu.Unlock()
+
+	go m.run(ctx, session, remaining)
+}
+
+func (m *Manager) finish(sessionID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activeID == sessionID {
+		m.active = nil
+		m.activeID = ""
+	}
+}
+
+func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, lifetime time.Duration) {
+	defer m.finish(session.ID)
+	logger := m.logger.With("sessionId", session.ID)
+	logger.Info("starting on-demand remote VNC server", "lifetime", lifetime.Round(time.Second))
+
+	serverPath, err := m.ensureServerBinary(ctx)
+	if err != nil {
+		logger.Warn("remote VNC server download failed", "error", err)
+		if m.onStatus != nil {
+			m.onStatus(statusFailed, session.ID, truncate(err.Error(), 300))
+		}
+		return
+	}
+
+	maxSeconds := int(lifetime.Round(time.Second).Seconds()) + 2
+	if maxSeconds < 5 {
+		maxSeconds = 5
+	}
+	env := []string{
+		"GOVNC_RELAY_URL=" + session.RelayURL,
+		"GOVNC_RELAY_AUTH=" + session.Token,
+		"GOVNC_SESSION_ID=" + session.ID,
+		"GOVNC_MAX_SECONDS=" + fmt.Sprintf("%d", maxSeconds),
+	}
+	workDir := m.launchWorkDir()
+	handle, err := launchProcess(serverPath, env, workDir, m.serviceMode)
+	if err != nil {
+		logger.Warn("failed to launch remote VNC server", "error", err)
+		if m.onStatus != nil {
+			m.onStatus(statusFailed, session.ID, truncate(err.Error(), 300))
+		}
+		return
+	}
+	logger.Info("remote VNC server process launched", "pid", handle.pid())
+	if m.onStatus != nil {
+		m.onStatus(statusStarted, session.ID, "")
+	}
+
+	timeout := time.NewTimer(lifetime)
+	defer timeout.Stop()
+	select {
+	case <-ctx.Done():
+		logger.Info("stopping remote VNC server (agent shutting down or replaced)")
+		_ = handle.kill()
+		_ = handle.wait()
+	case <-timeout.C:
+		logger.Info("remote session lifetime elapsed; killing VNC server")
+		_ = handle.kill()
+		_ = handle.wait()
+	case <-handle.done():
+		logger.Info("remote VNC server exited", "error", handle.waitErr)
+	}
+}
+
+func (m *Manager) launchWorkDir() string {
+	if m.serviceMode {
+		if exe, err := os.Executable(); err == nil {
+			return filepath.Dir(exe)
+		}
+	}
+	return filepath.Join(m.stateDir, "remote")
+}
+
+func (m *Manager) ensureServerBinary(ctx context.Context) (string, error) {
+	manifest, err := m.fetchManifest(ctx)
+	if err != nil {
+		return "", err
+	}
+	sha := strings.ToLower(strings.TrimSpace(manifest.Server.SHA256))
+	if !sha256Pattern.MatchString(sha) {
+		return "", errors.New("remote manifest has an invalid server sha256")
+	}
+	if manifest.Server.Size <= 0 || manifest.Server.Size > maxServerBytes {
+		return "", errors.New("remote manifest has an invalid server size")
+	}
+	file := filepath.Base(manifest.Server.File)
+	if file == "" || file == "." || file == string(filepath.Separator) || strings.Contains(file, "..") {
+		file = "GoVNCServer.exe"
+	}
+
+	dirs := make([]string, 0, 2)
+	if m.serviceMode {
+		if exe, err := os.Executable(); err == nil {
+			dirs = append(dirs, filepath.Dir(exe))
+		}
+	}
+	dirs = append(dirs, filepath.Join(m.stateDir, "remote"))
+
+	var lastErr error
+	for _, dir := range dirs {
+		target := filepath.Join(dir, "GoVNCServer.exe")
+		if matchesHash(target, sha) {
+			return target, nil
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			lastErr = err
+			continue
+		}
+		if err := m.downloadBinary(ctx, sha, manifest.Server.Size, target); err != nil {
+			lastErr = err
+			continue
+		}
+		return target, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("could not stage GoVNCServer.exe")
+	}
+	return "", lastErr
+}
+
+func matchesHash(path, expected string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return false
+	}
+	return hex.EncodeToString(hasher.Sum(nil)) == expected
+}
+
+func (m *Manager) fetchManifest(ctx context.Context) (govncManifest, error) {
+	runCtx, cancel := context.WithTimeout(ctx, manifestTimeout)
+	defer cancel()
+	url := strings.TrimRight(m.identity.Server, "/") + "/govnc/manifest.json?ts=" + fmt.Sprintf("%d", time.Now().UnixNano())
+	request, err := http.NewRequestWithContext(runCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return govncManifest{}, err
+	}
+	request.Header.Set("User-Agent", "rmm-agent/remote")
+	request.Header.Set("Cache-Control", "no-cache")
+	response, err := m.client.Do(request)
+	if err != nil {
+		return govncManifest{}, fmt.Errorf("fetch govnc manifest: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return govncManifest{}, fmt.Errorf("fetch govnc manifest: HTTP %d", response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 32*1024))
+	if err != nil {
+		return govncManifest{}, err
+	}
+	var manifest govncManifest
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return govncManifest{}, fmt.Errorf("parse govnc manifest: %w", err)
+	}
+	return manifest, nil
+}
+
+func (m *Manager) downloadBinary(ctx context.Context, sha string, size int64, target string) error {
+	runCtx, cancel := context.WithTimeout(ctx, binaryTimeout)
+	defer cancel()
+	url := strings.TrimRight(m.identity.Server, "/") + "/govnc/GoVNCServer.exe?sha256=" + sha
+	request, err := http.NewRequestWithContext(runCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("User-Agent", "rmm-agent/remote")
+	request.Header.Set("Cache-Control", "no-cache")
+	response, err := m.client.Do(request)
+	if err != nil {
+		return fmt.Errorf("download GoVNCServer.exe: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("download GoVNCServer.exe: HTTP %d", response.StatusCode)
+	}
+	tempPath := target + ".part"
+	file, err := os.OpenFile(tempPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o700)
+	if err != nil {
+		return err
+	}
+	hasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(response.Body, maxServerBytes+1))
+	closeErr := file.Close()
+	if copyErr != nil {
+		_ = os.Remove(tempPath)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tempPath)
+		return closeErr
+	}
+	if written > maxServerBytes || (size > 0 && written != size) {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("GoVNCServer.exe size mismatch (got %d, expected %d)", written, size)
+	}
+	digest := hex.EncodeToString(hasher.Sum(nil))
+	if digest != sha {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("GoVNCServer.exe checksum mismatch")
+	}
+	if err := os.Rename(tempPath, target); err != nil {
+		_ = os.Remove(tempPath)
+		return err
+	}
+	return nil
+}
+
+func truncate(value string, max int) string {
+	if len(value) <= max {
+		return value
+	}
+	return value[:max]
+}

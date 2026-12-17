@@ -167,6 +167,25 @@ type CancelMessage struct {
 	JobID string `json:"jobId"`
 }
 
+type RemoteSessionStart struct {
+	ID        string `json:"id"`
+	RelayURL  string `json:"relayUrl"`
+	Token     string `json:"token"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+type RemoteSessionMessage struct {
+	Type    string             `json:"type"`
+	Session RemoteSessionStart `json:"session"`
+}
+
+type RemoteSessionStatusMessage struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+	Status    string `json:"status"`
+	Message   string `json:"message,omitempty"`
+}
+
 type AckMessage struct {
 	Type   string `json:"type"`
 	JobID  string `json:"jobId"`
