@@ -125,9 +125,13 @@ Status: **v1 is implemented and deployed.** Built-in apps are Chrome stable (x64
 - ArtCraft distribution details are deferred: public ArtCraft suite vs Launcher vs individual MSI; which apps; signing; mirroring permission; whether the Launcher should own updates.
 - winget/Chocolatey adapters remain options for the long tail, not the foundation.
 
-## Windows event profile (planned)
+## Monitoring & Windows event profile (v1 implemented)
 
-Log ingestion is not wired yet. Proposed default low-noise profile:
+Status: **v1 is implemented and deployed.** Metrics and events arrive over `POST /agent/v1/telemetry` (device bearer auth). Raw samples live in D1 `metric_samples` (60 s cadence, 7-day retention); curated events live in D1 `events` (30-day retention, deduped by device/channel/record id); `alerts` holds current state per tenant/device/rule fingerprint; `alert_counters` holds CPU/memory consecutive-sample streaks. A minute cron opens/resolves offline alerts and prunes retention; a Worker-side alert engine evaluates metric thresholds and direct event rules inline on ingest. Email is sent through Resend on open transitions only; missing secrets or API errors set `notify_error` and never fail ingestion.
+
+Implemented metric/offline rules: low disk (<10% free or <5 GiB), sustained CPU ≥90% (3 samples), sustained memory ≥95% (3 samples), offline ≥3 minutes. Implemented direct event rules: WHEA-Logger 18; Disk 7/11; Ntfs 55; Defender 1116/1117/5001/5007; Security 4740/1102; Kernel-Power 41 + EventLog 6008 + WER/BugCheck 1001 collapsed into one `unexpected_shutdown` alert. Event/hardware alerts are manually resolved; metric/offline alerts auto-resolve. Everything else collected is stored for the Major events list without paging.
+
+Original low-noise collection profile (implemented for telemetry):
 
 | Events | Handling |
 | --- | --- |

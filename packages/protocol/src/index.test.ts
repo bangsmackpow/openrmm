@@ -5,6 +5,7 @@ import {
   PROTOCOL_VERSION,
   runCommandInputSchema,
   serverToAgentMessageSchema,
+  telemetryRequestSchema,
 } from "./index";
 
 describe("protocol schemas", () => {
@@ -106,6 +107,33 @@ describe("protocol schemas", () => {
       },
     });
     expect(event.type).toBe("software.update");
+  });
+
+  it("validates telemetry batches", () => {
+    const parsed = telemetryRequestSchema.parse({
+      metrics: [
+        {
+          ts: new Date().toISOString(),
+          cpuPercent: 12.5,
+          memoryTotalBytes: 16_000_000_000,
+          memoryAvailableBytes: 8_000_000_000,
+          disks: [{ mount: "C:", totalBytes: 500_000_000_000, freeBytes: 100_000_000_000 }],
+        },
+      ],
+      events: [
+        {
+          ts: new Date().toISOString(),
+          channel: "System",
+          provider: "Microsoft-Windows-Kernel-Power",
+          eventId: 41,
+          level: 1,
+          recordId: 1234,
+        },
+      ],
+    });
+    expect(parsed.metrics).toHaveLength(1);
+    expect(parsed.events[0]?.eventId).toBe(41);
+    expect(() => telemetryRequestSchema.parse({ metrics: [{ cpuPercent: 150 }] })).toThrow();
   });
 
   it("rejects empty commands and excessive timeouts", () => {

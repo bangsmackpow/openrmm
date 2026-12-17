@@ -74,6 +74,35 @@ type SoftwareStatusMessage struct {
 	Message          string `json:"message,omitempty"`
 }
 
+type DiskInfo struct {
+	Mount      string `json:"mount"`
+	TotalBytes uint64 `json:"totalBytes"`
+	FreeBytes  uint64 `json:"freeBytes"`
+}
+
+type MetricSample struct {
+	TS                   string     `json:"ts"`
+	CPUPercent           float64    `json:"cpuPercent"`
+	MemoryTotalBytes     uint64     `json:"memoryTotalBytes"`
+	MemoryAvailableBytes uint64     `json:"memoryAvailableBytes"`
+	Disks                []DiskInfo `json:"disks"`
+}
+
+type EventRecord struct {
+	TS       string `json:"ts"`
+	Channel  string `json:"channel"`
+	Provider string `json:"provider"`
+	EventID  int    `json:"eventId"`
+	Level    int    `json:"level"`
+	RecordID int64  `json:"recordId"`
+	Message  string `json:"message,omitempty"`
+}
+
+type TelemetryBatch struct {
+	Metrics []MetricSample `json:"metrics"`
+	Events  []EventRecord  `json:"events"`
+}
+
 type AckMessage struct {
 	Type   string `json:"type"`
 	JobID  string `json:"jobId"`

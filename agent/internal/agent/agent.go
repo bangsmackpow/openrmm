@@ -19,9 +19,10 @@ import (
 	"builtnetwork.com/rmm/agent/internal/protocol"
 	"builtnetwork.com/rmm/agent/internal/software"
 	"builtnetwork.com/rmm/agent/internal/state"
+	"builtnetwork.com/rmm/agent/internal/telemetry"
 )
 
-const AgentVersion = "0.1.0"
+const AgentVersion = "0.3.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -48,7 +49,8 @@ type Client struct {
 	seenMu sync.Mutex
 	seen   map[string]time.Time
 
-	software *software.Manager
+	software  *software.Manager
+	telemetry *telemetry.Sender
 }
 
 func NewClient(identity state.Identity, logger *slog.Logger) *Client {
@@ -63,11 +65,13 @@ func NewClient(identity state.Identity, logger *slog.Logger) *Client {
 		seen:         make(map[string]time.Time),
 	}
 	client.software = software.New(client.send, logger.With("component", "software"))
+	client.telemetry = telemetry.New(identity, logger.With("component", "telemetry"))
 	return client
 }
 
 func (c *Client) Run(ctx context.Context) error {
 	go c.software.Run(ctx)
+	go c.telemetry.Run(ctx)
 	backoff := 250 * time.Millisecond
 	for {
 		if ctx.Err() != nil {

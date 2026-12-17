@@ -364,7 +364,7 @@ function SoftwarePage() {
                                 <span className={`dot h-1.5 w-1.5 ${deployment.online ? "dot-on" : "dot-off"}`} />
                                 <span className="truncate">{deployment.deviceName}</span>
                               </p>
-                              <p className="mt-1 truncate font-mono text-[11px] text-mist-500">
+                              <p className="mt-1 truncate font-mono text-[11px] text-mist-500" suppressHydrationWarning>
                                 {versionLine(deployment)} · {formatRelativeTime(deployment.updatedAt)}
                               </p>
                             </div>

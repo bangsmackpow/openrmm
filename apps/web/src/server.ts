@@ -1,7 +1,10 @@
 import handler from "@tanstack/react-start/server-entry";
 import { handleAgentApi, handleRealtimeConnect } from "#/server/gateway/agent-api";
+import { runMonitoringTick } from "#/server/monitoring/tick";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
 export { Gateway } from "#/server/gateway/do";
+
+const CATALOG_CRON = "23 */6 * * *";
 
 export default {
   async fetch(request: Request): Promise<Response> {
@@ -20,14 +23,26 @@ export default {
     return handler.fetch(request);
   },
 
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (controller.cron === CATALOG_CRON) {
+      ctx.waitUntil(
+        refreshSoftwareCatalogAndNotify(env)
+          .then((result) => {
+            console.log("software catalog sync", JSON.stringify(result));
+          })
+          .catch((error) => {
+            console.error("software catalog sync failed", error);
+          }),
+      );
+      return;
+    }
     ctx.waitUntil(
-      refreshSoftwareCatalogAndNotify(env)
+      runMonitoringTick(env)
         .then((result) => {
-          console.log("software catalog sync", JSON.stringify(result));
+          console.log("monitoring tick", JSON.stringify(result));
         })
         .catch((error) => {
-          console.error("software catalog sync failed", error);
+          console.error("monitoring tick failed", error);
         }),
     );
   },

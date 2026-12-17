@@ -493,7 +493,7 @@ function DeviceDetailPage() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <JobStatusBadge status={job.status} />
-                        <span className="whitespace-nowrap text-[11px] text-mist-500">
+                        <span className="whitespace-nowrap text-[11px] text-mist-500" suppressHydrationWarning>
                           {formatRelativeTime(job.createdAt)}
                         </span>
                       </div>
@@ -538,7 +538,9 @@ function DeviceDetailPage() {
                 {device.capabilities.powershellVersion ?? "Not detected"}
               </dd>
               <dt className="text-mist-500">Last seen</dt>
-              <dd className="truncate text-right text-mist-100">{formatRelativeTime(device.lastSeenAt)}</dd>
+              <dd className="truncate text-right text-mist-100" suppressHydrationWarning>
+                {formatRelativeTime(device.lastSeenAt)}
+              </dd>
               <dt className="text-mist-500">Enrolled</dt>
               <dd className="truncate text-right text-mist-100">{formatDateTime(device.createdAt)}</dd>
             </dl>

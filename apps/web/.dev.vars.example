@@ -12,7 +12,8 @@ BETTER_AUTH_URL=http://localhost:3000
 # because the branded zone has Bot Fight Mode enabled for non-browser clients.
 AGENT_ORIGIN=http://localhost:3000
 
-# Optional: email delivery for alerts (not wired yet)
-# RESEND_API_KEY=
-# ALERT_EMAIL_FROM=alerts@builtnetwork.com
-# ALERT_EMAIL_TO=support@builtnetwork.com
+# Email alerts (Resend). All three are required to send alert emails; without
+# them alerts are still recorded and shown in Monitoring with notify_error set.
+# RESEND_API_KEY=re_...
+# ALERT_EMAIL_FROM=OpenRMM Alerts <alerts@builtnetworks.com>
+# ALERT_EMAIL_TO=support@builtnetworks.com

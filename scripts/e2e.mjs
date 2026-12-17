@@ -250,6 +250,22 @@ async function main() {
     console.log("   Software catalog rendered; PowerShell 7 auto-desired for", deviceName);
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-software.png"), fullPage: true });
 
+    console.log("10. Checking Monitoring telemetry ingest and alerts UI");
+    await page.getByRole("link", { name: "Monitoring", exact: true }).first().click();
+    await waitForPath(page, (url) => url.pathname === "/monitoring", { label: "monitoring page" });
+    await page.locator('[data-page="monitoring"][data-hydrated="true"]').waitFor({ timeout: 30_000 });
+    await page.getByRole("heading", { name: "Monitoring", exact: true }).waitFor({ timeout: 20_000 });
+    const healthPanel = page.locator("section.panel").filter({ hasText: "Endpoint health" }).first();
+    const healthRow = healthPanel.locator("tbody tr").filter({ hasText: deviceName }).first();
+    await healthRow.waitFor({ timeout: 25_000 });
+    await waitUntil(async () => (await healthRow.innerText()).includes("%"), {
+      timeout: 25_000,
+      label: "a CPU/memory percentage in the device health row",
+    });
+    await page.getByText("Email delivery is not configured yet").waitFor({ timeout: 10_000 });
+    console.log("   Monitoring shows the endpoint's latest health sample; email configuration notice visible.");
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-monitoring.png"), fullPage: true });
+
     console.log("\nE2E PASSED");
     console.log(`Artifacts: ${ARTIFACTS}`);
     console.log(`Device: ${deviceName}`);

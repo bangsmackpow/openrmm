@@ -109,7 +109,7 @@ function DevicesPage() {
         <div>
           <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-300">Fleet</p>
           <h1 className="mt-1.5 text-[28px] font-semibold leading-tight tracking-tight text-mist-100">Devices</h1>
-          <p className="mt-1.5 text-sm text-mist-500">
+          <p className="mt-1.5 text-sm text-mist-500" suppressHydrationWarning>
             {devices.length === 0
               ? "No endpoints enrolled yet."
               : `${onlineCount} online · ${devices.length - onlineCount} offline · refreshed ${formatRelativeTime(fetchedAt)}`}
@@ -322,7 +322,7 @@ function DevicesPage() {
                     <td className="px-4 py-3.5">
                       <span className="font-mono text-xs text-mist-300">{device.agentVersion}</span>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3.5 text-xs text-mist-500">
+                    <td className="whitespace-nowrap px-4 py-3.5 text-xs text-mist-500" suppressHydrationWarning>
                       {formatRelativeTime(device.lastSeenAt)}
                     </td>
                     <td className="px-5 py-3.5 text-right">

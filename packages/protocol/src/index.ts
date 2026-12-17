@@ -243,6 +243,40 @@ export const enrollResponseSchema = z.object({
 });
 export type EnrollResponse = z.infer<typeof enrollResponseSchema>;
 
+/** Telemetry uploaded by agents over authenticated HTTPS. */
+export const telemetryDiskSchema = z.object({
+  mount: z.string().min(1).max(32),
+  totalBytes: z.number().int().nonnegative(),
+  freeBytes: z.number().int().nonnegative(),
+});
+export type TelemetryDisk = z.infer<typeof telemetryDiskSchema>;
+
+export const telemetryMetricSchema = z.object({
+  ts: z.string().min(1),
+  cpuPercent: z.number().min(0).max(100),
+  memoryTotalBytes: z.number().int().nonnegative(),
+  memoryAvailableBytes: z.number().int().nonnegative(),
+  disks: z.array(telemetryDiskSchema).max(64),
+});
+export type TelemetryMetric = z.infer<typeof telemetryMetricSchema>;
+
+export const telemetryEventSchema = z.object({
+  ts: z.string().min(1),
+  channel: z.string().min(1).max(160),
+  provider: z.string().min(1).max(200),
+  eventId: z.number().int().min(0).max(65535),
+  level: z.number().int().min(0).max(5),
+  recordId: z.number().int().nonnegative(),
+  message: z.string().max(1000).optional(),
+});
+export type TelemetryEvent = z.infer<typeof telemetryEventSchema>;
+
+export const telemetryRequestSchema = z.object({
+  metrics: z.array(telemetryMetricSchema).max(180).default([]),
+  events: z.array(telemetryEventSchema).max(500).default([]),
+});
+export type TelemetryRequest = z.infer<typeof telemetryRequestSchema>;
+
 export const runCommandInputSchema = z.object({
   deviceId: z.string().min(1),
   script: z

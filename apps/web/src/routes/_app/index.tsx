@@ -165,7 +165,10 @@ function DashboardPage() {
                       <td className="px-3 py-3 align-middle text-xs text-mist-300">
                         {formatLatency(job.createdAt, job.startedAt, job.status)}
                       </td>
-                      <td className="whitespace-nowrap px-5 py-3 text-right align-middle text-xs text-mist-500">
+                      <td
+                        className="whitespace-nowrap px-5 py-3 text-right align-middle text-xs text-mist-500"
+                        suppressHydrationWarning
+                      >
                         {formatRelativeTime(job.createdAt)}
                       </td>
                     </tr>

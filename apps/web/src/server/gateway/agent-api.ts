@@ -13,6 +13,7 @@ import {
 
 interface DeviceAuthRow {
   id: string;
+  name: string;
   tenant_id: string;
   secret_hash: string;
 }
@@ -35,6 +36,9 @@ export async function handleAgentApi(request: Request, env: Env): Promise<Respon
 
   if (url.pathname === "/agent/v1/enroll" && request.method === "POST") return handleEnroll(request, env);
   if (url.pathname === "/agent/v1/connect" && request.method === "GET") return handleAgentConnect(request, env);
+  if (url.pathname === "/agent/v1/telemetry" && request.method === "POST") {
+    return (await import("./telemetry-api")).handleTelemetry(request, env);
+  }
 
   return errorJson("not_found", 404);
 }
@@ -103,7 +107,7 @@ async function handleEnroll(request: Request, env: Env): Promise<Response> {
   return json(enrollResponseSchema.parse(response), 201);
 }
 
-async function authenticateDevice(request: Request, env: Env): Promise<DeviceAuthRow | null> {
+export async function authenticateDevice(request: Request, env: Env): Promise<DeviceAuthRow | null> {
   const header = request.headers.get("Authorization");
   if (!header?.startsWith("Bearer ")) return null;
   const credential = header.slice("Bearer ".length).trim();
@@ -112,7 +116,7 @@ async function authenticateDevice(request: Request, env: Env): Promise<DeviceAut
 
   const deviceId = credential.slice(0, dot);
   const secret = credential.slice(dot + 1);
-  const device = await env.DB.prepare("SELECT id, tenant_id, secret_hash FROM devices WHERE id = ?")
+  const device = await env.DB.prepare("SELECT id, name, tenant_id, secret_hash FROM devices WHERE id = ?")
     .bind(deviceId)
     .first<DeviceAuthRow>();
   if (!device) return null;

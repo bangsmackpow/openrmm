@@ -63,10 +63,9 @@ function AppLayout() {
           <Link to="/software" activeProps={{ "data-status": "active" }} className="nav-link">
             <Package className="h-4 w-4" /> Software
           </Link>
-          <div className="nav-link" aria-disabled="true" title="Monitoring is a later milestone">
+          <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link">
             <Activity className="h-4 w-4" /> Monitoring
-            <span className="badge badge-muted ml-auto px-1.5 py-0 text-[10px]">Soon</span>
-          </div>
+          </Link>
         </nav>
 
         <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
@@ -103,6 +102,9 @@ function AppLayout() {
             </Link>
             <Link to="/software" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Package className="h-4 w-4" />
+            </Link>
+            <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <Activity className="h-4 w-4" />
             </Link>
             <button
               type="button"

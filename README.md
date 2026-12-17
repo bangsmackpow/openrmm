@@ -5,7 +5,7 @@ Windows-first remote monitoring and management, built around two ideas:
 1. **Speed:** press Run in the browser and PowerShell is already executing on the endpoint. The agent holds a persistent WebSocket; no polling queue sits in the hot path.
 2. **One software lifecycle:** install and update are the same policy/reconciler. If RMM deployed it, RMM keeps it current.
 
-> **Current status — Milestone 1 + Software lifecycle v1 are live.** Production console: **https://rmm.builtnetworks.com**. Working end to end: admin bootstrap, Better Auth sessions, workspace tenancy, one-time enrollment, hosted one-line Windows installer, automatic bootstrap enrollment, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, latency telemetry, a LocalSystem Windows service, and software install/update management for Chrome, Firefox ESR, and PowerShell 7. Monitoring/event ingestion, email alerts, and remote-desktop integration are next (see [Roadmap](#roadmap)).
+> **Current status — Milestones 1 & 2 are live.** Production console: **https://rmm.builtnetworks.com**. Working end to end: admin bootstrap, Better Auth sessions, workspace tenancy, one-time enrollment, hosted one-line Windows installer, automatic bootstrap enrollment, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, latency telemetry, a LocalSystem Windows service, software install/update management (Chrome, Firefox ESR, PowerShell 7), 60-second endpoint health telemetry, curated major Windows events, alert evaluation, and email alert delivery through Resend (activates once the Resend secrets are set). Agent/execution hardening and remote-desktop integration are next (see [Roadmap](#roadmap)).
 
 ## What works today
 
@@ -17,7 +17,8 @@ Windows-first remote monitoring and management, built around two ideas:
 - **Go agent** — PowerShell 7 (`pwsh`) by default, Windows PowerShell 5.1 fallback, explicit 5.1 selection, timeout with process-tree termination, 256 KiB output cap, reconnect with jittered backoff, buffered exit frames, duplicate-job protection.
 - **Timing** — every job records created → dispatched → received → started → completed. The device page shows push, ack, total time-to-start, run time, and exit code. Cold-start time-to-start has measured 446 ms–1.09 s; a warm runspace pool is still planned.
 - **Software lifecycle** — a **Software** page deploys and updates **Google Chrome**, **Mozilla Firefox ESR**, and **PowerShell 7**. A device's desired state is pushed over its existing control socket; the agent downloads, verifies, installs, re-detects, and reports progress live. New catalog releases automatically retarget managed devices, so install and update are the same pipeline. PowerShell 7 is seeded automatically for every endpoint. See [Software lifecycle](#software-lifecycle).
-- **Tests** — protocol schemas, gateway ticket crypto, console formatters, Go executor tests (auto engine, explicit 5.1, non-zero exit, timeout/kill, bootstrap state), Go software tests (version compare, zip extraction/pointer activation, Authenticode verification, MSI registry detection), and a Playwright E2E script that drives the real UI and the staged agent binary.
+- **Monitoring & alerts** — endpoints upload CPU, memory, fixed-disk health, and curated major Windows events every 60 seconds. A **Monitoring** page shows endpoint health, major events, and open/resolved alerts; email notifications go to the support address through Resend. See [Monitoring & alerts](#monitoring--alerts).
+- **Tests** — protocol schemas, gateway ticket crypto, console formatters, email/alert-rule unit tests, Go executor tests (auto engine, explicit 5.1, non-zero exit, timeout/kill, bootstrap state), Go software tests (version compare, zip extraction/pointer activation, Authenticode verification, MSI registry detection), Go telemetry tests (CPU/memory/disk sampling and event collector), and a Playwright E2E script that drives the real UI and the staged agent binary through commands, Software, and Monitoring.
 
 ## Quick start (local)
 
@@ -108,6 +109,58 @@ How it works:
 - **Catalog refresh:** vendor feeds are queried by the Worker (Chrome versionhistory API, Mozilla product-details + MSI redirect, GitHub latest release + optional `hashes.sha256`). A failed feed keeps the previous release and is shown as a warning. Manual **Refresh versions** is on the Software page; cron runs at minute 23 every six hours.
 - **Current limits:** no uninstall, version pinning, group policies, or scheduled maintenance windows yet; Chrome/Firefox use MSI only; old PowerShell extraction folders are kept (they may be in use by running scripts) until a cleanup feature is added. The installed agent must be updated to the build containing this feature before it understands software manifests.
 
+## Monitoring & alerts
+
+**Telemetry upload:** every 60 seconds the agent collects one sample and uploads it with any newly seen major events to `POST /agent/v1/telemetry` using its device credentials. The payload is JSON over HTTPS, capped at 512 KiB; failed uploads stay buffered in memory (up to 180 samples / 500 events) and retry on the next cycle.
+
+**Metrics collected (Windows):**
+- CPU usage via `GetSystemTimes` deltas
+- Physical memory total/available via `GlobalMemoryStatusEx`
+- Fixed local disks via `GetLogicalDriveStrings` + `GetDiskFreeSpaceEx`
+
+**Major event profile** (Windows PowerShell `Get-WinEvent`, 150-second lookback with server-side dedupe by device/channel/record id):
+
+| Log | Collected |
+| --- | --- |
+| System | Levels 1–2 (Critical/Error), plus Warning IDs 7, 11, 17, 18, 19, 47, 51, 129, 153 |
+| Application | Levels 1–2 (Critical/Error) |
+| Security | IDs 4740 (account locked out) and 1102 (audit log cleared), when auditing emits them |
+| Microsoft-Windows-Windows Defender/Operational | IDs 1116, 1117, 5001, 5007 |
+
+The Windows PowerShell child gets a clean `PSModulePath` so collection also works when the agent is launched from a PowerShell 7 shell.
+
+**Built-in alert rules:**
+
+| Rule | Trigger | Resolution |
+| --- | --- | --- |
+| Low disk | Any fixed volume below 10% free **or** under 5 GiB free (first sample) | Automatic when the volume recovers |
+| High CPU | CPU ≥ 90% for 3 consecutive samples | Automatic once a sample is below threshold |
+| High memory | Used memory ≥ 95% for 3 consecutive samples | Automatic once a sample is below threshold |
+| Device offline | No live agent socket and last contact ≥ 3 minutes ago | Automatic when the agent reconnects and telemetry arrives |
+| Fatal hardware error | WHEA-Logger 18 | Manual **Resolve** in the console |
+| Disk error / NTFS corruption | Disk 7/11, Ntfs 55 | Manual |
+| Unexpected shutdown / BSOD | Kernel-Power 41, EventLog 6008, BugCheck 1001 — collapsed into one `unexpected_shutdown` alert per device | Manual |
+| Defender | 1116/1117 (malware, critical) and 5001/5007 (protection changed, warning) | Manual |
+| Account lockout / audit log cleared | Security 4740 / 1102 | Manual |
+
+Other collected events (service 7031/7034, Application Error 1000, Windows Update 20, WDI corrected hardware errors, Disk 51/153, etc.) are stored and shown in **Monitoring → Major events** but do not page by default yet.
+
+**Email notifications:** Resend (`POST https://api.resend.com/emails`) with an `Idempotency`-friendly one-email-per-open-alert rule: repeated occurrences while an alert is open update the alert detail without resending. Missing configuration or API errors are recorded on the alert (`notify_error`) and shown in the UI; telemetry ingest never fails because email failed. Recovery emails are not sent in v1.
+
+Set the email secrets with Wrangler (use a verified Resend sender on your domain):
+
+```powershell
+"re_your_api_key" | pnpm --filter @rmm/web exec wrangler secret put RESEND_API_KEY
+"OpenRMM Alerts <alerts@builtnetworks.com>" | pnpm --filter @rmm/web exec wrangler secret put ALERT_EMAIL_FROM
+"support@builtnetworks.com" | pnpm --filter @rmm/web exec wrangler secret put ALERT_EMAIL_TO
+```
+
+**Workers cron (two schedules):**
+- `* * * * *` — offline detection, stale-alert cleanup, and retention pruning
+- `23 */6 * * *` — software catalog refresh
+
+**Retention:** raw metric samples 7 days; major events 30 days; resolved alerts 30 days; open alerts remain until resolved. Correlation rules (failed-logon aggregation, service crash loops, update failure counts) and per-tenant rule customization are not implemented yet; metric storage is D1 for the current 20–300 seat target and should move to a time-series store if the fleet grows much larger.
+
 ## Tests
 
 ```powershell
@@ -135,6 +188,7 @@ apps/web/                  TanStack Start console + Cloudflare Worker
   src/server/gateway/      Agent API, Gateway Durable Object, HMAC tickets, crypto helpers
   src/server/functions/    Authenticated server functions (devices, jobs, workspace, software)
   src/server/software/     Catalog definitions, version comparison, vendor feed sync
+  src/server/monitoring/   Alert engine, Resend email adapter, offline tick + retention
   src/db/                  Drizzle schema (Better Auth + app tables) and migrations
   src/routes/              Login, setup, overview, devices, device command console
   src/lib/                 Auth client, formatters, realtime WebSocket hook
@@ -146,6 +200,7 @@ agent/                     Go Windows agent
   internal/software/       Desired-state reconcile, download/hash, MSI + ZIP installers
   internal/apps/           Versioned portable app pointer under Program Files\OpenRMM\apps
   internal/state/          identity.json + bootstrap.json persistence
+  internal/telemetry/      CPU/memory/disk + curated event collectors, buffered uploader
   internal/protocol/       Wire messages (mirrors packages/protocol)
 scripts/e2e.mjs            Playwright-core end-to-end test
 scripts/stage-agent.mjs    Cross-compile Windows x64 agent into public/download + checksum
@@ -180,6 +235,8 @@ See [docs/architecture.md](docs/architecture.md) for the software lifecycle desi
 - Custom domain (console): `rmm.builtnetworks.com` in zone `builtnetworks.com`. Preview URLs are disabled.
 - Agent/install/realtime origin: `https://openrmm.curtislamasters.workers.dev`, set via Worker var `AGENT_ORIGIN`. The zone's Bot Fight Mode challenges PowerShell/non-browser clients on the custom domain, so machine traffic uses workers.dev; the console stays branded.
 - Secrets set in Cloudflare (never in the repo): `BETTER_AUTH_SECRET`, `REALTIME_TICKET_SECRET`, `BETTER_AUTH_URL=https://rmm.builtnetworks.com`.
+- Email alert secrets (optional until configured): `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`.
+- Crons: `* * * * *` (monitoring tick), `23 */6 * * *` (software catalog sync).
 
 To ship an update:
 
@@ -212,8 +269,8 @@ The repo name is `openrmm`; the product UI is branded BuiltNetwork RMM. No licen
 ## Roadmap
 
 1. **Software lifecycle — v1 shipped:** catalog recipes, desired-state deployment, automatic updates, and PowerShell 7 auto-install are live. Next increments: uninstall/pinning, group policies and maintenance windows, custom MSI uploads, old-version cleanup.
-2. **Monitoring & events (next):** CPU/memory/disk metrics over 30–60 s intervals, curated Windows event profile with correlation rules, offline detection, email alerts with dedupe/cooldowns, Analytics Engine for recent metrics and R2 for archives.
-4. **Agent hardening:** Authenticode signing, MSI packaging, signed auto-update, DPAPI secret storage, warm PowerShell runspace pool, Server Core validation.
-5. **Tenancy & identity:** invitation flow, technician/viewer roles, 2FA/passkey UI, audit views, rate limits, per-tenant quotas.
-6. **Remote desktop:** integrate [`bangsmackpow/managed`](https://github.com/bangsmackpow/managed) (Rust agent, Cloudflare `SessionRoom` DO, Realtime TURN, React viewer) through shared device identity, session tickets, RBAC, and audit.
-7. **Later:** Linux (RHEL/Debian) and recent macOS agents, own infrastructure/microservice split, MSP ergonomics, OS patch management, reporting/API integrations.
+2. **Monitoring & events — v1 shipped:** 60-second health telemetry, curated Windows events, built-in alert rules, offline detection, retention, and Resend email notifications are live. Next increments: correlation rules (failed-logon aggregation, service/app crash loops, update failures), per-tenant thresholds and maintenance windows, recovery emails, time-series rollups beyond 7 days.
+3. **Agent & execution hardening (next):** signed jobs + Ed25519 device identity, Authenticode signing, signed auto-update, MSI packaging, DPAPI secret storage, warm PowerShell runspace pool, Server Core validation.
+4. **Tenancy & identity:** invitation flow, technician/viewer roles, 2FA/passkey UI, audit views, rate limits, per-tenant quotas.
+5. **Remote desktop:** integrate [`bangsmackpow/managed`](https://github.com/bangsmackpow/managed) (Rust agent, Cloudflare `SessionRoom` DO, Realtime TURN, React viewer) through shared device identity, session tickets, RBAC, and audit. GoVNC (`dev\govnc`) is a portable VNC viewer option, not a full remote desktop data plane.
+6. **Later:** Linux (RHEL/Debian) and recent macOS agents, own infrastructure/microservice split, MSP ergonomics, OS patch management, reporting/API integrations.

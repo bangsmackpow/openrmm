@@ -1,6 +1,6 @@
 export * from "./auth-schema";
 
-import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /**
  * Application tables. Every row carries tenant_id, which is the Better Auth
@@ -110,6 +110,92 @@ export const deviceSoftware = sqliteTable(
     index("device_software_tenant_idx").on(table.tenantId),
     index("device_software_device_idx").on(table.deviceId),
   ],
+);
+
+/** One-minute endpoint health sample. Raw retention is 7 days (cleaned by cron). */
+export const metricSamples = sqliteTable(
+  "metric_samples",
+  {
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    ts: text("ts").notNull(),
+    cpuPercent: real("cpu_percent").notNull(),
+    memoryTotalBytes: integer("memory_total_bytes").notNull(),
+    memoryAvailableBytes: integer("memory_available_bytes").notNull(),
+    disksJson: text("disks_json").notNull().default("[]"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deviceId, table.ts] }),
+    index("metric_samples_tenant_ts_idx").on(table.tenantId, table.ts),
+    index("metric_samples_ts_idx").on(table.ts),
+  ],
+);
+
+/** Curated major Windows events. Deduplicated by device/channel/record id. */
+export const events = sqliteTable(
+  "events",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    ts: text("ts").notNull(),
+    channel: text("channel").notNull(),
+    provider: text("provider").notNull(),
+    eventId: integer("event_id").notNull(),
+    level: integer("level").notNull(),
+    recordId: integer("record_id").notNull(),
+    message: text("message"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("events_device_channel_record_uq").on(table.deviceId, table.channel, table.recordId),
+    index("events_tenant_ts_idx").on(table.tenantId, table.ts),
+    index("events_ts_idx").on(table.ts),
+  ],
+);
+
+/**
+ * Current alert state per device/rule. One row per fingerprint so repeated
+ * events while open do not send duplicate emails. Event/hardware alerts are
+ * resolved manually in the console; metric/offline alerts resolve automatically.
+ */
+export const alerts = sqliteTable(
+  "alerts",
+  {
+    fingerprint: text("fingerprint").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    ruleKey: text("rule_key").notNull(),
+    severity: text("severity").notNull(),
+    title: text("title").notNull(),
+    detail: text("detail").notNull(),
+    status: text("status").notNull().default("open"),
+    openedAt: text("opened_at").notNull(),
+    resolvedAt: text("resolved_at"),
+    lastNotifiedAt: text("last_notified_at"),
+    notifyError: text("notify_error"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("alerts_tenant_status_idx").on(table.tenantId, table.status),
+    index("alerts_device_idx").on(table.deviceId),
+  ],
+);
+
+/** Consecutive-sample counters for CPU/memory threshold rules. */
+export const alertCounters = sqliteTable(
+  "alert_counters",
+  {
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    ruleKey: text("rule_key").notNull(),
+    count: integer("count").notNull().default(0),
+    lastTs: text("last_ts").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.deviceId, table.ruleKey] })],
 );
 
 export const auditEvents = sqliteTable(
