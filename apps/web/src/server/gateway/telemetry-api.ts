@@ -8,7 +8,7 @@ import {
   type DeviceRef,
 } from "#/server/monitoring/alerts";
 import { getMonitoringPolicy } from "#/server/monitoring/policy";
-import { authenticateDevice } from "./agent-api";
+import { authenticateDevice, recordDeviceWanIp } from "./agent-api";
 import { isoNow } from "./shared";
 
 const MAX_BODY_BYTES = 512 * 1024;
@@ -49,10 +49,21 @@ export async function handleTelemetry(request: Request, env: Env): Promise<Respo
     return json({ error: "invalid_request", issues: parsed.error.issues.slice(0, 5).map((issue) => issue.message) }, 400);
   }
 
-  const { metrics, events, rollups, transitions, policyRevision } = parsed.data;
+  const { metrics, events, rollups, transitions, policyRevision, lanIp } = parsed.data;
   const edgeMode = policyRevision !== undefined;
   const deviceRef: DeviceRef = { tenantId: device.tenant_id, deviceId: device.id, deviceName: device.name };
   const now = isoNow();
+
+  if (lanIp?.trim()) {
+    const nextLanIp = lanIp.trim().slice(0, 64);
+    await env.DB.prepare(
+      `UPDATE devices SET lan_ip = ?, updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND (lan_ip IS NULL OR lan_ip != ?)`,
+    )
+      .bind(nextLanIp, now, device.id, device.tenant_id, nextLanIp)
+      .run();
+  }
+  await recordDeviceWanIp(env, request, device);
 
   // Latest-health heartbeat: one row per device, overwritten in place. The
   // agent sends the latest sample with its periodic rollup upload.

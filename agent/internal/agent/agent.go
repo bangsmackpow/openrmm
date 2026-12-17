@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -22,7 +23,7 @@ import (
 	"builtnetwork.com/rmm/agent/internal/telemetry"
 )
 
-const AgentVersion = "0.5.0"
+const AgentVersion = "0.6.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -49,6 +50,9 @@ type Client struct {
 	seenMu sync.Mutex
 	seen   map[string]time.Time
 
+	activeMu   sync.Mutex
+	activeJobs map[string]context.CancelFunc
+
 	software  *software.Manager
 	telemetry *telemetry.Sender
 }
@@ -63,6 +67,7 @@ func NewClient(identity state.Identity, logger *slog.Logger) *Client {
 		executor:     executor.New(),
 		logger:       logger.With("deviceId", identity.DeviceID),
 		seen:         make(map[string]time.Time),
+		activeJobs:   make(map[string]context.CancelFunc),
 	}
 	client.software = software.New(client.send, logger.With("component", "software"))
 	client.telemetry = telemetry.New(identity, logger.With("component", "telemetry"))
@@ -217,6 +222,17 @@ func (c *Client) runConnection(ctx context.Context) error {
 				continue
 			}
 			c.telemetry.SetPolicy(msg.Policy)
+		case "cancel":
+			var msg protocol.CancelMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed cancel request", "error", err)
+				continue
+			}
+			if c.cancelActiveJob(msg.JobID) {
+				c.logger.Info("operator canceled job", "jobId", msg.JobID)
+			} else {
+				c.logger.Debug("cancel requested for job that is not running", "jobId", msg.JobID)
+			}
 		case "ping":
 			// Server application-level ping: the WebSocket pong is enough, nothing to do.
 		default:
@@ -310,12 +326,23 @@ func (c *Client) handleJob(ctx context.Context, job protocol.Job) {
 		return
 	}
 
+	jobCtx, cancelJob := context.WithCancel(ctx)
+	var canceledByOperator atomic.Bool
+	c.registerActiveJob(job.ID, func() {
+		canceledByOperator.Store(true)
+		cancelJob()
+	})
+
 	go func() {
+		defer func() {
+			c.unregisterActiveJob(job.ID)
+			cancelJob()
+		}()
 		now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 		c.send(protocol.AckMessage{Type: "ack", JobID: job.ID, Phase: "received", At: now()}, true)
 
 		seq := 0
-		result := c.executor.Run(ctx, job, executor.Hooks{
+		result := c.executor.Run(jobCtx, job, executor.Hooks{
 			OnStart: func(engine string, pid int) {
 				c.send(protocol.AckMessage{
 					Type:   "ack",
@@ -346,12 +373,38 @@ func (c *Client) handleJob(ctx context.Context, job protocol.Job) {
 			TimedOut:   result.TimedOut,
 			Output:     result.Output,
 		}
-		if result.Error != "" {
+		if result.Canceled && canceledByOperator.Load() {
+			exit.Canceled = true
+			exit.Error = "Command canceled by operator"
+		} else if result.Error != "" {
 			exit.Error = result.Error
 		}
 		c.send(exit, true)
-		c.logger.Info("job finished", "jobId", job.ID, "exitCode", result.ExitCode, "timedOut", result.TimedOut, "duration", result.Duration.String())
+		c.logger.Info("job finished", "jobId", job.ID, "exitCode", result.ExitCode, "timedOut", result.TimedOut, "canceled", exit.Canceled, "duration", result.Duration.String())
 	}()
+}
+
+func (c *Client) registerActiveJob(jobID string, cancel context.CancelFunc) {
+	c.activeMu.Lock()
+	defer c.activeMu.Unlock()
+	c.activeJobs[jobID] = cancel
+}
+
+func (c *Client) unregisterActiveJob(jobID string) {
+	c.activeMu.Lock()
+	defer c.activeMu.Unlock()
+	delete(c.activeJobs, jobID)
+}
+
+func (c *Client) cancelActiveJob(jobID string) bool {
+	c.activeMu.Lock()
+	cancel := c.activeJobs[jobID]
+	c.activeMu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
 }
 
 func (c *Client) claimJob(jobID string) bool {

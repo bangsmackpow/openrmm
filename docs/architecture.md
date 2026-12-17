@@ -79,8 +79,9 @@ All application tables include `tenant_id` (the Better Auth organization id). Cr
 | --- | --- |
 | `user`, `session`, `account`, `verification`, `organization`, `member`, `invitation`, `twoFactor` | Better Auth core + organization + two-factor plugins. |
 | `enrollment_tokens` | One-time, 24-hour tokens; only SHA-256 hashes are stored. Tenant-scoped, created by an admin. |
-| `devices` | Tenant device inventory: name, hostname, OS/version, arch, agent version, capabilities JSON, secret hash, last seen. Secrets are never returned by read APIs. |
-| `jobs` | Durable command records and a 16 KiB output preview + optional `output_r2_key` for full output in R2, timestamps, engine used, exit code, duration, error, creator. |
+| `devices` | Tenant device inventory: name, hostname, OS/version, arch, agent version, capabilities JSON, secret hash, LAN IPv4 (agent 0.6.0+), WAN IPv4 + observed time (from `CF-Connecting-IP`), last seen. Secrets are never returned by read APIs. |
+| `jobs` | Durable command records and a 16 KiB output preview + optional `output_r2_key` for full output in R2, timestamps, engine used, exit code, duration, error, creator, `cancel_requested_at`. Statuses include `cancelling` and `cancelled`. |
+| `custom_scripts` | Workspace-shared scripts saved from the Scripts page (name unique per tenant, description, script, engine, timeout, creator). Built-in runbooks live in `apps/web/src/server/scripts/builtins.ts`. |
 | `device_health` | One latest health sample per device (heartbeat overwrite; read by Monitoring). |
 | `metric_rollups` | Agent-computed 5-minute aggregates keyed by `(device_id, bucket_start)`; retention 30 days. |
 | `monitoring_policies` | Per-tenant monitoring policy JSON + revision; absent rows fall back to protocol defaults. |
@@ -99,6 +100,8 @@ R2 is wired for large job output (`OUTPUTS`). Queues and Analytics Engine bindin
 - **Agent auto-update:** the installed Windows service (v0.5.0+) polls `/download/rmm-agent.json` every 6 hours with a 1–6 minute startup delay, downloads `/download/rmm-agent.exe?sha256=…` when the manifest version is newer, verifies SHA-256 and the staged binary's `version` output, then launches the staged binary as a detached `apply-update` helper and stops the service. The helper waits for the old process to exit, renames the installed exe to `.old`, moves the staged exe into place, starts `OpenRMMAgent`, and rolls back to `.old` if the service does not reach Running; it logs to `C:\ProgramData\OpenRMM\update.log`. Auto-update is disabled for console/E2E runs. The manifest and binary are trusted over HTTPS + SHA-256 until Authenticode signing and signed manifests are added.
 - **Console realtime:** server function mints a five-minute HMAC-SHA256 ticket containing tenant and user ids; `/realtime/connect` verifies it before forwarding to the DO.
 - **Hygiene:** unknown/foreign job frames are ignored by the DO after ownership checks; the agent ignores jobs addressed to another device/tenant; hung commands are killed as a process tree.
+- **Job cancellation:** the device console and Scripts page call `cancelJobFn` → Gateway DO `cancelJob(tenantId, jobId)` → `cancel` frame to the connected agent. Agent 0.6.0+ tracks active job contexts and kills the process tree; its exit frame carries `canceled: true` and D1 records `cancelled`. Jobs not yet started are canceled directly. The minute cron reconciles stale active jobs (`timed_out` after timeout + 2 min grace; unacknowledged `cancelling` becomes `failed` after 90 s). Older agents ignore the cancel frame; their jobs are reconciled by the sweep.
+- **Addresses:** LAN IPv4 comes from the agent (default-route source via UDP route lookup, fallback active non-loopback adapter; excludes loopback/APIPA/multicast). WAN IPv4 is captured from `CF-Connecting-IP` at enrollment, agent connect, and telemetry only when changed. Devices table shows LAN; device detail shows LAN and public IP.
 
 ### Known gaps to close before broader use
 
@@ -156,6 +159,13 @@ Original low-noise collection profile (implemented for telemetry):
 | 1074, 6005, 6006, 7036, 4624, informational | Ignore by default. |
 
 Service stopped, low disk, CPU/memory pressure, pending reboot, and offline status are state/metric checks, not event alerts.
+
+## Fleet UI, software views, and Scripts (implemented)
+
+- **Devices table:** one row per computer with a health bubble (green = online + fresh sample + no open alerts, yellow = warning alert or stale health, red = offline or critical alert, gray = never connected), LAN IP, CPU/RAM/worst-disk snapshot (last sample preserved for offline devices), and Install software / Run script / Remote access actions (Remote access intentionally disabled until integrated). It refreshes every 30 s while visible plus gateway presence events. Device detail shows LAN/public IP, installed vs. installable catalog software, the command console, and job history.
+- **Software page:** default view is a searchable table of catalog applications with latest version and installed-device count (`installedVersion` from managed deployments); expanding a row keeps per-device deploy controls. `/software?device=<id>` is a device-scoped view with Installed on this computer, In progress / needs attention, and Installable sections with Install/Retry/Update buttons. Counts currently cover the managed catalog, not arbitrary installed software inventory.
+- **Scripts page:** `/scripts?device=<id>` with device selector, library dropdown of built-in diagnostics/maintenance runbooks + saved custom scripts (`custom_scripts`), editable script body, engine/timeout controls, Run (with confirmation for mutating built-ins), Save as custom script, Delete custom scripts, recent runs, streaming output, and Cancel. Built-in scripts include system summary, network config, disk health, top processes, logged-on users, installed software inventory, pending reboot, Windows Update status, Defender status, recent critical/error events, stopped automatic services, connectivity test, flush DNS, clear temp, backup registry, chkdsk scan, sfc /scannow, DISM RestoreHealth, spooler restart, and spooler clear/restart.
+- **Cancellation + reconciliation:** see Security model above; cancellation requires agent 0.6.0+ and the minute cron cleans up stale jobs.
 
 ## Remote desktop integration
 

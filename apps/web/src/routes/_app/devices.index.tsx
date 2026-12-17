@@ -1,25 +1,124 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import {
   Check,
-  ChevronRight,
   CircleAlert,
   Copy,
   KeyRound,
   LoaderCircle,
+  Monitor,
+  Package,
   Plus,
   RefreshCw,
+  SquareTerminal,
   Terminal,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { friendlyError, formatDateTime, formatRelativeTime, osLabel, truncateMiddle } from "#/lib/format";
+import { friendlyError, formatDateTime, formatRelativeTime } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
-import { createEnrollmentTokenFn, listDevicesFn } from "#/server/functions/devices";
+import {
+  createEnrollmentTokenFn,
+  listDevicesFn,
+  type DeviceListView,
+} from "#/server/functions/devices";
 
 export const Route = createFileRoute("/_app/devices/")({
   loader: () => listDevicesFn(),
   component: DevicesPage,
 });
+
+const HEALTH_STALE_MS = 10 * 60 * 1000;
+
+type HealthTone = "healthy" | "warning" | "critical" | "unknown";
+
+function healthTone(device: DeviceListView): { tone: HealthTone; label: string } {
+  const notes: string[] = [];
+  if (!device.online) {
+    if (!device.lastSeenAt && !device.health) {
+      return { tone: "unknown", label: "Never connected" };
+    }
+    notes.push("Offline");
+  }
+  if (device.alerts.criticalCount > 0) notes.push(`${device.alerts.criticalCount} critical alert(s)`);
+  if (device.alerts.warningCount > 0) notes.push(`${device.alerts.warningCount} warning alert(s)`);
+  const sampleTs = device.health ? Date.parse(device.health.ts) : NaN;
+  const stale = !Number.isFinite(sampleTs) || Date.now() - sampleTs > HEALTH_STALE_MS;
+  if (device.online && stale) notes.push(device.health ? "Health sample is stale" : "Waiting for health data");
+  const detail = device.alerts.titles.length > 0 ? ` — ${device.alerts.titles.join(" · ")}` : "";
+  if (!device.online && device.lastSeenAt) notes.unshift(`Last seen ${formatRelativeTime(device.lastSeenAt)}`);
+
+  if (device.online && device.alerts.criticalCount > 0) {
+    return { tone: "critical", label: notes.join(" · ") + detail };
+  }
+  if (!device.online) {
+    return { tone: "critical", label: notes.join(" · ") + detail };
+  }
+  if (device.alerts.warningCount > 0 || stale) {
+    return { tone: "warning", label: notes.join(" · ") + detail };
+  }
+  return { tone: "healthy", label: "Healthy — online, no open alerts" };
+}
+
+const TONE_STYLES: Record<HealthTone, { bubble: string; ring: string }> = {
+  healthy: { bubble: "bg-emerald-400", ring: "ring-emerald-400/25" },
+  warning: { bubble: "bg-amber-400", ring: "ring-amber-400/25" },
+  critical: { bubble: "bg-red-500", ring: "ring-red-500/25" },
+  unknown: { bubble: "bg-mist-600", ring: "ring-mist-600/25" },
+};
+
+function formatPercent(value: number): string {
+  return `${Math.round(value)}%`;
+}
+
+function worstDisk(device: DeviceListView): { mount: string; freePercent: number; freeBytes: number; totalBytes: number } | null {
+  if (!device.health) return null;
+  let worst: { mount: string; freePercent: number; freeBytes: number; totalBytes: number } | null = null;
+  for (const disk of device.health.disks) {
+    if (disk.totalBytes <= 0) continue;
+    const freePercent = (disk.freeBytes / disk.totalBytes) * 100;
+    if (!worst || freePercent < worst.freePercent) {
+      worst = { mount: disk.mount, freePercent, freeBytes: disk.freeBytes, totalBytes: disk.totalBytes };
+    }
+  }
+  return worst;
+}
+
+function formatBytesCompact(bytes: number): string {
+  const gib = bytes / 1024 ** 3;
+  if (gib >= 1) return `${gib.toFixed(1)} GiB`;
+  return `${Math.round(bytes / 1024 ** 2)} MiB`;
+}
+
+function HealthSnapshot({ device }: { device: DeviceListView }) {
+  if (!device.health) {
+    return <span className="text-[11px] text-mist-500">No snapshot yet</span>;
+  }
+  const disk = worstDisk(device);
+  const stale = Date.now() - Date.parse(device.health.ts) > HEALTH_STALE_MS;
+  const diskLow = disk && (disk.freePercent < 10 || disk.freeBytes < 5 * 1024 ** 3);
+  return (
+    <span
+      className={`font-mono text-[11.5px] ${stale ? "text-mist-500" : "text-mist-200"}`}
+      title={`Snapshot ${formatRelativeTime(device.health.ts)}${
+        disk ? ` · ${disk.mount} has ${formatBytesCompact(disk.freeBytes)} free of ${formatBytesCompact(disk.totalBytes)}` : ""
+      }`}
+    >
+      <span className={device.health.cpuPercent >= 90 ? "text-amber-300" : ""}>CPU {formatPercent(device.health.cpuPercent)}</span>
+      <span className="mx-1.5 text-mist-600">·</span>
+      <span className={device.health.memoryUsedPercent >= 95 ? "text-amber-300" : ""}>
+        RAM {formatPercent(device.health.memoryUsedPercent)}
+      </span>
+      <span className="mx-1.5 text-mist-600">·</span>
+      {disk ? (
+        <span className={diskLow ? "text-amber-300" : ""}>
+          {disk.mount} {formatPercent(disk.freePercent)} free
+        </span>
+      ) : (
+        <span className="text-mist-500">no disks</span>
+      )}
+    </span>
+  );
+}
 
 function DevicesPage() {
   const initial = Route.useLoaderData();
@@ -58,7 +157,9 @@ function DevicesPage() {
   }
 
   useEffect(() => {
-    const timer = window.setInterval(() => void refresh(), 4000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, 30_000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -273,73 +374,114 @@ function DevicesPage() {
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] border-collapse text-left">
-              <thead>
-                <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
-                  <th className="px-5 py-3 font-bold">Device</th>
-                  <th className="px-4 py-3 font-bold">Status</th>
-                  <th className="px-4 py-3 font-bold">Operating system</th>
-                  <th className="px-4 py-3 font-bold">Agent</th>
-                  <th className="px-4 py-3 font-bold">Last seen</th>
-                  <th className="px-5 py-3 text-right font-bold">
-                    <span className="sr-only">Open</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {devices.map((device) => (
-                  <tr key={device.id} className="table-row-hover border-t border-white/[0.05]">
-                    <td className="px-5 py-3.5">
-                      <Link
-                        to="/devices/$deviceId"
-                        params={{ deviceId: device.id }}
-                        className="group inline-flex max-w-[300px] items-center gap-2.5 no-underline"
-                      >
-                        <span className={`dot ${device.online ? "dot-on" : "dot-off"}`} />
-                        <span className="min-w-0">
-                          <span className="block truncate text-sm font-semibold text-mist-100 group-hover:text-brand-300">
-                            {device.name}
-                          </span>
-                          <span className="mt-0.5 block truncate text-xs text-mist-500">
-                            {device.hostname} · <span className="font-mono">{truncateMiddle(device.id, 16, 6)}</span>
-                          </span>
-                        </span>
-                      </Link>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className={device.online ? "badge badge-ok" : "badge badge-muted"}>
-                        <span className={`dot h-1.5 w-1.5 ${device.online ? "dot-on" : "dot-off"}`} />
-                        {device.online ? "Online" : "Offline"}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className="block text-sm text-mist-300">
-                        {device.osVersion ? `Windows ${device.osVersion}` : device.os}
-                      </span>
-                      <span className="mt-0.5 block text-xs text-mist-500">{osLabel(device.os, device.arch)}</span>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className="font-mono text-xs text-mist-300">{device.agentVersion}</span>
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3.5 text-xs text-mist-500" suppressHydrationWarning>
-                      {formatRelativeTime(device.lastSeenAt)}
-                    </td>
-                    <td className="px-5 py-3.5 text-right">
-                      <Link
-                        to="/devices/$deviceId"
-                        params={{ deviceId: device.id }}
-                        aria-label={`Open ${device.name}`}
-                        className="inline-grid h-8 w-8 place-items-center rounded-lg border border-white/10 text-mist-500 no-underline transition-colors hover:border-brand-400/40 hover:text-brand-300"
-                      >
-                        <ChevronRight className="h-4 w-4" />
-                      </Link>
-                    </td>
+          <>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-white/[0.06] px-5 py-3 text-[11px] text-mist-500">
+              <span className="font-bold uppercase tracking-[0.14em] text-mist-400">Fleet status</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-emerald-400" /> Healthy
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-amber-400" /> Warning
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-red-500" /> Offline / critical
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-mist-600" /> Never seen
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1080px] border-collapse text-left">
+                <thead>
+                  <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                    <th className="w-10 px-4 py-2.5 font-bold">
+                      <span className="sr-only">Status</span>
+                    </th>
+                    <th className="px-2 py-2.5 font-bold">Computer</th>
+                    <th className="px-3 py-2.5 font-bold">LAN IP</th>
+                    <th className="px-3 py-2.5 font-bold">CPU / disk / memory</th>
+                    <th className="px-5 py-2.5 text-right font-bold">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {devices.map((device) => {
+                    const status = healthTone(device);
+                    const styles = TONE_STYLES[status.tone];
+                    return (
+                      <tr key={device.id} className="table-row-hover border-t border-white/[0.05]">
+                        <td className="px-4 py-2.5">
+                          <span
+                            className={`relative inline-flex h-5 w-5 items-center justify-center rounded-full ring-4 ${styles.ring}`}
+                            title={status.label}
+                            aria-label={status.label}
+                          >
+                            <span className={`h-2.5 w-2.5 rounded-full ${styles.bubble}`} />
+                          </span>
+                        </td>
+                        <td className="px-2 py-2.5">
+                          <Link
+                            to="/devices/$deviceId"
+                            params={{ deviceId: device.id }}
+                            className="group inline-flex max-w-[260px] flex-col no-underline"
+                            title={`Open ${device.name}`}
+                          >
+                            <span className="truncate text-sm font-semibold text-mist-100 group-hover:text-brand-300">
+                              {device.name}
+                            </span>
+                            <span className="truncate text-[11px] text-mist-500">
+                              {device.hostname}
+                              {!device.online && device.lastSeenAt ? ` · last seen ${formatRelativeTime(device.lastSeenAt)}` : ""}
+                            </span>
+                          </Link>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-mist-300">
+                          {device.lanIp ?? (
+                            <span className="text-mist-600" title="Reported by agent 0.6.0+">
+                              —
+                            </span>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2.5">
+                          <HealthSnapshot device={device} />
+                        </td>
+                        <td className="whitespace-nowrap px-5 py-2.5">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Link
+                              to="/software"
+                              search={{ device: device.id }}
+                              className="btn btn-sm no-underline"
+                              title={`Install software on ${device.name}`}
+                            >
+                              <Package className="h-3.5 w-3.5" />
+                              Install software
+                            </Link>
+                            <Link
+                              to="/scripts"
+                              search={{ device: device.id }}
+                              className="btn btn-sm no-underline"
+                              title={`Run a script on ${device.name}`}
+                            >
+                              <SquareTerminal className="h-3.5 w-3.5" />
+                              Run script
+                            </Link>
+                            <button
+                              type="button"
+                              className="btn btn-sm cursor-not-allowed opacity-45"
+                              disabled
+                              title="Remote access is coming soon"
+                            >
+                              <Monitor className="h-3.5 w-3.5" />
+                              Remote access
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </section>
     </div>

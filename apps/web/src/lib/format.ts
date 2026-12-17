@@ -72,12 +72,16 @@ export function jobStatusLabel(status: JobStatus): string {
       return "Received";
     case "running":
       return "Running";
+    case "cancelling":
+      return "Cancelling…";
     case "succeeded":
       return "Succeeded";
     case "failed":
       return "Failed";
     case "timed_out":
       return "Timed out";
+    case "cancelled":
+      return "Cancelled";
     case "delivery_failed":
       return "Not delivered";
   }
@@ -91,7 +95,9 @@ export function jobStatusBadgeClass(status: JobStatus): string {
     case "received":
     case "dispatched":
     case "queued":
+    case "cancelling":
       return "badge badge-run";
+    case "cancelled":
     case "timed_out":
       return "badge badge-warn";
     case "failed":

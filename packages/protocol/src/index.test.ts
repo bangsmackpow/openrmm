@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   agentToServerMessageSchema,
   gatewayEventSchema,
+  isTerminalJobStatus,
+  jobStatusSchema,
   jobViewSchema,
   PROTOCOL_VERSION,
   runCommandInputSchema,
@@ -72,6 +74,27 @@ describe("protocol schemas", () => {
       durationMs: 10,
     });
     expect(job.outputTruncated).toBe(false);
+  });
+
+  it("validates cancel frames and canceled exits", () => {
+    const cancel = serverToAgentMessageSchema.parse({ type: "cancel", jobId: "job_1" });
+    expect(cancel.type).toBe("cancel");
+    const exit = agentToServerMessageSchema.parse({
+      type: "exit",
+      jobId: "job_1",
+      exitCode: -1,
+      durationMs: 1200,
+      timedOut: false,
+      canceled: true,
+      output: "partial",
+      error: "Command canceled by operator",
+    });
+    expect(exit.type).toBe("exit");
+    if (exit.type === "exit") expect(exit.canceled).toBe(true);
+    expect(jobStatusSchema.parse("cancelling")).toBe("cancelling");
+    expect(jobStatusSchema.parse("cancelled")).toBe("cancelled");
+    expect(isTerminalJobStatus("cancelled")).toBe(true);
+    expect(isTerminalJobStatus("cancelling")).toBe(false);
   });
 
   it("validates console events", () => {

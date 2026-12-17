@@ -173,6 +173,67 @@ export class Gateway extends DurableObject<Env> {
     return { delivered: false };
   }
 
+  /**
+   * RPC: ask a connected agent to cancel a running job. Jobs not yet started
+   * can be canceled immediately; running jobs require a live agent socket
+   * (agent 0.6.0+ understands the cancel frame).
+   */
+  async cancelJob(tenantId: string, jobId: string): Promise<{ delivered: boolean; reason?: string }> {
+    const row = await this.getJobRow(jobId);
+    if (!row || row.tenant_id !== tenantId) return { delivered: false, reason: "Job not found." };
+    if (isTerminal(row.status)) return { delivered: false, reason: "Job already finished." };
+
+    const now = isoNow();
+    const target = this.findAgentSocket(row.device_id, tenantId);
+    if (!target) {
+      if (row.status === "queued" || row.status === "dispatched") {
+        const updated = await this.env.DB.prepare(
+          `UPDATE jobs
+              SET status = 'cancelled', cancel_requested_at = ?, completed_at = ?, error = ?
+            WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched')`,
+        )
+          .bind(now, now, "Canceled before the agent started the command.", jobId, tenantId)
+          .run();
+        if ((updated.meta.changes ?? 0) > 0) {
+          const job = await this.reloadJob(jobId);
+          if (job) this.broadcast(tenantId, { type: "job.update", job });
+          return { delivered: true };
+        }
+        return { delivered: false, reason: "Job already finished." };
+      }
+      return { delivered: false, reason: "Device is offline; a running script cannot be canceled until the agent reconnects." };
+    }
+
+    const updated = await this.env.DB.prepare(
+      `UPDATE jobs
+          SET status = 'cancelling', cancel_requested_at = ?
+        WHERE id = ? AND tenant_id = ? AND device_id = ?
+          AND status NOT IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'delivery_failed')`,
+    )
+      .bind(now, jobId, tenantId, row.device_id)
+      .run();
+    if ((updated.meta.changes ?? 0) === 0) return { delivered: false, reason: "Job already finished." };
+
+    try {
+      target.send(JSON.stringify({ type: "cancel", jobId }));
+    } catch {
+      return { delivered: false, reason: "Agent connection closed before the cancel could be sent." };
+    }
+    const job = await this.reloadJob(jobId);
+    if (job) this.broadcast(tenantId, { type: "job.update", job });
+    return { delivered: true };
+  }
+
+  private findAgentSocket(deviceId: string, tenantId: string): WebSocket | null {
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (att?.kind === "agent" && att.deviceId === deviceId && att.tenantId === tenantId && ws.readyState === 1) {
+        return ws;
+      }
+    }
+    return null;
+  }
+
   /** RPC: device ids whose agent control socket is currently attached. */
   async getOnlineDeviceIds(): Promise<string[]> {
     const ids = new Set<string>();
@@ -318,10 +379,11 @@ export class Gateway extends DurableObject<Env> {
 
   private async handleHello(att: AgentAttachment, msg: AgentHelloMessage, ws: WebSocket): Promise<void> {
     const now = isoNow();
+    const lanIp = msg.capabilities.lanIp?.trim() || null;
     await this.env.DB.prepare(
       `UPDATE devices
           SET agent_version = ?, hostname = ?, os = ?, os_version = ?, arch = ?, protocol_version = ?,
-              capabilities = ?, last_seen_at = ?, updated_at = ?
+              capabilities = ?, lan_ip = COALESCE(?, lan_ip), last_seen_at = ?, updated_at = ?
         WHERE id = ? AND tenant_id = ?`,
     )
       .bind(
@@ -332,6 +394,7 @@ export class Gateway extends DurableObject<Env> {
         msg.arch,
         msg.protocolVersion,
         JSON.stringify(msg.capabilities),
+        lanIp,
         now,
         now,
         att.deviceId,
@@ -561,7 +624,7 @@ export class Gateway extends DurableObject<Env> {
                 dispatched_at = COALESCE(dispatched_at, ?),
                 engine_used = COALESCE(engine_used, ?)
           WHERE id = ? AND tenant_id = ? AND device_id = ?
-            AND status NOT IN ('succeeded', 'failed', 'timed_out', 'delivery_failed')`,
+            AND status NOT IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'delivery_failed')`,
       )
         .bind(eventAt, eventAt, eventAt, engine ?? null, row.id, row.tenant_id, row.device_id)
         .run();
@@ -574,8 +637,8 @@ export class Gateway extends DurableObject<Env> {
   private async handleExit(row: JobRow, msg: AgentExitMessage): Promise<void> {
     if (isTerminal(row.status)) return;
     const now = isoNow();
-    const status = msg.timedOut ? "timed_out" : msg.exitCode === 0 ? "succeeded" : "failed";
-    const error = msg.error ?? (msg.timedOut ? "Command timed out" : null);
+    const status = msg.canceled ? "cancelled" : msg.timedOut ? "timed_out" : msg.exitCode === 0 ? "succeeded" : "failed";
+    const error = msg.error ?? (msg.canceled ? "Canceled by operator" : msg.timedOut ? "Command timed out" : null);
 
     // Keep only a bounded preview in D1; store larger outputs in R2 so job
     // rows do not grow the control database.
@@ -638,7 +701,13 @@ export class Gateway extends DurableObject<Env> {
 }
 
 function isTerminal(status: string): boolean {
-  return status === "succeeded" || status === "failed" || status === "timed_out" || status === "delivery_failed";
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "timed_out" ||
+    status === "cancelled" ||
+    status === "delivery_failed"
+  );
 }
 
 function truncateUtf8(value: string, maxBytes: number): string {

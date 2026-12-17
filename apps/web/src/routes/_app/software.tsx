@@ -1,12 +1,15 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   CircleAlert,
   Download,
   Flame,
   Globe,
   LoaderCircle,
   RefreshCw,
+  Search,
   SquareTerminal,
   TriangleAlert,
 } from "lucide-react";
@@ -22,6 +25,9 @@ import {
 } from "#/server/functions/software";
 
 export const Route = createFileRoute("/_app/software")({
+  validateSearch: (search: Record<string, unknown>): { device?: string } => ({
+    device: typeof search.device === "string" && search.device.trim() ? search.device : undefined,
+  }),
   loader: () => getSoftwarePageFn(),
   component: SoftwarePage,
 });
@@ -30,6 +36,10 @@ const ACTIVE_STATUSES = new Set(["pending", "downloading", "verifying", "install
 
 function isActive(status: string): boolean {
   return ACTIVE_STATUSES.has(status);
+}
+
+function isInstalledDeployment(deployment: SoftwareDeploymentView): boolean {
+  return deployment.installedVersion !== null && !isActive(deployment.status);
 }
 
 function statusLabel(deployment: SoftwareDeploymentView): string {
@@ -77,27 +87,29 @@ function versionLine(deployment: SoftwareDeploymentView): string {
 function AppIcon({ appId }: { appId: string }) {
   if (appId === "chrome") {
     return (
-      <span className="grid h-9 w-9 flex-none place-items-center rounded-xl border border-amber-400/25 bg-amber-400/10 text-amber-300">
-        <Globe className="h-4.5 w-4.5" />
+      <span className="grid h-8 w-8 flex-none place-items-center rounded-lg border border-amber-400/25 bg-amber-400/10 text-amber-300">
+        <Globe className="h-4 w-4" />
       </span>
     );
   }
   if (appId === "firefox") {
     return (
-      <span className="grid h-9 w-9 flex-none place-items-center rounded-xl border border-orange-400/25 bg-orange-400/10 text-orange-300">
-        <Flame className="h-4.5 w-4.5" />
+      <span className="grid h-8 w-8 flex-none place-items-center rounded-lg border border-orange-400/25 bg-orange-400/10 text-orange-300">
+        <Flame className="h-4 w-4" />
       </span>
     );
   }
   return (
-    <span className="grid h-9 w-9 flex-none place-items-center rounded-xl border border-brand-400/25 bg-brand-400/10 text-brand-300">
-      <SquareTerminal className="h-4.5 w-4.5" />
+    <span className="grid h-8 w-8 flex-none place-items-center rounded-lg border border-brand-400/25 bg-brand-400/10 text-brand-300">
+      <SquareTerminal className="h-4 w-4" />
     </span>
   );
 }
 
 function SoftwarePage() {
   const initial = Route.useLoaderData();
+  const search = Route.useSearch();
+  const navigate = useNavigate();
   const [data, setData] = useState(initial);
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [deploying, setDeploying] = useState<string | null>(null);
@@ -105,7 +117,12 @@ function SoftwarePage() {
   const [refreshingCatalog, setRefreshingCatalog] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [query, setQuery] = useState("");
+  const [expandedApp, setExpandedApp] = useState<string | null>(null);
   const scheduledRefresh = useRef<number | null>(null);
+
+  const selectedDeviceId = search.device && data.devices.some((device) => device.id === search.device) ? search.device : null;
+  const selectedDevice = selectedDeviceId ? data.devices.find((device) => device.id === selectedDeviceId) ?? null : null;
 
   async function refreshPage(showError = false) {
     try {
@@ -128,7 +145,9 @@ function SoftwarePage() {
 
   useEffect(() => {
     setHydrated(true);
-    const timer = window.setInterval(() => void refreshPage(), 5000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshPage();
+    }, 30_000);
     return () => {
       window.clearInterval(timer);
       if (scheduledRefresh.current) window.clearTimeout(scheduledRefresh.current);
@@ -170,23 +189,39 @@ function SoftwarePage() {
     }
   }
 
-  async function handleDeploy(app: SoftwareAppView) {
-    const target = selected[app.id];
-    if (!target) return;
-    setDeploying(app.id);
-    setDeployErrors((previous) => ({ ...previous, [app.id]: "" }));
+  async function deploy(appId: string, deviceIds: string[] | "all"): Promise<boolean> {
+    setDeploying(deviceIds === "all" ? `${appId}:all` : appId);
+    setDeployErrors((previous) => ({ ...previous, [appId]: "" }));
     try {
       const page =
-        target === "__all__"
-          ? await deploySoftwareFn({ data: { appId: app.id, allDevices: true } })
-          : await deploySoftwareFn({ data: { appId: app.id, deviceIds: [target] } });
+        deviceIds === "all"
+          ? await deploySoftwareFn({ data: { appId, allDevices: true } })
+          : await deploySoftwareFn({ data: { appId, deviceIds } });
       setData(page);
-      setSelected((previous) => ({ ...previous, [app.id]: "" }));
+      return true;
     } catch (cause) {
-      setDeployErrors((previous) => ({ ...previous, [app.id]: friendlyError(cause) }));
+      setDeployErrors((previous) => ({ ...previous, [appId]: friendlyError(cause) }));
+      return false;
     } finally {
       setDeploying(null);
     }
+  }
+
+  async function handleCatalogDeploy(app: SoftwareAppView) {
+    const target = selected[app.id];
+    if (!target) return;
+    const ok = await deploy(app.id, target === "__all__" ? "all" : [target]);
+    if (ok) setSelected((previous) => ({ ...previous, [app.id]: "" }));
+  }
+
+  function selectDevice(deviceId: string) {
+    void navigate({ to: "/software", search: deviceId ? { device: deviceId } : {} });
+  }
+
+  const normalizedQuery = query.trim().toLowerCase();
+  function matchesQuery(app: SoftwareAppView): boolean {
+    if (!normalizedQuery) return true;
+    return `${app.name} ${app.publisher} ${app.channel} ${app.description}`.toLowerCase().includes(normalizedQuery);
   }
 
   const totals = useMemo(() => {
@@ -194,7 +229,7 @@ function SoftwarePage() {
     let installed = 0;
     for (const app of data.apps) {
       managed += app.deployments.length;
-      installed += app.deployments.filter((deployment) => deployment.status === "installed").length;
+      installed += app.deployments.filter(isInstalledDeployment).length;
     }
     return { managed, installed };
   }, [data.apps]);
@@ -204,16 +239,48 @@ function SoftwarePage() {
       <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-300">Deploy + update</p>
-          <h1 className="mt-1.5 text-[28px] font-semibold leading-tight tracking-tight text-mist-100">Software</h1>
+          <h1 className="mt-1.5 text-[28px] font-semibold leading-tight tracking-tight text-mist-100">
+            {selectedDevice ? (
+              <span className="flex flex-wrap items-center gap-2">
+                <span>Software for</span>
+                <span className="inline-flex items-center gap-2">
+                  <span className={`dot h-2 w-2 ${selectedDevice.online ? "dot-on" : "dot-off"}`} />
+                  {selectedDevice.name}
+                </span>
+              </span>
+            ) : (
+              "Software"
+            )}
+          </h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-mist-500">
-            Install software by policy and keep it current through the same pipeline. If OpenRMM deployed it, OpenRMM
-            updates it when a newer release is approved in the catalog.
+            {selectedDevice
+              ? `Review what is already installed on ${selectedDevice.name} and install additional catalog software.`
+              : "Catalog applications across the workspace. Open a computer's software view to install what is missing."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="hidden items-center gap-2 text-xs text-mist-500 sm:flex">
-            <span className="dot dot-on" /> {totals.installed} of {totals.managed} deployments current
-          </span>
+          <label className="sr-only" htmlFor="software-device-select">
+            Computer
+          </label>
+          <select
+            id="software-device-select"
+            className="input w-auto max-w-[240px] py-1.5 text-xs"
+            value={selectedDeviceId ?? ""}
+            onChange={(event) => selectDevice(event.target.value)}
+          >
+            <option value="">All applications</option>
+            {data.devices.map((device) => (
+              <option key={device.id} value={device.id}>
+                {device.name}
+                {device.online ? "" : " · offline"}
+              </option>
+            ))}
+          </select>
+          {!selectedDevice && (
+            <span className="hidden items-center gap-2 text-xs text-mist-500 sm:flex">
+              <span className="dot dot-on" /> {totals.installed} of {totals.managed} deployments current
+            </span>
+          )}
           <button
             type="button"
             onClick={() => void handleRefreshCatalog()}
@@ -246,176 +313,548 @@ function SoftwarePage() {
         </div>
       )}
 
-      <div className="grid gap-5 xl:grid-cols-3">
-        {data.apps.map((app) => {
-          const installedCount = app.deployments.filter((deployment) => deployment.status === "installed").length;
-          const failure = deployErrors[app.id];
-          const busy = deploying === app.id;
-          return (
-            <section key={app.id} data-app-id={app.id} className="panel flex min-w-0 flex-col overflow-hidden">
-              <div className="border-b border-white/[0.06] p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex min-w-0 items-start gap-3">
-                    <AppIcon appId={app.id} />
-                    <div className="min-w-0">
-                      <h2 className="truncate text-[15px] font-semibold text-mist-100">{app.name}</h2>
-                      <p className="mt-0.5 truncate text-xs text-mist-500">
-                        {app.publisher} · {app.channel}
-                      </p>
-                    </div>
-                  </div>
-                  {app.autoInstall && (
-                    <span className="badge badge-ok flex-none" title="Installed automatically on every enrolled endpoint">
-                      <Check className="h-3 w-3" /> Auto
-                    </span>
-                  )}
-                </div>
-
-                <p className="mt-3.5 text-xs leading-relaxed text-mist-500">{app.description}</p>
-
-                <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-white/[0.07] bg-black/20 px-3.5 py-2.5">
-                  <div className="min-w-0">
-                    <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Latest version</p>
-                    <p className="mt-0.5 truncate font-mono text-[13px] font-semibold text-mist-100">
-                      {app.latestVersion ? `v${app.latestVersion}` : "Not synced"}
-                    </p>
-                  </div>
-                  <span className="badge badge-run flex-none">Auto-update</span>
-                </div>
-              </div>
-
-              <div className="flex flex-1 flex-col gap-4 p-5">
-                <div>
-                  <label htmlFor={`deploy-target-${app.id}`} className="label">
-                    Deploy to
-                  </label>
-                  <div className="flex gap-2">
-                    <select
-                      id={`deploy-target-${app.id}`}
-                      className="input min-w-0 flex-1 py-1.5 text-xs"
-                      value={selected[app.id] ?? ""}
-                      disabled={data.devices.length === 0 || busy}
-                      onChange={(event) =>
-                        setSelected((previous) => ({ ...previous, [app.id]: event.target.value }))
-                      }
-                    >
-                      <option value="" disabled>
-                        {data.devices.length === 0 ? "No devices enrolled" : "Choose device…"}
-                      </option>
-                      <option value="__all__">All enrolled devices ({data.devices.length})</option>
-                      {data.devices.map((device) => (
-                        <option key={device.id} value={device.id}>
-                          {device.name}
-                          {device.online ? "" : " · offline"}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={!selected[app.id] || busy || !app.latestVersion}
-                      onClick={() => void handleDeploy(app)}
-                    >
-                      {busy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                      Deploy
-                    </button>
-                  </div>
-                  <p className="mt-2 text-[11px] leading-relaxed text-mist-500">
-                    Online devices receive the desired state immediately; offline devices apply it when they reconnect.
-                    {app.autoInstall ? " PowerShell 7 is already queued for every endpoint." : ""}
-                  </p>
-                  {failure && (
-                    <div
-                      role="alert"
-                      className="mt-3 flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200"
-                    >
-                      <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
-                      <span>{failure}</span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex min-h-0 flex-1 flex-col">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Devices</p>
-                    <span className="text-[11px] text-mist-500">
-                      {app.deployments.length === 0 ? "Not deployed" : `${installedCount} / ${app.deployments.length} installed`}
-                    </span>
-                  </div>
-
-                  {app.deployments.length === 0 ? (
-                    <div className="mt-2.5 flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/10 bg-black/10 px-4 py-7 text-center">
-                      <p className="max-w-[240px] text-xs leading-relaxed text-mist-500">
-                        {app.autoInstall && data.devices.length > 0
-                          ? "Enrolled devices receive this automatically on their next connection."
-                          : "Not deployed to any device yet. Pick a target above and click Deploy."}
-                      </p>
-                    </div>
-                  ) : (
-                    <ul className="mt-2.5 max-h-[330px] space-y-2 overflow-y-auto pr-1">
-                      {app.deployments.map((deployment) => (
-                        <li
-                          key={deployment.deviceId}
-                          className="rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-3"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="flex items-center gap-2 text-[12.5px] font-semibold text-mist-100">
-                                <span className={`dot h-1.5 w-1.5 ${deployment.online ? "dot-on" : "dot-off"}`} />
-                                <span className="truncate">{deployment.deviceName}</span>
-                              </p>
-                              <p className="mt-1 truncate font-mono text-[11px] text-mist-500" suppressHydrationWarning>
-                                {versionLine(deployment)} · {formatRelativeTime(deployment.updatedAt)}
-                              </p>
-                            </div>
-                            <span className={`${statusBadgeClass(deployment.status)} flex-none`}>
-                              {isActive(deployment.status) && (
-                                <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />
-                              )}
-                              {statusLabel(deployment)}
-                            </span>
-                          </div>
-
-                          {isActive(deployment.status) &&
-                            deployment.status === "downloading" &&
-                            deployment.progress !== null && (
-                              <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
-                                <div
-                                  className="h-full rounded-full bg-brand-400 transition-[width] duration-500"
-                                  style={{ width: `${Math.max(2, Math.min(100, deployment.progress))}%` }}
-                                />
-                              </div>
-                            )}
-
-                          {deployment.message && (
-                            <p
-                              className={`mt-2 break-words text-[11px] leading-relaxed ${
-                                deployment.status === "failed"
-                                  ? "text-red-300"
-                                  : deployment.status === "reboot_required"
-                                    ? "text-amber-200"
-                                    : "text-mist-500"
-                              }`}
-                            >
-                              {deployment.message}
-                            </p>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            </section>
-          );
-        })}
-      </div>
+      {selectedDevice ? (
+        <DeviceSoftwareView
+          device={selectedDevice}
+          apps={data.apps}
+          query={query}
+          onQueryChange={setQuery}
+          matchesQuery={matchesQuery}
+          deploying={deploying}
+          deployErrors={deployErrors}
+          deploy={deploy}
+          onBack={() => selectDevice("")}
+        />
+      ) : (
+        <CatalogSoftwareView
+          apps={data.apps}
+          devices={data.devices}
+          query={query}
+          onQueryChange={setQuery}
+          matchesQuery={matchesQuery}
+          expandedApp={expandedApp}
+          onToggleApp={(appId) => setExpandedApp((current) => (current === appId ? null : appId))}
+          selected={selected}
+          onSelectTarget={(appId, value) => setSelected((previous) => ({ ...previous, [appId]: value }))}
+          deploying={deploying}
+          deployErrors={deployErrors}
+          onDeploy={handleCatalogDeploy}
+        />
+      )}
 
       <p className="text-[11px] leading-relaxed text-mist-500">
-        The catalog refreshes from vendor release feeds automatically every six hours. Vendors can publish a new
-        release at any time; click <strong className="font-semibold text-mist-300">Refresh versions</strong> to check
-        now. Installation and updates run only on endpoints where the app is deployed here.
+        The catalog refreshes from vendor release feeds automatically every six hours. Vendors can publish a new release
+        at any time; click <strong className="font-semibold text-mist-300">Refresh versions</strong> to check now.
+        Installation and updates run only on endpoints where the app is deployed here. Installed counts cover the managed
+        catalog; full endpoint software inventory is not collected yet.
       </p>
     </div>
   );
+}
+
+function CatalogSoftwareView({
+  apps,
+  devices,
+  query,
+  onQueryChange,
+  matchesQuery,
+  expandedApp,
+  onToggleApp,
+  selected,
+  onSelectTarget,
+  deploying,
+  deployErrors,
+  onDeploy,
+}: {
+  apps: SoftwareAppView[];
+  devices: Array<{ id: string; name: string; online: boolean }>;
+  query: string;
+  onQueryChange: (value: string) => void;
+  matchesQuery: (app: SoftwareAppView) => boolean;
+  expandedApp: string | null;
+  onToggleApp: (appId: string) => void;
+  selected: Record<string, string>;
+  onSelectTarget: (appId: string, value: string) => void;
+  deploying: string | null;
+  deployErrors: Record<string, string>;
+  onDeploy: (app: SoftwareAppView) => Promise<void>;
+}) {
+  const visibleApps = apps.filter(matchesQuery);
+  return (
+    <section className="panel overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
+        <div className="flex items-center gap-2 text-xs text-mist-500">
+          <span className="font-bold uppercase tracking-[0.14em] text-mist-400">Applications</span>
+          <span>
+            {visibleApps.length}
+            {query.trim() ? ` of ${apps.length}` : ""} catalog app{apps.length === 1 ? "" : "s"}
+          </span>
+        </div>
+        <div className="relative w-full max-w-xs">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-mist-500" />
+          <input
+            className="input w-full py-1.5 pl-9 text-xs"
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            placeholder="Filter applications…"
+          />
+        </div>
+      </div>
+      {visibleApps.length === 0 ? (
+        <p className="px-5 py-10 text-center text-sm text-mist-500">No applications match “{query}”.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] border-collapse text-left">
+            <thead>
+              <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                <th className="px-5 py-2.5 font-bold">Application</th>
+                <th className="px-3 py-2.5 font-bold">Latest</th>
+                <th className="px-3 py-2.5 text-right font-bold">Devices installed</th>
+                <th className="px-3 py-2.5 text-right font-bold">Managed</th>
+                <th className="px-5 py-2.5 text-right font-bold">
+                  <span className="sr-only">Manage</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleApps.map((app) => {
+                const installedCount = app.deployments.filter(isInstalledDeployment).length;
+                const activeCount = app.deployments.filter((deployment) => isActive(deployment.status)).length;
+                const failedCount = app.deployments.filter((deployment) => deployment.status === "failed").length;
+                const expanded = expandedApp === app.id;
+                const failure = deployErrors[app.id];
+                const busy = deploying === app.id;
+                return (
+                  <CatalogAppRows
+                    key={app.id}
+                    app={app}
+                    devices={devices}
+                    installedCount={installedCount}
+                    activeCount={activeCount}
+                    failedCount={failedCount}
+                    expanded={expanded}
+                    onToggle={() => onToggleApp(app.id)}
+                    selectedTarget={selected[app.id] ?? ""}
+                    onSelectTarget={(value) => onSelectTarget(app.id, value)}
+                    busy={busy || deploying === `${app.id}:all`}
+                    failure={failure}
+                    onDeploy={() => void onDeploy(app)}
+                  />
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CatalogAppRows({
+  app,
+  devices,
+  installedCount,
+  activeCount,
+  failedCount,
+  expanded,
+  onToggle,
+  selectedTarget,
+  onSelectTarget,
+  busy,
+  failure,
+  onDeploy,
+}: {
+  app: SoftwareAppView;
+  devices: Array<{ id: string; name: string; online: boolean }>;
+  installedCount: number;
+  activeCount: number;
+  failedCount: number;
+  expanded: boolean;
+  onToggle: () => void;
+  selectedTarget: string;
+  onSelectTarget: (value: string) => void;
+  busy: boolean;
+  failure: string | undefined;
+  onDeploy: () => void;
+}) {
+  return (
+    <>
+      <tr className="table-row-hover border-t border-white/[0.05]" data-app-id={app.id}>
+        <td className="px-5 py-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <AppIcon appId={app.id} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="truncate text-sm font-semibold text-mist-100">{app.name}</span>
+                {app.autoInstall && (
+                  <span className="badge badge-ok flex-none" title="Installed automatically on every enrolled endpoint">
+                    <Check className="h-3 w-3" /> Auto
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 truncate text-[11px] text-mist-500">
+                {app.publisher} · {app.channel}
+              </p>
+            </div>
+          </div>
+        </td>
+        <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-mist-300">
+          {app.latestVersion ? `v${app.latestVersion}` : <span className="text-mist-500">Not synced</span>}
+        </td>
+        <td className="whitespace-nowrap px-3 py-3 text-right">
+          <span className="font-mono text-sm font-semibold text-mist-100">{installedCount}</span>
+          <span className="ml-1 text-[11px] text-mist-500">/ {devices.length}</span>
+        </td>
+        <td className="whitespace-nowrap px-3 py-3 text-right">
+          <span className="text-[11px] text-mist-500">
+            {app.deployments.length === 0
+              ? "—"
+              : activeCount > 0
+                ? `${activeCount} active`
+                : failedCount > 0
+                  ? `${failedCount} failed`
+                  : `${app.deployments.length} device${app.deployments.length === 1 ? "" : "s"}`}
+          </span>
+        </td>
+        <td className="px-5 py-3 text-right">
+          <button type="button" onClick={onToggle} className="btn btn-sm" aria-expanded={expanded}>
+            {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            Manage
+          </button>
+        </td>
+      </tr>
+      {expanded && (
+        <tr className="border-t border-white/[0.04] bg-black/20">
+          <td colSpan={5} className="px-5 py-4">
+            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Deploy to</p>
+                <div className="mt-2 flex max-w-xl gap-2">
+                  <select
+                    aria-label={`Deploy ${app.name} to`}
+                    className="input min-w-0 flex-1 py-1.5 text-xs"
+                    value={selectedTarget}
+                    disabled={devices.length === 0 || busy}
+                    onChange={(event) => onSelectTarget(event.target.value)}
+                  >
+                    <option value="" disabled>
+                      {devices.length === 0 ? "No devices enrolled" : "Choose device…"}
+                    </option>
+                    <option value="__all__">All enrolled devices ({devices.length})</option>
+                    {devices.map((device) => (
+                      <option key={device.id} value={device.id}>
+                        {device.name}
+                        {device.online ? "" : " · offline"}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={!selectedTarget || busy || !app.latestVersion}
+                    onClick={onDeploy}
+                  >
+                    {busy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                    Deploy
+                  </button>
+                </div>
+                <p className="mt-2 text-[11px] leading-relaxed text-mist-500">
+                  Online devices receive the desired state immediately; offline devices apply it when they reconnect.
+                </p>
+                {failure && (
+                  <div
+                    role="alert"
+                    className="mt-3 flex max-w-xl items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200"
+                  >
+                    <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                    <span>{failure}</span>
+                  </div>
+                )}
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Devices</p>
+                {app.deployments.length === 0 ? (
+                  <p className="mt-2 rounded-xl border border-dashed border-white/10 bg-black/10 px-3 py-4 text-xs leading-relaxed text-mist-500">
+                    Not deployed to any device yet.
+                  </p>
+                ) : (
+                  <ul className="mt-2 max-h-[260px] space-y-2 overflow-y-auto pr-1">
+                    {app.deployments.map((deployment) => (
+                      <li
+                        key={deployment.deviceId}
+                        className="rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="flex items-center gap-2 text-[12px] font-semibold text-mist-100">
+                              <span className={`dot h-1.5 w-1.5 ${deployment.online ? "dot-on" : "dot-off"}`} />
+                              <span className="truncate">{deployment.deviceName}</span>
+                            </p>
+                            <p className="mt-0.5 truncate font-mono text-[10.5px] text-mist-500" suppressHydrationWarning>
+                              {versionLine(deployment)} · {formatRelativeTime(deployment.updatedAt)}
+                            </p>
+                          </div>
+                          <span className={`${statusBadgeClass(deployment.status)} flex-none`}>
+                            {isActive(deployment.status) && <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                            {statusLabel(deployment)}
+                          </span>
+                        </div>
+                        {deployment.message && (
+                          <p
+                            className={`mt-1.5 break-words text-[11px] leading-relaxed ${
+                              deployment.status === "failed" ? "text-red-300" : "text-mist-500"
+                            }`}
+                          >
+                            {deployment.message}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+function DeviceSoftwareView({
+  device,
+  apps,
+  query,
+  onQueryChange,
+  matchesQuery,
+  deploying,
+  deployErrors,
+  deploy,
+  onBack,
+}: {
+  device: { id: string; name: string; online: boolean };
+  apps: SoftwareAppView[];
+  query: string;
+  onQueryChange: (value: string) => void;
+  matchesQuery: (app: SoftwareAppView) => boolean;
+  deploying: string | null;
+  deployErrors: Record<string, string>;
+  deploy: (appId: string, deviceIds: string[]) => Promise<boolean>;
+  onBack: () => void;
+}) {
+  const rows = apps
+    .map((app) => ({ app, deployment: app.deployments.find((deployment) => deployment.deviceId === device.id) ?? null }))
+    .filter(({ app }) => matchesQuery(app));
+  const installedRows = rows.filter(({ deployment }) => deployment && isInstalledDeployment(deployment));
+  const pendingRows = rows.filter(
+    ({ deployment }) => deployment && !isInstalledDeployment(deployment) && deployment.status !== "failed",
+  );
+  const failedRows = rows.filter(({ deployment }) => deployment && !isInstalledDeployment(deployment) && deployment.status === "failed");
+  const installableRows = rows.filter(({ deployment }) => !deployment);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button type="button" onClick={onBack} className="btn btn-sm">
+          <ChevronDown className="h-3.5 w-3.5 rotate-90" /> All applications
+        </button>
+        <div className="relative w-full max-w-sm">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-mist-500" />
+          <input
+            className="input w-full py-1.5 pl-9 text-xs"
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            placeholder="Search software…"
+          />
+        </div>
+      </div>
+
+      <SoftwareGroup
+        title="Installed on this computer"
+        subtitle="Managed catalog apps with a detected installation"
+        emptyText={`No catalog software is installed on ${device.name} yet.`}
+      >
+        {installedRows.map(({ app, deployment }) => (
+          <SoftwareRow
+            key={app.id}
+            app={app}
+            deployment={deployment!}
+            device={device}
+            busy={deploying === app.id}
+            error={deployErrors[app.id]}
+            onInstall={() => void deploy(app.id, [device.id])}
+          />
+        ))}
+      </SoftwareGroup>
+
+      {(pendingRows.length > 0 || failedRows.length > 0) && (
+        <SoftwareGroup
+          title="In progress / needs attention"
+          subtitle="Requested but not yet installed"
+          emptyText=""
+        >
+          {[...pendingRows, ...failedRows].map(({ app, deployment }) => (
+            <SoftwareRow
+              key={app.id}
+              app={app}
+              deployment={deployment!}
+              device={device}
+              busy={deploying === app.id}
+              error={deployErrors[app.id]}
+              onInstall={() => void deploy(app.id, [device.id])}
+            />
+          ))}
+        </SoftwareGroup>
+      )}
+
+      <SoftwareGroup
+        title="Installable on this computer"
+        subtitle="Catalog apps that are not installed or requested yet"
+        emptyText={query.trim() ? `No installable software matches “${query}”.` : "Everything in the catalog is already installed on this computer."}
+        counts={installableRows.length}
+      >
+        {installableRows.map(({ app }) => (
+          <SoftwareRow
+            key={app.id}
+            app={app}
+            deployment={null}
+            device={device}
+            busy={deploying === app.id}
+            error={deployErrors[app.id]}
+            onInstall={() => void deploy(app.id, [device.id])}
+          />
+        ))}
+      </SoftwareGroup>
+
+      {query.trim() && rows.length === 0 && (
+        <p className="text-center text-sm text-mist-500">No software matches “{query}”.</p>
+      )}
+      <p className="text-[11px] leading-relaxed text-mist-500">
+        Installs and updates run on {device.name} through the existing desired-state pipeline. Offline endpoints apply
+        the change when they next connect.
+      </p>
+    </div>
+  );
+}
+
+function SoftwareGroup({
+  title,
+  subtitle,
+  emptyText,
+  counts,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  emptyText: string;
+  counts?: number;
+  children: React.ReactNode;
+}) {
+  const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children);
+  return (
+    <section className="panel overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-3.5">
+        <div>
+          <h2 className="text-sm font-semibold text-mist-100">{title}</h2>
+          <p className="mt-0.5 text-xs text-mist-500">{subtitle}</p>
+        </div>
+        {typeof counts === "number" && <span className="font-mono text-xs text-mist-500">{counts}</span>}
+      </div>
+      {hasChildren ? (
+        <ul className="divide-y divide-white/[0.05]">{children}</ul>
+      ) : (
+        emptyText && <p className="px-5 py-7 text-center text-xs text-mist-500">{emptyText}</p>
+      )}
+    </section>
+  );
+}
+
+function SoftwareRow({
+  app,
+  deployment,
+  device,
+  busy,
+  error,
+  onInstall,
+}: {
+  app: SoftwareAppView;
+  deployment: SoftwareDeploymentView | null;
+  device: { id: string; name: string; online: boolean };
+  busy: boolean;
+  error: string | undefined;
+  onInstall: () => void;
+}) {
+  const upToDate = deployment?.status === "installed" && deployment.installedVersion === deployment.targetVersion;
+  const actionLabel = !deployment
+    ? "Install"
+    : deployment.status === "failed"
+      ? "Retry"
+      : deployment.status === "update_available"
+        ? "Update"
+        : "Reinstall";
+  return (
+    <li className="px-5 py-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <AppIcon appId={app.id} />
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate text-sm font-semibold text-mist-100">{app.name}</span>
+              {app.autoInstall && <span className="badge badge-ok">Auto</span>}
+              {deployment && <span className={statusBadgeClass(deployment.status)}>{statusLabel(deployment)}</span>}
+            </div>
+            <p className="mt-0.5 truncate text-[11px] text-mist-500">
+              {app.publisher} · {app.channel} · {app.latestVersion ? `latest v${app.latestVersion}` : "version not synced"}
+            </p>
+            {deployment && (
+              <p className="mt-1 font-mono text-[11px] text-mist-400" suppressHydrationWarning>
+                {versionLine(deployment)} · updated {formatRelativeTime(deployment.updatedAt)}
+              </p>
+            )}
+            {deployment?.message && (
+              <p className={`mt-1 text-[11px] leading-relaxed ${deployment.status === "failed" ? "text-red-300" : "text-mist-500"}`}>
+                {deployment.message}
+              </p>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-none items-center gap-2">
+          {deployment && isActive(deployment.status) ? (
+            <span className="text-xs text-mist-500">
+              <LoaderCircle className="mr-1 inline h-3.5 w-3.5 animate-spin" />
+              Working…
+            </span>
+          ) : deployedAndCurrent(upToDate, deployment) ? (
+            <span className="badge badge-ok">
+              <Check className="h-3 w-3" /> Up to date
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy || !app.latestVersion}
+              onClick={onInstall}
+              title={`${actionLabel} on ${device.name}`}
+            >
+              {busy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+              {actionLabel}
+            </button>
+          )}
+        </div>
+      </div>
+      {error && (
+        <div
+          role="alert"
+          className="mt-2 flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200"
+        >
+          <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+          <span>{error}</span>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function deployedAndCurrent(upToDate: boolean, deployment: SoftwareDeploymentView | null): boolean {
+  return Boolean(deployment && upToDate && isInstalledDeployment(deployment));
 }

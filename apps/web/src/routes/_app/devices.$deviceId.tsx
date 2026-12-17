@@ -9,12 +9,14 @@ import {
   Cpu,
   History,
   LoaderCircle,
+  Package,
   Play,
   RefreshCw,
   Server,
   Terminal,
   Wifi,
   WifiOff,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
@@ -28,7 +30,8 @@ import {
   stageMs,
 } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
-import { getDeviceDetailFn, getJobOutputFn, runCommandFn } from "#/server/functions/devices";
+import { cancelJobFn, getDeviceDetailFn, getJobOutputFn, runCommandFn } from "#/server/functions/devices";
+import { getSoftwarePageFn } from "#/server/functions/software";
 
 const SAMPLE_WINDOWS_SCRIPT = `Get-Process
   | Sort-Object CPU -Descending
@@ -41,15 +44,24 @@ const TIMEOUT_OPTIONS = [30, 60, 120, 300, 600];
 
 export const Route = createFileRoute("/_app/devices/$deviceId")({
   loader: async ({ params }) => {
-    const result = await getDeviceDetailFn({ data: { deviceId: params.deviceId } });
+    const [result, software] = await Promise.all([
+      getDeviceDetailFn({ data: { deviceId: params.deviceId } }),
+      getSoftwarePageFn(),
+    ]);
     if (!result) throw notFound();
-    return result;
+    return { ...result, software };
   },
   component: DeviceDetailPage,
 });
 
 function isTerminal(status: JobView["status"]): boolean {
-  return status === "succeeded" || status === "failed" || status === "timed_out" || status === "delivery_failed";
+  return (
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "timed_out" ||
+    status === "cancelled" ||
+    status === "delivery_failed"
+  );
 }
 
 function sortJobs(list: JobView[]): JobView[] {
@@ -61,6 +73,7 @@ function DeviceDetailPage() {
   const { deviceId } = Route.useParams();
 
   const [device, setDevice] = useState(initial.device);
+  const [softwareData, setSoftwareData] = useState(initial.software);
   const [jobs, setJobs] = useState<JobView[]>(sortJobs(initial.jobs));
   const [selectedJobId, setSelectedJobId] = useState<string | null>(initial.jobs[0]?.id ?? null);
   const selectedJobIdRef = useRef<string | null>(selectedJobId);
@@ -73,6 +86,8 @@ function DeviceDetailPage() {
   const [copiedOutput, setCopiedOutput] = useState(false);
   const [fullOutput, setFullOutput] = useState<{ jobId: string; text: string } | null>(null);
   const [loadingFullOutput, setLoadingFullOutput] = useState(false);
+  const [cancellingJob, setCancellingJob] = useState(false);
+  const [jobActionError, setJobActionError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
@@ -142,6 +157,13 @@ function DeviceDetailPage() {
       return;
     }
 
+    if (event.type === "software.update" && event.software.deviceId === deviceId) {
+      void getSoftwarePageFn()
+        .then(setSoftwareData)
+        .catch(() => {});
+      return;
+    }
+
     if (event.type === "job.output") {
       if (event.deviceId === deviceId && selectedJobIdRef.current === event.jobId) {
         setLiveOutput((prev) => prev + event.data);
@@ -167,6 +189,25 @@ function DeviceDetailPage() {
     setSelectedJobId(job.id);
     setLiveOutput("");
     setCopiedOutput(false);
+    setJobActionError(null);
+  }
+
+  async function handleCancelJob() {
+    if (!selectedJob) return;
+    setCancellingJob(true);
+    setJobActionError(null);
+    try {
+      const result = await cancelJobFn({ data: { jobId: selectedJob.id } });
+      if (!result.delivered) {
+        setJobActionError(result.reason ?? "Cancel could not be delivered.");
+      } else {
+        upsertJob({ ...selectedJob, status: "cancelling" });
+      }
+    } catch (cause) {
+      setJobActionError(friendlyError(cause));
+    } finally {
+      setCancellingJob(false);
+    }
   }
 
   async function handleRun() {
@@ -238,6 +279,18 @@ function DeviceDetailPage() {
         : (loadedFullOutput ?? (liveOutput || selectedJob.output || ""))
     : "";
 
+  const softwareRows = softwareData.apps.map((app) => ({
+    app,
+    deployment: app.deployments.find((deployment) => deployment.deviceId === deviceId) ?? null,
+  }));
+  const installedSoftware = softwareRows.filter(
+    ({ deployment }) =>
+      deployment !== null &&
+      deployment.installedVersion !== null &&
+      !["pending", "downloading", "verifying", "installing"].includes(deployment.status),
+  );
+  const installableSoftware = softwareRows.filter(({ deployment }) => deployment === null);
+
   return (
     <div className="fade-in space-y-6">
       <header>
@@ -268,6 +321,15 @@ function DeviceDetailPage() {
               {connected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
               {connected ? "Realtime connected" : "Realtime reconnecting"}
             </span>
+            <Link
+              to="/software"
+              search={{ device: deviceId }}
+              className="btn btn-sm no-underline"
+              title={`Manage software on ${device.name}`}
+            >
+              <Package className="h-3.5 w-3.5" />
+              Install software
+            </Link>
             <button type="button" onClick={() => void refreshDetail(true)} disabled={refreshing} className="btn btn-sm">
               {refreshing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
               Refresh
@@ -399,6 +461,18 @@ function DeviceDetailPage() {
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                {selectedJob && selectedActive && selectedJob.status !== "cancelling" && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelJob()}
+                    disabled={cancellingJob}
+                    className="btn btn-sm text-red-200"
+                    title="Stop the running command on the endpoint"
+                  >
+                    {cancellingJob ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
+                    Cancel
+                  </button>
+                )}
                 {selectedJob?.outputTruncated && loadedFullOutput === null && (
                   <button
                     type="button"
@@ -453,6 +527,15 @@ function DeviceDetailPage() {
             )}
 
             <div className="p-5">
+              {jobActionError && (
+                <div
+                  role="alert"
+                  className="mb-3 flex items-start gap-2.5 rounded-xl border border-red-400/25 bg-red-400/10 px-3.5 py-3 text-sm text-red-200"
+                >
+                  <CircleAlert className="mt-0.5 h-4 w-4 flex-none" />
+                  <span>{jobActionError}</span>
+                </div>
+              )}
               {!selectedJob ? (
                 <div className="flex min-h-[190px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-8 text-center">
                   <Terminal className="h-5 w-5 text-mist-500" />
@@ -473,6 +556,8 @@ function DeviceDetailPage() {
                     </span>
                   ) : selectedJob.status === "delivery_failed" ? (
                     <span className="text-red-300">{selectedJob.error ?? "Command was not delivered."}</span>
+                  ) : selectedJob.status === "cancelled" ? (
+                    <span className="text-amber-300">{selectedJob.error ?? "Canceled by operator."}</span>
                   ) : selectedJob.status === "timed_out" ? (
                     <span className="text-amber-300">{selectedJob.error ?? "Command timed out before producing output."}</span>
                   ) : (
@@ -559,6 +644,17 @@ function DeviceDetailPage() {
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 px-5 py-4 text-[12.5px]">
               <dt className="text-mist-500">Hostname</dt>
               <dd className="truncate text-right font-medium text-mist-100">{device.hostname}</dd>
+              <dt className="text-mist-500">LAN IP</dt>
+              <dd className="truncate text-right font-mono text-xs text-mist-100" title="Reported by agent 0.6.0+">
+                {device.lanIp ?? "—"}
+              </dd>
+              <dt className="text-mist-500">Public IP</dt>
+              <dd
+                className="truncate text-right font-mono text-xs text-mist-100"
+                title={device.wanIpUpdatedAt ? `Observed ${formatDateTime(device.wanIpUpdatedAt)}` : undefined}
+              >
+                {device.wanIp ?? "—"}
+              </dd>
               <dt className="text-mist-500">System</dt>
               <dd className="truncate text-right text-mist-100">{osLabel(device.os, device.arch)}</dd>
               <dt className="text-mist-500">Version</dt>
@@ -586,6 +682,58 @@ function DeviceDetailPage() {
                 Scripts execute with the agent&apos;s Windows service identity (LocalSystem). Keep commands scoped and
                 review the output before chaining follow-up actions.
               </p>
+            </div>
+          </section>
+
+          <section className="panel overflow-hidden">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-4">
+              <div className="flex items-center gap-2">
+                <Package className="h-4 w-4 text-mist-500" />
+                <h2 className="text-sm font-semibold text-mist-100">Software</h2>
+              </div>
+              <Link
+                to="/software"
+                search={{ device: deviceId }}
+                className="text-[11px] font-medium text-brand-300 no-underline hover:text-brand-200"
+              >
+                Manage software
+              </Link>
+            </div>
+            <div className="space-y-4 px-5 py-4 text-[12.5px]">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Installed</p>
+                {installedSoftware.length === 0 ? (
+                  <p className="mt-1.5 text-[11.5px] text-mist-500">No managed catalog apps installed yet.</p>
+                ) : (
+                  <ul className="mt-1.5 space-y-1.5">
+                    {installedSoftware.map(({ app, deployment }) => (
+                      <li key={app.id} className="flex items-center justify-between gap-2">
+                        <span className="truncate text-mist-200">{app.name}</span>
+                        <span className="flex-none font-mono text-[11px] text-mist-500">
+                          {deployment?.installedVersion ? `v${deployment.installedVersion}` : "installed"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Installable</p>
+                {installableSoftware.length === 0 ? (
+                  <p className="mt-1.5 text-[11.5px] text-mist-500">Everything in the catalog is installed.</p>
+                ) : (
+                  <ul className="mt-1.5 space-y-1.5">
+                    {installableSoftware.map(({ app }) => (
+                      <li key={app.id} className="flex items-center justify-between gap-2">
+                        <span className="truncate text-mist-300">{app.name}</span>
+                        <span className="flex-none text-[11px] text-mist-500">
+                          {app.latestVersion ? `v${app.latestVersion}` : "not synced"}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </div>
           </section>
         </aside>

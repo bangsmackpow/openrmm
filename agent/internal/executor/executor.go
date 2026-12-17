@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"builtnetwork.com/rmm/agent/internal/apps"
+	"builtnetwork.com/rmm/agent/internal/netinfo"
 	"builtnetwork.com/rmm/agent/internal/protocol"
 	"builtnetwork.com/rmm/agent/internal/winenv"
 )
@@ -34,6 +35,7 @@ type Result struct {
 	ExitCode int
 	Duration time.Duration
 	TimedOut bool
+	Canceled bool
 	Output   string
 	Error    string
 }
@@ -45,7 +47,7 @@ func New() *Executor { return &Executor{} }
 // DetectCapabilities probes which script engines are installed. This is best-effort:
 // missing engines are reported as empty strings.
 func DetectCapabilities() protocol.Capabilities {
-	caps := protocol.Capabilities{OSVersion: detectOSVersion()}
+	caps := protocol.Capabilities{OSVersion: detectOSVersion(), LanIP: netinfo.PrimaryLANIPv4()}
 	if engine, err := resolveEngine("pwsh"); err == nil {
 		caps.PwshVersion = engine.Version
 	}
@@ -166,6 +168,7 @@ func (e *Executor) Run(parent context.Context, job protocol.Job, hooks Hooks) Re
 		result.ExitCode = -1
 		result.Error = fmt.Sprintf("Command timed out after %s", timeout.Round(time.Second))
 	case parent.Err() != nil:
+		result.Canceled = true
 		result.ExitCode = -1
 		result.Error = "Command canceled because the agent is shutting down"
 	case waitErr != nil:

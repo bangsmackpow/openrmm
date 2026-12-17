@@ -15,10 +15,12 @@ Windows-first remote monitoring and management, built around two ideas:
 - **Windows service** — `OpenRMMAgent` runs under LocalSystem with automatic startup, failure recovery, single-generation log rotation, and clean shutdown. Logs: `C:\ProgramData\OpenRMM\agent.log`.
 - **Agent auto-update** — the installed Windows service polls `GET /download/rmm-agent.json` every 6 hours (with a 1–6 minute startup delay). A newer version is downloaded from `/download/rmm-agent.exe`, verified against the manifest SHA-256 and its `version` output, then a detached copy of the new agent swaps the executable and restarts `OpenRMMAgent`; if the new service does not start, the previous binary (`.old`) is restored. Auto-update is disabled for console/E2E runs. Updates are checksum-verified over HTTPS; Authenticode signing and signed manifests are still planned. Logs: `C:\ProgramData\OpenRMM\update.log`. **Agents older than 0.5.0 need one manual reinstall to receive auto-update.**
 - **Realtime gateway** — a Durable Object holds each agent's control WebSocket and console subscriptions. Commands are pushed directly; output, acks, and exit events stream back live.
-- **Go agent** — PowerShell 7 (`pwsh`) by default, Windows PowerShell 5.1 fallback, explicit 5.1 selection, timeout with process-tree termination, 256 KiB output cap, reconnect with jittered backoff, buffered exit frames, duplicate-job protection.
+- **Go agent** — PowerShell 7 (`pwsh`) by default, Windows PowerShell 5.1 fallback, explicit 5.1 selection, timeout with process-tree termination, operator cancellation, 256 KiB output cap, reconnect with jittered backoff, buffered exit frames, duplicate-job protection, primary LAN IPv4 reporting.
+- **Devices** — the default fleet table shows one row per computer: colour health bubble (green healthy / yellow warning / red offline or critical / gray never seen), computer name, LAN IP, CPU/RAM/worst-disk snapshot (last sample retained for offline computers), and actions to **Install software**, **Run script**, or **Remote access** (coming soon). Clicking a computer opens its detail page with LAN/public IP, software installed vs installable, command console, and history.
+- **Scripts** — a Scripts page with the computer preselected, curated built-in diagnostics and maintenance runbooks (system summary, network config, disk health, processes, users, installed software, pending reboot, Windows Update, Defender, recent errors, stopped services, connectivity, flush DNS, clear temp, backup registry, chkdsk, sfc, DISM, spooler restart/clear), a script editor, workspace-shared custom script save/delete, recent runs, live output, and **Cancel** for running scripts. Maintenance scripts confirm before running.
 - **Output storage** — the `jobs` row keeps a bounded 16 KiB preview; larger outputs are written to R2 (`openrmm-output`) and loaded on demand from the device page's **Load full output** button.
 - **Timing** — every job records created → dispatched → received → started → completed. The device page shows push, ack, total time-to-start, run time, and exit code. Cold-start time-to-start has measured 446 ms–1.09 s; a warm runspace pool is still planned.
-- **Software lifecycle** — a **Software** page deploys and updates **Google Chrome**, **Mozilla Firefox ESR**, and **PowerShell 7**. A device's desired state is pushed over its existing control socket; the agent downloads, verifies, installs, re-detects, and reports progress live. New catalog releases automatically retarget managed devices, so install and update are the same pipeline. PowerShell 7 is seeded automatically for every endpoint. See [Software lifecycle](#software-lifecycle).
+- **Software lifecycle** — a **Software** page lists catalog applications with the number of devices where each is installed, and a per-computer view (`/software?device=…`) shows what is installed vs. in progress vs. still installable (searchable for larger catalogs). It deploys and updates **Google Chrome**, **Mozilla Firefox ESR**, and **PowerShell 7**. A device's desired state is pushed over its existing control socket; the agent downloads, verifies, installs, re-detects, and reports progress live. New catalog releases automatically retarget managed devices, so install and update are the same pipeline. PowerShell 7 is seeded automatically for every endpoint. See [Software lifecycle](#software-lifecycle).
 - **Monitoring & alerts** — agents evaluate health thresholds locally from server-pushed policy, upload state transitions with evidence, 5-minute rollups, and curated major Windows events. A **Monitoring** page (refreshing every 30 s while visible) shows endpoint health, major events, and open/resolved alerts; email notifications go to the support address through Cloudflare Email Service. See [Monitoring & alerts](#monitoring--alerts).
 - **Tests** — protocol schemas, gateway ticket crypto, console formatters, email/alert-rule unit tests, Go executor tests (auto engine, explicit 5.1, non-zero exit, timeout/kill, bootstrap state), Go software tests (version compare, zip extraction/pointer activation, Authenticode verification, MSI registry detection), Go telemetry tests (CPU/memory/disk sampling and event collector), and a Playwright E2E script that drives the real UI and the staged agent binary through commands, Software, and Monitoring.
 
@@ -149,6 +151,10 @@ The Windows PowerShell child gets a clean `PSModulePath` so collection also work
 
 Other collected events (service 7031/7034, Application Error 1000, Windows Update 20, WDI corrected hardware errors, Disk 51/153, etc.) are stored and shown in **Monitoring → Major events** but do not page by default yet.
 
+**Job cancellation and stale-job reconciliation:** running scripts can be canceled from the Scripts page or device console. The Gateway DO sends a `cancel` frame to the agent, which kills the PowerShell process tree and reports a `cancelled` job; agent 0.6.0+ is required for live cancellation. Jobs not yet started are canceled directly. If an agent never reports a final result (offline/crashed or an older agent that ignores cancel), the minute cron marks the job `timed_out`/`failed` once its timeout plus a 2-minute grace (or a 90-second cancel grace) elapses so nothing stays "running" forever.
+
+**Addresses:** agents 0.6.0+ report their primary LAN IPv4 (default-route source, excluding loopback/APIPA); the Devices table shows it (older agents show `—`). The Worker records the public/WAN IP from the `CF-Connecting-IP` header on enrollment, agent connect, and telemetry; the device detail page shows both LAN and public IP.
+
 **Email notifications:** Cloudflare Email Service outbound via the Worker `send_email` binding `EMAIL` (`env.EMAIL.send(...)`, no API key). The sender domain (for example `rmm.builtnetworks.com`) must be onboarded to Cloudflare Email Service for this account; Cloudflare manages its bounce MX/SPF/DKIM records. Emails are sent once per open alert: repeated occurrences while an alert is open update the alert detail without resending. Missing configuration or send errors (including `E_SENDER_DOMAIN_*` / `E_RECIPIENT_*`) are recorded on the alert (`notify_error`) and shown in the UI; telemetry ingest never fails because email failed. Recovery emails are not sent in v1.
 
 Set the sender/recipient values with Wrangler (or the dashboard) after onboarding the sender domain:
@@ -179,7 +185,7 @@ pnpm stage:agent     # build + stage rmm-agent.exe and its SHA-256
 pnpm e2e
 ```
 
-`pnpm e2e` signs in with (or creates) `admin@builtnetwork.test` / `E2E-Strong-Passphrase-2026!` in the local database, issues an enrollment token, writes the same `bootstrap.json` the installer writes, starts the staged agent, asserts that bootstrap enrollment saves `identity.json` and removes `bootstrap.json`, then runs PowerShell commands through the UI (including a large-output command that verifies the D1 preview + R2 full-output flow), checks exit codes and latency, and checks Software and Monitoring. Screenshots go to `artifacts/`.
+`pnpm e2e` signs in with (or creates) `admin@builtnetwork.test` / `E2E-Strong-Passphrase-2026!` in the local database, issues an enrollment token, writes the same `bootstrap.json` the installer writes, starts the staged agent, asserts that bootstrap enrollment saves `identity.json` and removes `bootstrap.json`, then runs PowerShell commands through the UI (including a large-output command that verifies the D1 preview + R2 full-output flow), checks exit codes and latency, checks the Devices table, device Software view, catalog Software table, Scripts page (built-in run, live cancellation of a sleeping job, custom script save/delete), and Monitoring. Screenshots go to `artifacts/`.
 
 To reset local state for a clean first-run flow, stop the dev server, remove `apps/web/.wrangler/state`, and run `pnpm db:migrate:local`. Never use the E2E credentials outside local development.
 
@@ -191,7 +197,8 @@ apps/web/                  TanStack Start console + Cloudflare Worker
   public/download/         Generated agent + SHA-256 (gitignored, staged before dev/deploy)
   src/server.ts            Custom Worker entry: /agent/v1/*, /realtime/connect, TanStack
   src/server/gateway/      Agent API, Gateway Durable Object, HMAC tickets, crypto helpers
-  src/server/functions/    Authenticated server functions (devices, jobs, workspace, software)
+  src/server/functions/    Authenticated server functions (devices, jobs, workspace, software, scripts)
+  src/server/scripts/      Built-in diagnostic/maintenance runbooks
   src/server/software/     Catalog definitions, version comparison, vendor feed sync
   src/server/monitoring/   Alert engine, Cloudflare Email Service adapter, policy, offline tick + retention
   src/db/                  Drizzle schema (Better Auth + app tables) and migrations
@@ -206,6 +213,7 @@ agent/                     Go Windows agent
   internal/apps/           Versioned portable app pointer under Program Files\OpenRMM\apps
   internal/state/          identity.json + bootstrap.json persistence
   internal/telemetry/      CPU/memory/disk + curated event collectors, edge rules, rollups, uploader
+  internal/netinfo/        Primary LAN IPv4 detection for device display
   internal/updater/        Agent manifest check, verified download, Windows helper swap/restart
   internal/protocol/       Wire messages (mirrors packages/protocol)
 scripts/e2e.mjs            Playwright-core end-to-end test
@@ -272,6 +280,8 @@ The repo name is `openrmm`; the product UI is branded BuiltNetwork RMM. No licen
 - The device secret is stored in `identity.json` in an ACL-restricted directory. Windows DPAPI/CNG protection and certificate pinning are planned.
 - There is no invitation or role-management UI yet (Better Auth organization/RBAC/two-factor tables are already in the schema). First-run signup is single-admin only.
 - The gateway is a single `global` Durable Object; sharding by region/tenant comes when the fleet grows.
+- Devices table LAN IP, live script cancellation, and local alert evaluation require agent 0.6.0+; older agents show `—`/ignore cancel and are still handled server-side. Auto-update applies to agents 0.5.0+ only, so older installs need one manual reinstall.
+- Remote access is a disabled placeholder on the Devices table until the remote-desktop integration is built. The software catalog currently has three built-in applications; installed/installable views cover the managed catalog, not arbitrary endpoint software inventory.
 - Software installation requires an elevated agent (the installed service is LocalSystem; a manual console agent launched from a normal shell will report “administrator rights are required”). Vendor installers run silently with no forced browser close or reboot; `3010`/`1641` are reported as reboot required.
 - The agent still uses a system PowerShell 7 when no OpenRMM-managed copy exists; automatic PowerShell 7 installation is part of the software reconcile path and takes effect on the next job.
 - Linux/macOS agents and Bash exist in the protocol/UI scaffolding but are not built or tested yet.

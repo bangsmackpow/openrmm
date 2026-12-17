@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"builtnetwork.com/rmm/agent/internal/netinfo"
 	"builtnetwork.com/rmm/agent/internal/protocol"
 	"builtnetwork.com/rmm/agent/internal/state"
 )
@@ -583,6 +584,7 @@ func (s *Sender) flush(ctx context.Context, policy protocol.MonitoringPolicy) {
 		Events:         events,
 		Rollups:        rollups,
 		Transitions:    transitions,
+		LanIP:          netinfo.PrimaryLANIPv4(),
 		PolicyRevision: policy.Revision,
 	}
 	body, err := json.Marshal(batch)

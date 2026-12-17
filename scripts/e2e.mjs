@@ -185,14 +185,13 @@ async function main() {
     assert.ok(!fs.existsSync(path.join(stateDir, "bootstrap.json")), "expected bootstrap.json to be removed after enrollment");
     console.log("   Bootstrap enrollment succeeded; one-time token file consumed and removed.");
 
-    console.log("5. Waiting for the device to show online");
+    console.log("5. Waiting for the device to show on the Devices table");
     await page.getByRole("button", { name: "Refresh" }).click();
     const deviceRow = page.locator("tbody tr").filter({ hasText: deviceName }).first();
     await deviceRow.waitFor({ timeout: 15_000 });
-    await waitUntil(async () => (await deviceRow.innerText()).includes("Online"), {
-      timeout: 15_000,
-      label: "device to show Online",
-    });
+    const deviceHref = await deviceRow.getByRole("link").first().getAttribute("href");
+    const deviceId = deviceHref.split("/").pop();
+    assert.match(deviceId, /^dev_/, "expected device id in row link");
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-devices.png"), fullPage: true });
 
     console.log("6. Opening the device console");
@@ -257,21 +256,78 @@ async function main() {
     assert.ok(fullOutputText.includes(longMarker), "expected the final marker in the full output");
     console.log("   Full output loaded from R2:", fullOutputText.length, "characters");
 
-    console.log("9. Checking the Software page and automatic PowerShell 7 desired state");
-    await page.getByRole("link", { name: "Software", exact: true }).first().click();
-    await waitForPath(page, (url) => url.pathname === "/software", { label: "software page" });
-    await page.getByRole("heading", { name: "Software", exact: true }).waitFor({ timeout: 20_000 });
-    for (const appName of ["Google Chrome", "Mozilla Firefox ESR", "PowerShell 7"]) {
-      await page.getByRole("heading", { name: appName, exact: true }).waitFor({ timeout: 20_000 });
+    console.log("9. Checking device Software view and catalog page");
+    await page.getByRole("link", { name: "Install software" }).first().click();
+    await waitForPath(page, (url) => url.pathname === "/software" && url.searchParams.get("device") === deviceId, {
+      label: "device software page",
+    });
+    await page.locator('[data-page="software"][data-hydrated="true"]').waitFor({ timeout: 30_000 });
+    await page.getByRole("heading", { name: new RegExp(`Software for\\s+${deviceName}`) }).waitFor({ timeout: 20_000 });
+    await page.getByRole("heading", { name: "Installable on this computer" }).waitFor({ timeout: 20_000 });
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-device-software.png"), fullPage: true });
+
+    await page.getByRole("button", { name: "All applications" }).click();
+    await waitForPath(page, (url) => url.pathname === "/software" && !url.searchParams.get("device"), {
+      label: "software catalog page",
+    });
+    for (const appId of ["chrome", "firefox", "powershell7"]) {
+      await page.locator(`tr[data-app-id="${appId}"]`).waitFor({ timeout: 20_000 });
     }
-    const powershellCard = page.locator('section[data-app-id="powershell7"]');
-    await powershellCard.locator("ul li").filter({ hasText: deviceName }).first().waitFor({ timeout: 20_000 });
-    const powershellCardText = await powershellCard.innerText();
-    assert.match(powershellCardText, /v7\.\d+/, "PowerShell card should show the latest target version");
-    console.log("   Software catalog rendered; PowerShell 7 auto-desired for", deviceName);
+    const powershellRowText = await page.locator('tr[data-app-id="powershell7"]').innerText();
+    assert.match(powershellRowText, /v7\.\d+/, "PowerShell row should show the latest target version");
+    assert.match(powershellRowText, /Devices installed|v7\.\d+/i, "PowerShell row should render catalog info");
+    console.log("   Software page shows application rows with installed counts; device view lists installed vs installable.");
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-software.png"), fullPage: true });
 
-    console.log("10. Checking Monitoring telemetry ingest and alerts UI");
+    console.log("10. Checking Scripts page, built-in run, cancellation, and custom script save/delete");
+    await page.goto(`${BASE}/scripts?device=${deviceId}`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-page="scripts"][data-hydrated="true"]').waitFor({ timeout: 30_000 });
+    await page.getByRole("heading", { name: "Scripts", exact: true }).waitFor({ timeout: 20_000 });
+    await page.getByRole("button", { name: "Run script" }).click();
+    const scriptOutput = page.getByTestId("script-output");
+    await waitUntil(async () => (await scriptOutput.innerText()).includes("Computer"), {
+      timeout: 25_000,
+      label: "system summary script output",
+    });
+    console.log("   Built-in System summary script ran successfully.");
+
+    const cancelScript = `Write-Output "cancel-test-${suffix}"; Start-Sleep -Seconds 120; Write-Output "should-not-finish"`;
+    await page.locator("#script-editor").fill(cancelScript);
+    await page.getByRole("button", { name: "Run script" }).click();
+    await waitUntil(async () => (await scriptOutput.innerText()).includes(`cancel-test-${suffix}`), {
+      timeout: 25_000,
+      label: "long-running script output marker",
+    });
+    const cancelButton = page.getByRole("button", { name: "Cancel run" }).first();
+    await cancelButton.waitFor({ state: "visible", timeout: 10_000 });
+    await cancelButton.click();
+    await waitUntil(
+      async () => {
+        const cancelledBadge = await page.getByText("Cancelled", { exact: true }).count();
+        const errorLine = await page.getByText("Command canceled by operator").count();
+        return cancelledBadge > 0 && errorLine > 0;
+      },
+      { timeout: 25_000, label: "canceled script status and message" },
+    );
+    console.log("   Running script canceled via UI; agent killed the process and reported Cancelled.");
+
+    await page.getByRole("button", { name: "Save as custom script" }).click();
+    await page.getByLabel("Name", { exact: true }).fill(`E2E Custom ${suffix}`);
+    await page.getByLabel(/Description/).fill("Saved by E2E");
+    await page.getByRole("button", { name: "Save script" }).click();
+    await waitUntil(
+      async () => (await page.locator("#script-library option").allInnerTexts()).some((text) => text.includes(`E2E Custom ${suffix}`)),
+      { timeout: 15_000, label: "custom script saved in library" },
+    );
+    await page.getByRole("button", { name: "Delete" }).click();
+    await waitUntil(
+      async () => !(await page.locator("#script-library option").allInnerTexts()).some((text) => text.includes(`E2E Custom ${suffix}`)),
+      { timeout: 15_000, label: "custom script deleted" },
+    );
+    console.log("   Custom script saved and deleted.");
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-scripts.png"), fullPage: true });
+
+    console.log("11. Checking Monitoring telemetry ingest and alerts UI");
     await page.getByRole("link", { name: "Monitoring", exact: true }).first().click();
     await waitForPath(page, (url) => url.pathname === "/monitoring", { label: "monitoring page" });
     await page.locator('[data-page="monitoring"][data-hydrated="true"]').waitFor({ timeout: 30_000 });

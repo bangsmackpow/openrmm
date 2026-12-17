@@ -16,15 +16,21 @@ export const jobStatusSchema = z.enum([
   "dispatched",
   "received",
   "running",
+  "cancelling",
   "succeeded",
   "failed",
   "timed_out",
+  "cancelled",
   "delivery_failed",
 ]);
 export type JobStatus = z.infer<typeof jobStatusSchema>;
 
 export const isTerminalJobStatus = (status: JobStatus): boolean =>
-  status === "succeeded" || status === "failed" || status === "timed_out" || status === "delivery_failed";
+  status === "succeeded" ||
+  status === "failed" ||
+  status === "timed_out" ||
+  status === "cancelled" ||
+  status === "delivery_failed";
 
 export const MAX_SCRIPT_BYTES = 64 * 1024;
 export const MAX_OUTPUT_BYTES = 256 * 1024;
@@ -132,6 +138,12 @@ export const monitoringPolicyMessageSchema = z.object({
 });
 export type MonitoringPolicyMessage = z.infer<typeof monitoringPolicyMessageSchema>;
 
+export const jobCancelMessageSchema = z.object({
+  type: z.literal("cancel"),
+  jobId: z.string().min(1),
+});
+export type JobCancelMessage = z.infer<typeof jobCancelMessageSchema>;
+
 export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("job"),
@@ -142,6 +154,7 @@ export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("ping"),
     at: z.string(),
   }),
+  jobCancelMessageSchema,
   softwareMessageSchema,
   monitoringPolicyMessageSchema,
 ]);
@@ -151,6 +164,7 @@ export const agentCapabilitiesSchema = z.object({
   pwshVersion: z.string().nullable().optional(),
   powershellVersion: z.string().nullable().optional(),
   osVersion: z.string().optional(),
+  lanIp: z.string().max(64).optional(),
 });
 export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>;
 
@@ -188,6 +202,7 @@ export const agentExitMessageSchema = z.object({
   exitCode: z.number().int(),
   durationMs: z.number().int().nonnegative(),
   timedOut: z.boolean(),
+  canceled: z.boolean().optional(),
   output: z.string(),
   error: z.string().optional(),
 });
@@ -352,6 +367,8 @@ export const telemetryRequestSchema = z.object({
   events: z.array(telemetryEventSchema).max(500).default([]),
   rollups: z.array(telemetryRollupSchema).max(24).default([]),
   transitions: z.array(telemetryTransitionSchema).max(64).default([]),
+  // Primary LAN IPv4 reported by agents that support it (v0.6.0+).
+  lanIp: z.string().max(64).optional(),
   // Present from agents that evaluate metric thresholds locally (v0.4.0+).
   policyRevision: z.number().int().positive().optional(),
 });

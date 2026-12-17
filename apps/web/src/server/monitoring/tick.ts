@@ -13,11 +13,23 @@ interface DeviceRow {
   last_seen_at: string | null;
 }
 
+interface ActiveJobRow {
+  id: string;
+  tenant_id: string;
+  status: string;
+  timeout_seconds: number;
+  created_at: string;
+  dispatched_at: string | null;
+  started_at: string | null;
+  cancel_requested_at: string | null;
+}
+
 export interface MonitoringTickResult {
   checkedAt: string;
   devices: number;
   online: number;
   resolvedOffline: number;
+  staleJobs: number;
 }
 
 /**
@@ -76,10 +88,64 @@ export async function runMonitoringTick(env: Env): Promise<MonitoringTickResult>
     await env.DB.batch(cleanupStatements.slice(offset, offset + 50));
   }
 
+  // Reconcile jobs that never received a final result (agent offline/crashed,
+  // old agent ignoring cancel, etc.) so they do not stay "running" forever.
+  const activeJobs = await env.DB.prepare(
+    `SELECT id, tenant_id, status, timeout_seconds, created_at, dispatched_at, started_at, cancel_requested_at
+       FROM jobs
+      WHERE status IN ('queued', 'dispatched', 'received', 'running', 'cancelling')`,
+  ).all<ActiveJobRow>();
+  const jobUpdates: D1PreparedStatement[] = [];
+  const JOB_GRACE_MS = 120_000;
+  const CANCEL_GRACE_MS = 90_000;
+  for (const job of activeJobs.results ?? []) {
+    if (job.status === "cancelling" && job.cancel_requested_at) {
+      const requestedAt = Date.parse(job.cancel_requested_at);
+      if (Number.isFinite(requestedAt) && now - requestedAt >= CANCEL_GRACE_MS) {
+        jobUpdates.push(
+          env.DB.prepare(
+            `UPDATE jobs
+                SET status = 'failed', completed_at = ?, error = ?
+              WHERE id = ? AND tenant_id = ? AND status = 'cancelling'`,
+          ).bind(
+            checkedAt,
+            "Cancel was not acknowledged by the agent (agent may be offline or too old to support cancel).",
+            job.id,
+            job.tenant_id,
+          ),
+        );
+        continue;
+      }
+    }
+    if (job.status === "cancelling") continue;
+    const startedAt = Date.parse(job.started_at ?? job.dispatched_at ?? job.created_at);
+    if (!Number.isFinite(startedAt)) continue;
+    const timeoutMs = Math.max(1, job.timeout_seconds) * 1000;
+    if (now - startedAt >= timeoutMs + JOB_GRACE_MS) {
+      jobUpdates.push(
+        env.DB.prepare(
+          `UPDATE jobs
+              SET status = 'timed_out', completed_at = ?, error = ?
+            WHERE id = ? AND tenant_id = ? AND status = ?`,
+        ).bind(
+          checkedAt,
+          "No final result was received from the agent before the job timeout elapsed.",
+          job.id,
+          job.tenant_id,
+          job.status,
+        ),
+      );
+    }
+  }
+  for (let offset = 0; offset < jobUpdates.length; offset += 50) {
+    await env.DB.batch(jobUpdates.slice(offset, offset + 50));
+  }
+
   return {
     checkedAt,
     devices: devices.length,
     online: devices.filter((device) => online.has(device.id)).length,
     resolvedOffline,
+    staleJobs: jobUpdates.length,
   };
 }

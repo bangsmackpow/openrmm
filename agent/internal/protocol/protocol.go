@@ -33,6 +33,7 @@ type Capabilities struct {
 	PwshVersion       string `json:"pwshVersion,omitempty"`
 	PowershellVersion string `json:"powershellVersion,omitempty"`
 	OSVersion         string `json:"osVersion,omitempty"`
+	LanIP             string `json:"lanIp,omitempty"`
 }
 
 type HelloMessage struct {
@@ -157,7 +158,13 @@ type TelemetryBatch struct {
 	Events         []EventRecord     `json:"events"`
 	Rollups        []MetricRollup    `json:"rollups"`
 	Transitions    []AlertTransition `json:"transitions"`
+	LanIP          string            `json:"lanIp,omitempty"`
 	PolicyRevision int               `json:"policyRevision,omitempty"`
+}
+
+type CancelMessage struct {
+	Type  string `json:"type"`
+	JobID string `json:"jobId"`
 }
 
 type AckMessage struct {
@@ -183,6 +190,7 @@ type ExitMessage struct {
 	ExitCode   int    `json:"exitCode"`
 	DurationMs int64  `json:"durationMs"`
 	TimedOut   bool   `json:"timedOut"`
+	Canceled   bool   `json:"canceled,omitempty"`
 	Output     string `json:"output"`
 	Error      string `json:"error,omitempty"`
 }

@@ -41,6 +41,9 @@ export const devices = sqliteTable(
     protocolVersion: integer("protocol_version"),
     capabilities: text("capabilities").notNull().default("{}"),
     secretHash: text("secret_hash").notNull(),
+    lanIp: text("lan_ip"),
+    wanIp: text("wan_ip"),
+    wanIpUpdatedAt: text("wan_ip_updated_at"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
     lastSeenAt: text("last_seen_at"),
@@ -72,6 +75,7 @@ export const jobs = sqliteTable(
     ackedAt: text("acked_at"),
     startedAt: text("started_at"),
     completedAt: text("completed_at"),
+    cancelRequestedAt: text("cancel_requested_at"),
     durationMs: integer("duration_ms"),
   },
   (table) => [
@@ -243,6 +247,27 @@ export const alertCounters = sqliteTable(
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.deviceId, table.ruleKey] })],
+);
+
+/** Workspace-shared scripts saved from the Scripts page. */
+export const customScripts = sqliteTable(
+  "custom_scripts",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    name: text("name").notNull(),
+    description: text("description"),
+    script: text("script").notNull(),
+    engine: text("engine").notNull().default("auto"),
+    timeoutSeconds: integer("timeout_seconds").notNull().default(120),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("custom_scripts_tenant_name_uq").on(table.tenantId, table.name),
+    index("custom_scripts_tenant_idx").on(table.tenantId),
+  ],
 );
 
 export const auditEvents = sqliteTable(

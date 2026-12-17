@@ -10,6 +10,7 @@ import {
   timingSafeEqualText,
   verifyRealtimeTicket,
 } from "./crypto";
+import { isoNow } from "./shared";
 
 interface DeviceAuthRow {
   id: string;
@@ -68,6 +69,8 @@ async function handleEnroll(request: Request, env: Env): Promise<Response> {
   const deviceId = `dev_${crypto.randomUUID()}`;
   const deviceSecret = randomToken(32);
   const secretHash = await sha256Hex(deviceSecret);
+  const lanIp = input.capabilities.lanIp?.trim() || null;
+  const wanIp = request.headers.get("cf-connecting-ip")?.trim() || null;
 
   const [claim] = await env.DB.batch([
     env.DB.prepare(
@@ -75,8 +78,9 @@ async function handleEnroll(request: Request, env: Env): Promise<Response> {
     ).bind(now, deviceId, token.id, token.tenant_id),
     env.DB.prepare(
       `INSERT INTO devices
-         (id, tenant_id, name, hostname, os, os_version, arch, agent_version, protocol_version, capabilities, secret_hash, created_at, updated_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL)`,
+         (id, tenant_id, name, hostname, os, os_version, arch, agent_version, protocol_version, capabilities, secret_hash,
+          lan_ip, wan_ip, wan_ip_updated_at, created_at, updated_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL)`,
     ).bind(
       deviceId,
       token.tenant_id,
@@ -88,6 +92,9 @@ async function handleEnroll(request: Request, env: Env): Promise<Response> {
       input.agentVersion,
       JSON.stringify(input.capabilities),
       secretHash,
+      lanIp,
+      wanIp,
+      wanIp ? now : null,
       now,
       now,
     ),
@@ -125,11 +132,29 @@ export async function authenticateDevice(request: Request, env: Env): Promise<De
   return timingSafeEqualText(candidateHash, device.secret_hash) ? device : null;
 }
 
+export async function recordDeviceWanIp(env: Env, request: Request, device: { id: string; tenant_id: string }): Promise<void> {
+  const wanIp = request.headers.get("cf-connecting-ip")?.trim();
+  if (!wanIp) return;
+  const now = isoNow();
+  try {
+    await env.DB.prepare(
+      `UPDATE devices
+          SET wan_ip = ?, wan_ip_updated_at = ?, updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND (wan_ip IS NULL OR wan_ip != ?)`,
+    )
+      .bind(wanIp, now, now, device.id, device.tenant_id, wanIp)
+      .run();
+  } catch (error) {
+    console.warn("failed to record device WAN IP", error);
+  }
+}
+
 async function handleAgentConnect(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
 
   const device = await authenticateDevice(request, env);
   if (!device) return errorJson("unauthorized", 401);
+  await recordDeviceWanIp(env, request, device);
 
   const headers = new Headers(request.headers);
   headers.delete("x-rmm-device-id");

@@ -27,6 +27,28 @@ function agentOrigin(): string {
   return (env.AGENT_ORIGIN ?? "").trim().replace(/\/+$/, "");
 }
 
+export interface DeviceDiskView {
+  mount: string;
+  totalBytes: number;
+  freeBytes: number;
+}
+
+export interface DeviceHealthView {
+  ts: string;
+  cpuPercent: number;
+  memoryTotalBytes: number;
+  memoryAvailableBytes: number;
+  memoryUsedPercent: number;
+  disks: DeviceDiskView[];
+}
+
+export interface DeviceAlertSummary {
+  openCount: number;
+  criticalCount: number;
+  warningCount: number;
+  titles: string[];
+}
+
 export interface DeviceView {
   id: string;
   name: string;
@@ -36,9 +58,17 @@ export interface DeviceView {
   arch: string;
   agentVersion: string;
   capabilities: AgentCapabilities;
+  lanIp: string | null;
+  wanIp: string | null;
+  wanIpUpdatedAt: string | null;
   online: boolean;
   lastSeenAt: string | null;
   createdAt: string;
+}
+
+export interface DeviceListView extends DeviceView {
+  health: DeviceHealthView | null;
+  alerts: DeviceAlertSummary;
 }
 
 interface DeviceRow {
@@ -51,8 +81,26 @@ interface DeviceRow {
   arch: string;
   agent_version: string;
   capabilities: string;
+  lan_ip: string | null;
+  wan_ip: string | null;
+  wan_ip_updated_at: string | null;
   created_at: string;
   last_seen_at: string | null;
+}
+
+interface DeviceHealthRow {
+  device_id: string;
+  ts: string;
+  cpu_percent: number;
+  memory_total_bytes: number;
+  memory_available_bytes: number;
+  disks_json: string;
+}
+
+interface OpenAlertRow {
+  device_id: string;
+  severity: string;
+  title: string;
 }
 
 function parseCapabilities(value: string): AgentCapabilities {
@@ -81,9 +129,45 @@ function toDeviceView(row: DeviceRow, online: boolean): DeviceView {
     arch: row.arch,
     agentVersion: row.agent_version,
     capabilities: parseCapabilities(row.capabilities),
+    lanIp: row.lan_ip,
+    wanIp: row.wan_ip,
+    wanIpUpdatedAt: row.wan_ip_updated_at,
     online,
     lastSeenAt: row.last_seen_at,
     createdAt: row.created_at,
+  };
+}
+
+function parseHealth(row: DeviceHealthRow): DeviceHealthView {
+  let disks: DeviceDiskView[] = [];
+  try {
+    const parsed = JSON.parse(row.disks_json) as unknown;
+    if (Array.isArray(parsed)) {
+      disks = parsed
+        .filter(
+          (item): item is DeviceDiskView =>
+            Boolean(item) &&
+            typeof item === "object" &&
+            typeof (item as DeviceDiskView).mount === "string" &&
+            typeof (item as DeviceDiskView).totalBytes === "number" &&
+            typeof (item as DeviceDiskView).freeBytes === "number",
+        )
+        .map((disk) => ({ mount: disk.mount, totalBytes: disk.totalBytes, freeBytes: disk.freeBytes }));
+    }
+  } catch {
+    disks = [];
+  }
+  const memoryUsedPercent =
+    row.memory_total_bytes > 0
+      ? Math.max(0, Math.min(100, ((row.memory_total_bytes - row.memory_available_bytes) / row.memory_total_bytes) * 100))
+      : 0;
+  return {
+    ts: row.ts,
+    cpuPercent: row.cpu_percent,
+    memoryTotalBytes: row.memory_total_bytes,
+    memoryAvailableBytes: row.memory_available_bytes,
+    memoryUsedPercent,
+    disks,
   };
 }
 
@@ -91,13 +175,52 @@ const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await requireAdmin();
-  const [rows, onlineIds] = await Promise.all([
+  const [rows, onlineIds, healthResult, alertResult] = await Promise.all([
     listDeviceRows(ctx.tenant.id),
     gatewayStub(env).getOnlineDeviceIds(),
+    env.DB.prepare(
+      `SELECT h.device_id, h.ts, h.cpu_percent, h.memory_total_bytes, h.memory_available_bytes, h.disks_json
+         FROM devices d
+         JOIN device_health h ON h.device_id = d.id
+        WHERE d.tenant_id = ?`,
+    )
+      .bind(ctx.tenant.id)
+      .all<DeviceHealthRow>(),
+    env.DB.prepare(
+      `SELECT device_id, severity, title
+         FROM alerts
+        WHERE tenant_id = ? AND status = 'open'
+        ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END, updated_at DESC`,
+    )
+      .bind(ctx.tenant.id)
+      .all<OpenAlertRow>(),
   ]);
   const online = new Set(onlineIds);
+  const healthByDevice = new Map((healthResult.results ?? []).map((row) => [row.device_id, parseHealth(row)]));
+  const alertsByDevice = new Map<string, DeviceAlertSummary>();
+  for (const alert of alertResult.results ?? []) {
+    const summary = alertsByDevice.get(alert.device_id) ?? {
+      openCount: 0,
+      criticalCount: 0,
+      warningCount: 0,
+      titles: [],
+    };
+    summary.openCount += 1;
+    if (alert.severity === "critical") summary.criticalCount += 1;
+    else summary.warningCount += 1;
+    if (summary.titles.length < 5) summary.titles.push(alert.title);
+    alertsByDevice.set(alert.device_id, summary);
+  }
+  const devices: DeviceListView[] = rows.map((row) => {
+    const base = toDeviceView(row, online.has(row.id));
+    return {
+      ...base,
+      health: healthByDevice.get(row.id) ?? null,
+      alerts: alertsByDevice.get(row.id) ?? { openCount: 0, criticalCount: 0, warningCount: 0, titles: [] },
+    };
+  });
   return {
-    devices: rows.map((row) => toDeviceView(row, online.has(row.id))),
+    devices,
     fetchedAt: isoNow(),
     agentOrigin: agentOrigin(),
   };
@@ -299,6 +422,40 @@ export const getJobFn = createServerFn({ method: "GET" })
       .bind(data.jobId, ctx.tenant.id)
       .first<JobRow>();
     return row ? rowToJobView(row) : null;
+  });
+
+export const listDeviceJobsFn = createServerFn({ method: "GET" })
+  .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
+      .bind(data.deviceId, ctx.tenant.id)
+      .first<{ id: string }>();
+    if (!device) throw new Error("Device not found in this workspace.");
+    const rows = await env.DB.prepare(
+      "SELECT * FROM jobs WHERE tenant_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 20",
+    )
+      .bind(ctx.tenant.id, data.deviceId)
+      .all<JobRow>();
+    return { jobs: (rows.results ?? []).map(rowToJobView) };
+  });
+
+/** Requests cancellation of an active job on a connected agent. */
+export const cancelJobFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ jobId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const result = await gatewayStub(env).cancelJob(ctx.tenant.id, data.jobId);
+    if (result.delivered) {
+      await writeAudit({
+        tenantId: ctx.tenant.id,
+        actorUserId: ctx.user.id,
+        action: "command.cancel_requested",
+        targetType: "job",
+        targetId: data.jobId,
+      });
+    }
+    return { delivered: Boolean(result.delivered), ...(result.reason ? { reason: String(result.reason) } : {}) };
   });
 
 /** Loads the complete output for a job, falling back to the D1 preview when
