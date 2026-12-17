@@ -81,7 +81,11 @@ All application tables include `tenant_id` (the Better Auth organization id). Cr
 | `enrollment_tokens` | One-time, 24-hour tokens; only SHA-256 hashes are stored. Tenant-scoped, created by an admin. |
 | `devices` | Tenant device inventory: name, hostname, OS/version, arch, agent version, capabilities JSON, secret hash, last seen. Secrets are never returned by read APIs. |
 | `jobs` | Durable command records and a 16 KiB output preview + optional `output_r2_key` for full output in R2, timestamps, engine used, exit code, duration, error, creator. |
-| `metric_samples` | 60 s health samples keyed by `(device_id, ts)`; latest-row lookups and retention deletes use the primary key, with no secondary time indexes. |
+| `device_health` | One latest health sample per device (heartbeat overwrite; read by Monitoring). |
+| `metric_rollups` | Agent-computed 5-minute aggregates keyed by `(device_id, bucket_start)`; retention 30 days. |
+| `monitoring_policies` | Per-tenant monitoring policy JSON + revision; absent rows fall back to protocol defaults. |
+| `alerts` | Current alert state per device/rule fingerprint, including optional `evidence_json` from edge transitions. |
+| `alert_counters` | Legacy server-side CPU/memory streak counters (used for older agents that send raw samples). |
 | `audit_events` | Append-only audit metadata: enrollment token creation, workspace creation, command dispatch/failure. |
 
 R2 is wired for large job output (`OUTPUTS`). Queues and Analytics Engine bindings are intentionally not in `wrangler.jsonc` yet.
@@ -128,9 +132,9 @@ Status: **v1 is implemented and deployed.** Built-in apps are Chrome stable (x64
 
 ## Monitoring & Windows event profile (v1 implemented)
 
-Status: **v1 is implemented and deployed.** Metrics and events arrive over `POST /agent/v1/telemetry` (device bearer auth). Raw samples live in D1 `metric_samples` (60 s cadence, 7-day retention); curated events live in D1 `events` (30-day retention, deduped by device/channel/record id); `alerts` holds current state per tenant/device/rule fingerprint; `alert_counters` holds CPU/memory consecutive-sample streaks. A minute cron opens/resolves offline alerts and prunes retention; a Worker-side alert engine evaluates metric thresholds and direct event rules inline on ingest. Email is sent through Resend on open transitions only; missing secrets or API errors set `notify_error` and never fail ingestion.
+Status: **Phase 2 edge-first telemetry is implemented.** The gateway pushes a per-tenant `monitoring_policy` (thresholds, streak samples, enabled event logs, 60 s collection, 5-minute rollup; defaults in protocol, optional row in `monitoring_policies`) on every agent `hello` and can push updates over the control socket. Agent 0.4.0 evaluates CPU/memory/disk rules locally with hysteresis, keeps a ~15-minute in-memory ring buffer of samples/events, and uploads state transitions with evidence immediately, then 5-minute rollups and a latest-health heartbeat every 5 minutes (curated events upload when seen). The server validates transition rule keys, owns alert lifecycle/dedupe/Resend email, stores evidence on alerts, and still evaluates legacy agents' raw 60-second samples server-side using the tenant policy. Direct event rules stay server-evaluated. Latest health lives in `device_health` (one row/device); 5-minute history lives in `metric_rollups` (30-day retention); curated events live in `events` (30-day retention, deduped by device/channel/record id); `alerts` holds current state; `alert_counters` remains for legacy agents. A minute cron opens/resolves offline alerts and prunes retention. Email is sent through Resend on accepted open transitions only; missing secrets or API errors set `notify_error` and never fail ingestion.
 
-Implemented metric/offline rules: low disk (<10% free or <5 GiB), sustained CPU ≥90% (3 samples), sustained memory ≥95% (3 samples), offline ≥3 minutes. Implemented direct event rules: WHEA-Logger 18; Disk 7/11; Ntfs 55; Defender 1116/1117/5001/5007; Security 4740/1102; Kernel-Power 41 + EventLog 6008 + WER/BugCheck 1001 collapsed into one `unexpected_shutdown` alert. Event/hardware alerts are manually resolved; metric/offline alerts auto-resolve. Everything else collected is stored for the Major events list without paging.
+Implemented metric/offline rules (policy defaults): low disk (<10% free or <5 GiB), sustained CPU ≥90% (3 samples), sustained memory ≥95% (3 samples), offline ≥3 minutes. Implemented direct event rules: WHEA-Logger 18; Disk 7/11; Ntfs 55; Defender 1116/1117/5001/5007; Security 4740/1102; Kernel-Power 41 + EventLog 6008 + WER/BugCheck 1001 collapsed into one `unexpected_shutdown` alert. Event/hardware alerts are manually resolved; metric/offline alerts auto-resolve. Everything else collected is stored for the Major events list without paging.
 
 Original low-noise collection profile (implemented for telemetry):
 

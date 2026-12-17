@@ -112,12 +112,14 @@ How it works:
 
 ## Monitoring & alerts
 
-**Telemetry upload:** every 60 seconds the agent collects one sample and uploads it with any newly seen major events to `POST /agent/v1/telemetry` using its device credentials. The payload is JSON over HTTPS, capped at 512 KiB; failed uploads stay buffered in memory (up to 180 samples / 500 events) and retry on the next cycle.
+**Edge monitoring policy (agent 0.4.0+):** on connect the gateway pushes the tenant's `monitoring_policy` (thresholds, streak count, enabled event logs, 60 s collection interval, 5-minute rollup interval; defaults apply when no row exists in `monitoring_policies`). The agent evaluates CPU/memory/disk rules locally with hysteresis and uploads **state transitions** (open/resolved) with recent metric/event evidence from an in-memory ring buffer. State transitions trigger an immediate upload; otherwise the agent uploads a 5-minute rollup plus the latest-health heartbeat (and any new curated events) to `POST /agent/v1/telemetry` using its device credentials. The server remains the alert lifecycle and email authority: it validates allowed rule keys, stores/updates `alerts` with evidence, dedupes and emails on open transitions only. Older agents that send raw 60-second samples without `policyRevision` are still accepted and evaluated server-side using the same policy.
 
 **Metrics collected (Windows):**
 - CPU usage via `GetSystemTimes` deltas
 - Physical memory total/available via `GlobalMemoryStatusEx`
 - Fixed local disks via `GetLogicalDriveStrings` + `GetDiskFreeSpaceEx`
+
+**Storage model:** `device_health` keeps one latest row per device (overwritten), `metric_rollups` keeps one 5-minute aggregate per device/bucket (avg/min/max CPU, avg/max memory used, minimum free bytes per disk), and `events` keeps curated events. Raw 60-second `metric_samples` rows are no longer stored. Failed uploads stay buffered in memory (up to 500 events, 288 rollups, 128 transitions) and retry on the next cycle; payloads are JSON over HTTPS, capped at 512 KiB.
 
 **Major event profile** (Windows PowerShell `Get-WinEvent`, 150-second lookback with server-side dedupe by device/channel/record id):
 
@@ -160,7 +162,7 @@ Set the email secrets with Wrangler (use a verified Resend sender on your domain
 - `* * * * *` — offline detection, stale-alert cleanup, and retention pruning
 - `23 */6 * * *` — software catalog refresh
 
-**Retention:** raw metric samples 7 days; major events 30 days; resolved alerts 30 days; open alerts remain until resolved. Correlation rules (failed-logon aggregation, service crash loops, update failure counts) and per-tenant rule customization are not implemented yet; metric storage is D1 for the current 20–300 seat target and should move to a time-series store if the fleet grows much larger.
+**Retention:** 5-minute metric rollups 30 days; major events 30 days; resolved alerts 30 days; open alerts remain until resolved; `device_health` keeps the latest sample per device. Correlation rules (failed-logon aggregation, service crash loops, update failure counts) and a per-tenant policy editor UI are not implemented yet (the `monitoring_policies` plumbing and policy push are in place). Metric storage is D1 for the current 20–300 seat target and should move to a time-series store if the fleet grows much larger.
 
 ## Tests
 
