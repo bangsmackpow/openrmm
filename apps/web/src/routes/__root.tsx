@@ -12,7 +12,10 @@ export const Route = createRootRoute({
         content: "BuiltNetwork RMM — realtime Windows PowerShell and software lifecycle management.",
       },
     ],
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "stylesheet", href: appCss },
+      { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
+    ],
   }),
   shellComponent: RootDocument,
   notFoundComponent: NotFound,

@@ -5,7 +5,7 @@ Windows-first remote monitoring and management, built around two ideas:
 1. **Speed:** press Run in the browser and PowerShell is already executing on the endpoint. The agent holds a persistent WebSocket; no polling queue sits in the hot path.
 2. **One software lifecycle:** install and update are the same policy/reconciler. If RMM deployed it, RMM keeps it current.
 
-> **Current status — Milestone 1 foundation.** The first vertical slice is working end to end: admin bootstrap, Better Auth sessions, workspace tenancy, enrollment tokens, Go Windows agent, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, and latency telemetry. Software deployment, monitoring/log ingestion, email alerts, the Windows service/MSI, and remote-desktop integration are next (see [Roadmap](#roadmap)).
+> **Current status — Milestone 1 is live.** Production console: **https://rmm.builtnetworks.com** (first-run admin setup is still open). The first vertical slice works end to end: admin bootstrap, Better Auth sessions, workspace tenancy, enrollment tokens, Go Windows agent, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, and latency telemetry. Software deployment, monitoring/log ingestion, email alerts, the Windows service/MSI, and remote-desktop integration are next (see [Roadmap](#roadmap)).
 
 ## What works today
 
@@ -40,6 +40,8 @@ pnpm dev
 ```
 
 Open <http://localhost:3000>. On a fresh local database, create the first admin account, name the workspace, and you land on the overview.
+
+The production console follows the same flow at <https://rmm.builtnetworks.com>; first-run setup is still open there and is reserved for you.
 
 ### Connect the Windows agent
 
@@ -105,16 +107,27 @@ Browser console ──WSS──► Gateway Durable Object ◄──persistent WS
 
 See [docs/architecture.md](docs/architecture.md) for the software lifecycle design, event profile, decisions, and roadmap.
 
-## Deployment notes (Cloudflare)
+## Deployment
 
-Local development is fully wired; production provisioning is intentionally not done yet.
+**Live production:** <https://rmm.builtnetworks.com>
 
-1. Create a D1 database and put its id in `apps/web/wrangler.jsonc` (`database_id` is currently a placeholder).
-2. Set Worker secrets: `BETTER_AUTH_SECRET`, `REALTIME_TICKET_SECRET`, `BETTER_AUTH_URL` (your HTTPS origin).
-3. Apply migrations: `pnpm --filter @rmm/web db:migrate:remote`.
-4. `pnpm --filter @rmm/web deploy`.
+- Worker: `openrmm` (single Worker hosting TanStack Start, Better Auth, agent API, and the `Gateway` Durable Object).
+- Database: D1 `openrmm-db` (id in `apps/web/wrangler.jsonc`), migrated with `pnpm db:migrate:remote`.
+- Custom domain: `rmm.builtnetworks.com` (zone `builtnetworks.com`); canonical origin only, workers.dev is disabled.
+- Secrets set in Cloudflare (never in the repo): `BETTER_AUTH_SECRET`, `REALTIME_TICKET_SECRET`, `BETTER_AUTH_URL=https://rmm.builtnetworks.com`.
 
-The repo name is `openrmm`; the product UI and domain branding are BuiltNetwork. No license file has been chosen yet.
+To ship an update:
+
+```powershell
+pnpm test
+pnpm typecheck
+pnpm build
+pnpm deploy                       # builds apps/web and runs wrangler deploy
+# If the schema changed first:
+pnpm db:migrate:remote
+```
+
+`wrangler.jsonc` still keeps local development values separate in `.dev.vars`; production values are only in Cloudflare secrets. The repo name is `openrmm`; the product UI is branded BuiltNetwork RMM. No license file has been chosen yet.
 
 ## Security notes / current limitations
 

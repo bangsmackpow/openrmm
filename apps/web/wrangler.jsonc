@@ -1,9 +1,17 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "builtnetwork-rmm",
+  "name": "openrmm",
   "compatibility_date": "2026-12-10",
   "compatibility_flags": ["nodejs_compat"],
   "main": "src/server.ts",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "rmm.builtnetworks.com",
+      "custom_domain": true
+    }
+  ],
   "observability": {
     "enabled": true
   },
@@ -11,8 +19,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "builtnetwork-rmm",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_name": "openrmm-db",
+      "database_id": "afa61831-aafc-4a06-95e0-86499cdc21b7",
       "migrations_dir": "migrations"
     }
   ],

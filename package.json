@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "pnpm --filter @rmm/web dev",
     "build": "pnpm --filter @rmm/web build",
+    "deploy": "pnpm --filter @rmm/web run deploy",
     "preview": "pnpm --filter @rmm/web preview",
     "test": "pnpm --filter @rmm/protocol test && pnpm --filter @rmm/web test",
     "test:all": "pnpm test && pnpm agent:test",

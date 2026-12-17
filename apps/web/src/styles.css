@@ -57,6 +57,9 @@ body {
   border-radius: 999px;
 }
 
+/* Component classes live in the components layer so Tailwind utility classes
+   (padding, width, text size, etc.) can override them as expected. */
+@layer components {
 .panel {
   background: linear-gradient(180deg, rgba(17, 29, 51, 0.82), rgba(9, 16, 31, 0.9));
   border: 1px solid rgba(148, 163, 184, 0.14);
@@ -333,6 +336,7 @@ a:focus-visible {
     transform: none;
   }
 }
+} /* end @layer components */
 
 @media (prefers-reduced-motion: reduce) {
   *,
