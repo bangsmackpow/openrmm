@@ -1,0 +1,374 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"builtnetwork.com/rmm/agent/internal/executor"
+	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetwork.com/rmm/agent/internal/state"
+)
+
+const AgentVersion = "0.1.0"
+
+const (
+	writeTimeout     = 10 * time.Second
+	pongWait         = 75 * time.Second
+	pingPeriod       = 25 * time.Second
+	maxMessageBytes  = 1024 * 1024
+	maxPendingFrames = 256
+	recentJobTTL     = 10 * time.Minute
+)
+
+// Client is a single long-lived agent process. It keeps one WebSocket to the
+// gateway, pushes script jobs onto the executor, and reconnects on failure.
+type Client struct {
+	identity     state.Identity
+	capabilities protocol.Capabilities
+	executor     *executor.Executor
+	logger       *slog.Logger
+
+	// sendMu guards the active control connection and the durable outbound queue.
+	sendMu  sync.Mutex
+	conn    *websocket.Conn
+	pending [][]byte
+
+	seenMu sync.Mutex
+	seen   map[string]time.Time
+}
+
+func NewClient(identity state.Identity, logger *slog.Logger) *Client {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Client{
+		identity:     identity,
+		capabilities: executor.DetectCapabilities(),
+		executor:     executor.New(),
+		logger:       logger.With("deviceId", identity.DeviceID),
+		seen:         make(map[string]time.Time),
+	}
+}
+
+func (c *Client) Run(ctx context.Context) error {
+	backoff := 250 * time.Millisecond
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		started := time.Now()
+		err := c.runConnection(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if time.Since(started) > 15*time.Second {
+			backoff = 250 * time.Millisecond
+		}
+		c.logger.Warn("control connection ended", "error", err, "retryIn", backoff.String())
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(jitter(backoff)):
+		}
+		backoff *= 2
+		if backoff > 5*time.Second {
+			backoff = 5 * time.Second
+		}
+	}
+}
+
+func (c *Client) runConnection(ctx context.Context) error {
+	target, err := websocketURL(c.identity.Server)
+	if err != nil {
+		return err
+	}
+
+	dialer := websocket.Dialer{
+		Proxy:            http.ProxyFromEnvironment,
+		HandshakeTimeout: 15 * time.Second,
+	}
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+c.identity.DeviceID+"."+c.identity.DeviceSecret)
+
+	conn, resp, err := dialer.DialContext(ctx, target, header)
+	if err != nil {
+		if resp != nil {
+			return fmt.Errorf("dial gateway: %w (HTTP %s)", err, resp.Status)
+		}
+		return fmt.Errorf("dial gateway: %w", err)
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+
+	conn.SetReadLimit(maxMessageBytes)
+	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(pongWait))
+	})
+
+	sessionCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	hello := protocol.HelloMessage{
+		Type:            "hello",
+		ProtocolVersion: protocol.Version,
+		AgentVersion:    AgentVersion,
+		Hostname:        hostname(),
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		Capabilities:    c.capabilities,
+	}
+
+	c.sendMu.Lock()
+	c.attachLocked(conn, hello)
+	c.sendMu.Unlock()
+	c.logger.Info("connected to gateway", "server", c.identity.Server)
+
+	// Ping loop keeps NAT/edge state alive and detects half-open sockets.
+	go func() {
+		ticker := time.NewTicker(pingPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-ticker.C:
+				deadline := time.Now().Add(writeTimeout)
+				if err := conn.WriteControl(websocket.PingMessage, []byte("rmm"), deadline); err != nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+	}()
+
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			c.sendMu.Lock()
+			if c.conn == conn {
+				c.conn = nil
+			}
+			c.sendMu.Unlock()
+			return fmt.Errorf("read gateway: %w", err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+
+		var envelope protocol.Envelope
+		if err := json.Unmarshal(data, &envelope); err != nil {
+			c.logger.Warn("ignoring malformed gateway frame", "error", err)
+			continue
+		}
+
+		switch envelope.Type {
+		case "job":
+			var msg protocol.JobMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed job", "error", err)
+				continue
+			}
+			if msg.ProtocolVersion != protocol.Version {
+				c.logger.Warn("ignoring job with unsupported protocol version", "version", msg.ProtocolVersion)
+				continue
+			}
+			c.handleJob(sessionCtx, msg.Job)
+		case "ping":
+			// Server application-level ping: the WebSocket pong is enough, nothing to do.
+		default:
+			// Forward compatibility: ignore unknown server message types.
+		}
+	}
+}
+
+// The active connection and the outbound frame queue share one mutex. Frames
+// sent while disconnected are only buffered when they are durable (acks/exits);
+// high-volume output chunks are dropped because the final exit carries full output.
+func (c *Client) attachLocked(conn *websocket.Conn, hello protocol.HelloMessage) {
+	c.conn = conn
+	helloData, err := json.Marshal(hello)
+	if err == nil {
+		_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+		if err := conn.WriteMessage(websocket.TextMessage, helloData); err != nil {
+			c.logger.Warn("failed to send hello", "error", err)
+		}
+	}
+	for _, pending := range c.pending {
+		_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+		if err := conn.WriteMessage(websocket.TextMessage, pending); err != nil {
+			c.logger.Warn("failed to flush queued frame", "error", err)
+			break
+		}
+	}
+	c.pending = nil
+}
+
+func (c *Client) send(message any, durable bool) {
+	data, err := json.Marshal(message)
+	if err != nil {
+		c.logger.Warn("failed to encode outbound frame", "error", err)
+		return
+	}
+
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+
+	if c.conn == nil {
+		if durable {
+			c.enqueueLocked(data)
+		}
+		return
+	}
+	_ = c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+	if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+		c.logger.Warn("control connection write failed", "error", err)
+		_ = c.conn.Close()
+		c.conn = nil
+		if durable {
+			c.enqueueLocked(data)
+		}
+	}
+}
+
+func (c *Client) enqueueLocked(data []byte) {
+	if len(c.pending) >= maxPendingFrames {
+		c.pending = c.pending[1:]
+	}
+	c.pending = append(c.pending, data)
+}
+
+func (c *Client) handleJob(ctx context.Context, job protocol.Job) {
+	if job.ID == "" || job.Script == "" {
+		c.logger.Warn("ignoring incomplete job")
+		return
+	}
+	if job.DeviceID != "" && job.DeviceID != c.identity.DeviceID {
+		c.logger.Warn("ignoring job addressed to another device", "jobId", job.ID)
+		return
+	}
+	if job.TenantID != "" && c.identity.TenantID != "" && job.TenantID != c.identity.TenantID {
+		c.logger.Warn("ignoring job from another tenant", "jobId", job.ID)
+		return
+	}
+	if !c.claimJob(job.ID) {
+		c.logger.Info("ignoring duplicate job", "jobId", job.ID)
+		return
+	}
+	if job.Kind != "" && job.Kind != "command" {
+		c.logger.Warn("unsupported job kind", "kind", job.Kind, "jobId", job.ID)
+		c.send(protocol.ExitMessage{
+			Type:       "exit",
+			JobID:      job.ID,
+			ExitCode:   -1,
+			DurationMs: 0,
+			Error:      fmt.Sprintf("Unsupported job kind %q", job.Kind),
+		}, true)
+		return
+	}
+
+	go func() {
+		now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+		c.send(protocol.AckMessage{Type: "ack", JobID: job.ID, Phase: "received", At: now()}, true)
+
+		seq := 0
+		result := c.executor.Run(ctx, job, executor.Hooks{
+			OnStart: func(engine string, pid int) {
+				c.send(protocol.AckMessage{
+					Type:   "ack",
+					JobID:  job.ID,
+					Phase:  "started",
+					At:     now(),
+					Engine: engine,
+					PID:    pid,
+				}, true)
+			},
+			OnOutput: func(stream string, data string) {
+				seq++
+				c.send(protocol.OutputMessage{
+					Type:   "output",
+					JobID:  job.ID,
+					Seq:    seq,
+					Stream: stream,
+					Data:   data,
+				}, false)
+			},
+		})
+
+		exit := protocol.ExitMessage{
+			Type:       "exit",
+			JobID:      job.ID,
+			ExitCode:   result.ExitCode,
+			DurationMs: result.Duration.Milliseconds(),
+			TimedOut:   result.TimedOut,
+			Output:     result.Output,
+		}
+		if result.Error != "" {
+			exit.Error = result.Error
+		}
+		c.send(exit, true)
+		c.logger.Info("job finished", "jobId", job.ID, "exitCode", result.ExitCode, "timedOut", result.TimedOut, "duration", result.Duration.String())
+	}()
+}
+
+func (c *Client) claimJob(jobID string) bool {
+	c.seenMu.Lock()
+	defer c.seenMu.Unlock()
+
+	now := time.Now()
+	for id, at := range c.seen {
+		if now.Sub(at) > recentJobTTL {
+			delete(c.seen, id)
+		}
+	}
+	if _, exists := c.seen[jobID]; exists {
+		return false
+	}
+	c.seen[jobID] = now
+	return true
+}
+
+func websocketURL(server string) (string, error) {
+	parsed, err := url.Parse(server)
+	if err != nil {
+		return "", fmt.Errorf("invalid server URL: %w", err)
+	}
+	switch parsed.Scheme {
+	case "https":
+		parsed.Scheme = "wss"
+	case "http":
+		parsed.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("unsupported server URL scheme %q", parsed.Scheme)
+	}
+	parsed.Path = "/agent/v1/connect"
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String(), nil
+}
+
+func hostname() string {
+	name, err := os.Hostname()
+	if err != nil || strings.TrimSpace(name) == "" {
+		return "unknown-host"
+	}
+	return name
+}
+
+func jitter(d time.Duration) time.Duration {
+	// Small deterministic-enough spread so a fleet does not reconnect in lockstep.
+	spread := time.Duration(time.Now().UnixNano()%int64(d/2+1)) - d/4
+	return d + spread
+}

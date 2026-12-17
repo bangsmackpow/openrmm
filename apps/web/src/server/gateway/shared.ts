@@ -1,0 +1,51 @@
+import type { JobView, ScriptEngine } from "@rmm/protocol";
+
+export const GATEWAY_INSTANCE_NAME = "global";
+
+export interface JobRow {
+  id: string;
+  tenant_id: string;
+  device_id: string;
+  kind: string;
+  engine: string;
+  script: string;
+  timeout_seconds: number;
+  status: string;
+  exit_code: number | null;
+  output: string | null;
+  error: string | null;
+  engine_used: string | null;
+  created_by: string | null;
+  created_at: string;
+  dispatched_at: string | null;
+  acked_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  duration_ms: number | null;
+}
+
+export function rowToJobView(row: JobRow): JobView {
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    deviceId: row.device_id,
+    kind: row.kind,
+    engine: row.engine as ScriptEngine,
+    script: row.script,
+    status: row.status as JobView["status"],
+    timeoutSeconds: row.timeout_seconds,
+    exitCode: row.exit_code,
+    output: row.output,
+    error: row.error,
+    engineUsed: row.engine_used,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    dispatchedAt: row.dispatched_at,
+    ackedAt: row.acked_at,
+    startedAt: row.started_at,
+    completedAt: row.completed_at,
+    durationMs: row.duration_ms,
+  };
+}
+
+export const isoNow = () => new Date().toISOString();

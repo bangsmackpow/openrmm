@@ -1,0 +1,123 @@
+import { Link, Outlet, createFileRoute, redirect, useNavigate, useRouter } from "@tanstack/react-router";
+import { Activity, LayoutDashboard, LoaderCircle, LogOut, MonitorSmartphone, Package } from "lucide-react";
+import { useState } from "react";
+import { Brand } from "#/components/Brand";
+import { authClient } from "#/lib/auth-client";
+import { getAppContextFn } from "#/server/functions/context";
+
+export const Route = createFileRoute("/_app")({
+  beforeLoad: async () => {
+    const ctx = await getAppContextFn();
+    if (!ctx) throw redirect({ to: "/login" });
+    if (!ctx.tenant) throw redirect({ to: "/setup" });
+    return { app: { ...ctx, tenant: ctx.tenant } };
+  },
+  component: AppLayout,
+});
+
+function AppLayout() {
+  const { app } = Route.useRouteContext();
+  const router = useRouter();
+  const navigate = useNavigate();
+  const [signingOut, setSigningOut] = useState(false);
+
+  const initials = app.user.name
+    .split(/\s+/)
+    .map((part) => part[0])
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+
+  async function handleSignOut() {
+    setSigningOut(true);
+    try {
+      await authClient.signOut();
+      await router.invalidate();
+      await navigate({ to: "/login" });
+    } finally {
+      setSigningOut(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen lg:flex">
+      <aside className="sticky top-0 hidden h-screen w-[256px] flex-none flex-col border-r border-white/[0.07] bg-ink-950/55 p-5 backdrop-blur-xl lg:flex">
+        <Brand />
+
+        <div className="mt-8">
+          <p className="px-2.5 text-[10px] font-bold uppercase tracking-[0.18em] text-mist-500">Workspace</p>
+          <div className="mt-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5">
+            <p className="truncate text-[13px] font-semibold text-mist-100">{app.tenant.name}</p>
+            <p className="mt-0.5 text-[11px] text-mist-500">Full admin · {app.tenant.slug}</p>
+          </div>
+        </div>
+
+        <nav className="mt-7 flex-1 space-y-1" aria-label="Primary">
+          <Link to="/" activeOptions={{ exact: true }} activeProps={{ "data-status": "active" }} className="nav-link">
+            <LayoutDashboard className="h-4 w-4" /> Overview
+          </Link>
+          <Link to="/devices" activeProps={{ "data-status": "active" }} className="nav-link">
+            <MonitorSmartphone className="h-4 w-4" /> Devices
+          </Link>
+          <div className="nav-link" aria-disabled="true" title="Software catalog is the next milestone">
+            <Package className="h-4 w-4" /> Software
+            <span className="badge badge-muted ml-auto px-1.5 py-0 text-[10px]">Soon</span>
+          </div>
+          <div className="nav-link" aria-disabled="true" title="Monitoring is a later milestone">
+            <Activity className="h-4 w-4" /> Monitoring
+            <span className="badge badge-muted ml-auto px-1.5 py-0 text-[10px]">Soon</span>
+          </div>
+        </nav>
+
+        <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-8 w-8 flex-none place-items-center rounded-full bg-brand-400/15 text-xs font-bold text-brand-300">
+              {initials || "A"}
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-[12.5px] font-semibold text-mist-100">{app.user.name}</p>
+              <p className="truncate text-[11px] text-mist-500">{app.user.email}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            disabled={signingOut}
+            className="btn btn-sm mt-3 w-full justify-start text-mist-300"
+          >
+            {signingOut ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <LogOut className="h-3.5 w-3.5" />}
+            Sign out
+          </button>
+        </div>
+      </aside>
+
+      <div className="min-w-0 flex-1">
+        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-white/[0.07] bg-ink-950/75 px-4 py-3 backdrop-blur-xl lg:hidden">
+          <Brand compact />
+          <nav className="flex items-center gap-1" aria-label="Mobile primary">
+            <Link to="/" activeOptions={{ exact: true }} activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <LayoutDashboard className="h-4 w-4" />
+            </Link>
+            <Link to="/devices" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <MonitorSmartphone className="h-4 w-4" />
+            </Link>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              disabled={signingOut}
+              className="nav-link border-0 bg-transparent px-2.5 py-1.5"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+          </nav>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1320px] px-4 py-6 sm:px-7 lg:px-10 lg:py-9">
+          <Outlet />
+        </main>
+      </div>
+    </div>
+  );
+}

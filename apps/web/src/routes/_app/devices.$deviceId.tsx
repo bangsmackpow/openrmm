@@ -1,0 +1,585 @@
+import { Link, createFileRoute, notFound } from "@tanstack/react-router";
+import type { GatewayEvent, JobView, ScriptEngine } from "@rmm/protocol";
+import {
+  ArrowLeft,
+  Check,
+  CircleAlert,
+  Clock,
+  Copy,
+  Cpu,
+  History,
+  LoaderCircle,
+  Play,
+  RefreshCw,
+  Server,
+  Terminal,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { JobStatusBadge } from "#/components/JobStatusBadge";
+import {
+  firstLine,
+  formatDateTime,
+  formatDuration,
+  formatRelativeTime,
+  friendlyError,
+  osLabel,
+  stageMs,
+} from "#/lib/format";
+import { useGatewayEvents } from "#/lib/use-gateway-events";
+import { getDeviceDetailFn, runCommandFn } from "#/server/functions/devices";
+
+const SAMPLE_WINDOWS_SCRIPT = `Get-Process
+  | Sort-Object CPU -Descending
+  | Select-Object -First 5 Name, Id, CPU, @{Name='MemoryMB';Expression={[math]::Round($_.WorkingSet64/1MB,1)}}
+  | Format-Table -AutoSize`;
+
+const SAMPLE_BASH_SCRIPT = `uname -a && uptime && df -h /`;
+
+const TIMEOUT_OPTIONS = [30, 60, 120, 300, 600];
+
+export const Route = createFileRoute("/_app/devices/$deviceId")({
+  loader: async ({ params }) => {
+    const result = await getDeviceDetailFn({ data: { deviceId: params.deviceId } });
+    if (!result) throw notFound();
+    return result;
+  },
+  component: DeviceDetailPage,
+});
+
+function isTerminal(status: JobView["status"]): boolean {
+  return status === "succeeded" || status === "failed" || status === "timed_out" || status === "delivery_failed";
+}
+
+function sortJobs(list: JobView[]): JobView[] {
+  return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 25);
+}
+
+function DeviceDetailPage() {
+  const initial = Route.useLoaderData();
+  const { deviceId } = Route.useParams();
+
+  const [device, setDevice] = useState(initial.device);
+  const [jobs, setJobs] = useState<JobView[]>(sortJobs(initial.jobs));
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(initial.jobs[0]?.id ?? null);
+  const selectedJobIdRef = useRef<string | null>(selectedJobId);
+  const [liveOutput, setLiveOutput] = useState("");
+  const [script, setScript] = useState(SAMPLE_WINDOWS_SCRIPT);
+  const [engine, setEngine] = useState<ScriptEngine>("auto");
+  const [timeoutSeconds, setTimeoutSeconds] = useState(120);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [copiedOutput, setCopiedOutput] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const copyTimer = useRef<number | null>(null);
+
+  const isWindows = device.os.toLowerCase().includes("windows");
+
+  useEffect(() => {
+    selectedJobIdRef.current = selectedJobId;
+  }, [selectedJobId]);
+
+  useEffect(() => {
+    if (!isWindows) {
+      setEngine("bash");
+      setScript(SAMPLE_BASH_SCRIPT);
+    }
+    return () => {
+      if (copyTimer.current) window.clearTimeout(copyTimer.current);
+    };
+  }, [isWindows]);
+
+  function upsertJob(job: JobView) {
+    setJobs((prev) => {
+      const exists = prev.some((item) => item.id === job.id);
+      const next = exists
+        ? prev.map((item) => (item.id === job.id ? { ...item, ...job, output: job.output ?? item.output } : item))
+        : [job, ...prev];
+      return sortJobs(next);
+    });
+  }
+
+  async function refreshDetail(showSpinner = false) {
+    if (showSpinner) {
+      setRefreshing(true);
+      setRefreshError(null);
+    }
+    try {
+      const fresh = await getDeviceDetailFn({ data: { deviceId } });
+      if (!fresh) return;
+      setDevice(fresh.device);
+      setJobs((prev) => {
+        const merged = new Map(prev.map((job) => [job.id, job]));
+        for (const job of fresh.jobs) {
+          const existing = merged.get(job.id);
+          if (!existing || isTerminal(job.status) || existing.status === "queued" || existing.status === "dispatched") {
+            merged.set(job.id, { ...existing, ...job });
+          }
+        }
+        return sortJobs([...merged.values()]);
+      });
+    } catch (cause) {
+      if (showSpinner) setRefreshError(friendlyError(cause));
+    } finally {
+      if (showSpinner) setRefreshing(false);
+    }
+  }
+
+  function handleGatewayEvent(event: GatewayEvent) {
+    if (event.type === "device.presence") {
+      if (event.deviceId === deviceId) {
+        setDevice((prev) => ({ ...prev, online: event.online, lastSeenAt: event.at }));
+      }
+      return;
+    }
+
+    if (event.type === "job.update" || event.type === "job.exit") {
+      if (event.job.deviceId === deviceId) upsertJob(event.job);
+      return;
+    }
+
+    if (event.type === "job.output") {
+      if (event.deviceId === deviceId && selectedJobIdRef.current === event.jobId) {
+        setLiveOutput((prev) => prev + event.data);
+      }
+    }
+  }
+
+  const { connected } = useGatewayEvents(handleGatewayEvent);
+
+  // On first connect or reconnect, reconcile with D1 so no presence/state change is missed.
+  useEffect(() => {
+    if (connected) void refreshDetail();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected]);
+
+  const selectedJob = useMemo(
+    () => jobs.find((job) => job.id === selectedJobId) ?? null,
+    [jobs, selectedJobId],
+  );
+
+  function selectJob(job: JobView) {
+    selectedJobIdRef.current = job.id;
+    setSelectedJobId(job.id);
+    setLiveOutput("");
+    setCopiedOutput(false);
+  }
+
+  async function handleRun() {
+    if (submitting || !script.trim() || !device.online) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const result = await runCommandFn({
+        data: { deviceId, script, engine, timeoutSeconds },
+      });
+      upsertJob(result.job);
+      selectedJobIdRef.current = result.job.id;
+      setSelectedJobId(result.job.id);
+      setLiveOutput("");
+      setCopiedOutput(false);
+      if (!result.delivered) {
+        setSubmitError(result.job.error ?? "Device is offline — command was not queued.");
+      }
+    } catch (cause) {
+      setSubmitError(friendlyError(cause));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleEditorKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      void handleRun();
+    }
+  }
+
+  async function copyOutput() {
+    if (!outputText) return;
+    try {
+      await navigator.clipboard.writeText(outputText);
+      setCopiedOutput(true);
+      if (copyTimer.current) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopiedOutput(false), 1800);
+    } catch {
+      setSubmitError("Could not access the clipboard. Select the output and copy it manually.");
+    }
+  }
+
+  const selectedActive = selectedJob ? !isTerminal(selectedJob.status) : false;
+  const outputText = selectedJob
+    ? selectedJob.status === "delivery_failed"
+      ? ""
+      : selectedActive
+        ? liveOutput
+        : (liveOutput || selectedJob.output || "")
+    : "";
+
+  return (
+    <div className="fade-in space-y-6">
+      <header>
+        <Link to="/devices" className="inline-flex items-center gap-1.5 text-xs font-medium text-mist-500 no-underline hover:text-mist-100">
+          <ArrowLeft className="h-3.5 w-3.5" /> All devices
+        </Link>
+        <div className="mt-3 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="truncate text-[28px] font-semibold leading-tight tracking-tight text-mist-100">
+                {device.name}
+              </h1>
+              <span className={device.online ? "badge badge-ok" : "badge badge-muted"}>
+                <span className={`dot h-1.5 w-1.5 ${device.online ? "dot-on" : "dot-off"}`} />
+                {device.online ? "Online" : "Offline"}
+              </span>
+            </div>
+            <p className="mt-1.5 truncate text-sm text-mist-500">
+              {device.hostname} · {device.osVersion ? `Windows ${device.osVersion}` : device.os} · {device.arch} ·{" "}
+              <span className="font-mono text-xs">{device.id}</span>
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`badge ${connected ? "badge-ok" : "badge-warn"}`}
+              title="Console-to-gateway realtime subscription"
+            >
+              {connected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+              {connected ? "Realtime connected" : "Realtime reconnecting"}
+            </span>
+            <button type="button" onClick={() => void refreshDetail(true)} disabled={refreshing} className="btn btn-sm">
+              {refreshing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+              Refresh
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {refreshError && (
+        <div role="alert" className="rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-200">
+          {refreshError}
+        </div>
+      )}
+
+      {!device.online && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/20 bg-amber-400/[0.07] px-4 py-3 text-sm text-amber-100">
+          <CircleAlert className="mt-0.5 h-4 w-4 flex-none text-amber-300" />
+          <span>
+            This device has no live agent connection. Commands are not queued—they fail immediately. The device will
+            reappear online as soon as the agent reconnects.
+          </span>
+        </div>
+      )}
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0 space-y-5">
+          <section className="panel overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <span className="grid h-8 w-8 place-items-center rounded-lg border border-brand-400/25 bg-brand-400/10 text-brand-300">
+                  <Terminal className="h-4 w-4" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-semibold text-mist-100">Quick command</h2>
+                  <p className="mt-0.5 text-xs text-mist-500">
+                    Runs as LocalSystem on the endpoint. <span className="font-mono">Ctrl+Enter</span> to run.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="sr-only" htmlFor="engine">
+                  Script engine
+                </label>
+                <select
+                  id="engine"
+                  className="input w-auto py-1.5 text-xs"
+                  value={engine}
+                  onChange={(event) => setEngine(event.target.value as ScriptEngine)}
+                >
+                  {isWindows ? (
+                    <>
+                      <option value="auto">PowerShell 7 · auto fallback 5.1</option>
+                      <option value="powershell">Windows PowerShell 5.1</option>
+                    </>
+                  ) : (
+                    <option value="bash">Bash</option>
+                  )}
+                </select>
+                <label className="sr-only" htmlFor="timeout">
+                  Timeout
+                </label>
+                <select
+                  id="timeout"
+                  className="input w-auto py-1.5 text-xs"
+                  value={timeoutSeconds}
+                  onChange={(event) => setTimeoutSeconds(Number(event.target.value))}
+                >
+                  {TIMEOUT_OPTIONS.map((seconds) => (
+                    <option key={seconds} value={seconds}>
+                      Timeout {seconds >= 60 ? `${seconds / 60} min` : `${seconds}s`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="p-5">
+              <label htmlFor="script" className="sr-only">
+                Script
+              </label>
+              <textarea
+                id="script"
+                value={script}
+                onChange={(event) => setScript(event.target.value)}
+                onKeyDown={handleEditorKeyDown}
+                spellCheck={false}
+                rows={7}
+                className="input input-mono resize-y"
+                placeholder={isWindows ? "Type a PowerShell command…" : "Type a Bash command…"}
+              />
+
+              {submitError && (
+                <div
+                  role="alert"
+                  className="mt-3 flex items-start gap-2.5 rounded-xl border border-red-400/25 bg-red-400/10 px-3.5 py-3 text-sm text-red-200"
+                >
+                  <CircleAlert className="mt-0.5 h-4 w-4 flex-none" />
+                  <span>{submitError}</span>
+                </div>
+              )}
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-mist-500">
+                  Target: push from console → execution started in under one second when online.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleRun()}
+                  disabled={submitting || !script.trim() || !device.online}
+                  className="btn btn-primary min-w-[116px]"
+                >
+                  {submitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                  {submitting ? "Pushing…" : "Run command"}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section className="panel overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h2 className="text-sm font-semibold text-mist-100">Output</h2>
+                  {selectedJob && <JobStatusBadge status={selectedJob.status} />}
+                  {selectedActive && <span className="text-xs text-brand-300">streaming…</span>}
+                </div>
+                <p className="mt-1 truncate font-mono text-[11px] text-mist-500">
+                  {selectedJob ? `${selectedJob.id} · ${firstLine(selectedJob.script, 100)}` : "Select a command from history or run a new one"}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void copyOutput()}
+                  disabled={!outputText}
+                  className="btn btn-sm"
+                  title="Copy output"
+                >
+                  {copiedOutput ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedOutput ? "Copied" : "Copy"}
+                </button>
+              </div>
+            </div>
+
+            {selectedJob && (
+              <div className="grid grid-cols-2 gap-px border-b border-white/[0.06] bg-white/[0.04] sm:grid-cols-5">
+                <LatencyCell label="Push → agent sent" value={stageMs(selectedJob.createdAt, selectedJob.dispatchedAt)} testId="metric-sent" />
+                <LatencyCell label="Agent ack" value={stageMs(selectedJob.dispatchedAt, selectedJob.startedAt)} testId="metric-ack" />
+                <LatencyCell
+                  label="Time to start"
+                  value={stageMs(selectedJob.createdAt, selectedJob.startedAt)}
+                  accent
+                  testId="metric-time-to-start"
+                />
+                <LatencyCell
+                  label="Run time"
+                  value={selectedJob.durationMs ?? stageMs(selectedJob.startedAt, selectedJob.completedAt)}
+                  testId="metric-run-time"
+                />
+                <LatencyCell
+                  label="Exit code"
+                  value={selectedJob.exitCode === null ? null : String(selectedJob.exitCode)}
+                  raw
+                  testId="metric-exit-code"
+                />
+              </div>
+            )}
+
+            <div className="p-5">
+              {!selectedJob ? (
+                <div className="flex min-h-[190px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-8 text-center">
+                  <Terminal className="h-5 w-5 text-mist-500" />
+                  <p className="mt-2.5 text-sm font-medium text-mist-300">Nothing selected</p>
+                  <p className="mt-1 max-w-xs text-xs leading-relaxed text-mist-500">
+                    Run a command above or pick a previous one from the history panel.
+                  </p>
+                </div>
+              ) : (
+                <div className="term max-h-[420px] min-h-[190px] p-4" aria-live="polite" data-testid="job-output">
+                  {outputText ? (
+                    outputText
+                  ) : selectedActive ? (
+                    <span className="text-mist-500">
+                      {selectedJob.status === "queued" || selectedJob.status === "dispatched"
+                        ? "Waiting for the agent to acknowledge…"
+                        : "Command received. Waiting for output…"}
+                    </span>
+                  ) : selectedJob.status === "delivery_failed" ? (
+                    <span className="text-red-300">{selectedJob.error ?? "Command was not delivered."}</span>
+                  ) : selectedJob.status === "timed_out" ? (
+                    <span className="text-amber-300">{selectedJob.error ?? "Command timed out before producing output."}</span>
+                  ) : (
+                    <span className="text-mist-500">(no output)</span>
+                  )}
+                  {selectedActive && outputText && <span className="ml-0.5 inline-block h-4 w-2 animate-pulse bg-brand-300 align-middle" />}
+                </div>
+              )}
+
+              {selectedJob?.error && selectedJob.status !== "delivery_failed" && selectedJob.status !== "timed_out" && (
+                <p className="mt-3 text-xs leading-relaxed text-red-300">{selectedJob.error}</p>
+              )}
+
+              {selectedJob && (
+                <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-[11px] text-mist-500">
+                  <span>
+                    Engine:{" "}
+                    <span className="font-mono text-mist-300">
+                      {selectedJob.engineUsed ?? (selectedJob.engine === "auto" ? "auto (pwsh 7 → 5.1)" : selectedJob.engine)}
+                    </span>
+                  </span>
+                  <span>Created {formatDateTime(selectedJob.createdAt)}</span>
+                  {selectedJob.startedAt && <span>Started {formatDateTime(selectedJob.startedAt)}</span>}
+                  {selectedJob.completedAt && <span>Completed {formatDateTime(selectedJob.completedAt)}</span>}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+
+        <aside className="min-w-0 space-y-5">
+          <section className="panel overflow-hidden">
+            <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+              <div className="flex items-center gap-2">
+                <History className="h-4 w-4 text-mist-500" />
+                <h2 className="text-sm font-semibold text-mist-100">Command history</h2>
+              </div>
+              <span className="text-[11px] text-mist-500">{jobs.length}</span>
+            </div>
+            {jobs.length === 0 ? (
+              <div className="px-5 py-8 text-center text-xs leading-relaxed text-mist-500">
+                Commands sent to this endpoint will appear here.
+              </div>
+            ) : (
+              <ul className="max-h-[430px] divide-y divide-white/[0.05] overflow-y-auto">
+                {jobs.map((job) => (
+                  <li key={job.id}>
+                    <button
+                      type="button"
+                      onClick={() => selectJob(job)}
+                      className={`block w-full px-5 py-3.5 text-left transition-colors hover:bg-white/[0.03] ${
+                        selectedJobId === job.id ? "bg-brand-400/[0.07]" : ""
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <JobStatusBadge status={job.status} />
+                        <span className="whitespace-nowrap text-[11px] text-mist-500">
+                          {formatRelativeTime(job.createdAt)}
+                        </span>
+                      </div>
+                      <p className="mt-2 truncate font-mono text-[11.5px] text-mist-300" title={firstLine(job.script, 200)}>
+                        {firstLine(job.script, 64)}
+                      </p>
+                      <p className="mt-1 flex items-center gap-2 text-[11px] text-mist-500">
+                        <Clock className="h-3 w-3" />
+                        {job.startedAt
+                          ? `started in ${formatDuration(stageMs(job.createdAt, job.startedAt))}`
+                          : job.status === "delivery_failed"
+                            ? "not delivered"
+                            : "waiting for agent"}
+                      </p>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="panel overflow-hidden">
+            <div className="flex items-center gap-2 border-b border-white/[0.06] px-5 py-4">
+              <Server className="h-4 w-4 text-mist-500" />
+              <h2 className="text-sm font-semibold text-mist-100">Endpoint</h2>
+            </div>
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 px-5 py-4 text-[12.5px]">
+              <dt className="text-mist-500">Hostname</dt>
+              <dd className="truncate text-right font-medium text-mist-100">{device.hostname}</dd>
+              <dt className="text-mist-500">System</dt>
+              <dd className="truncate text-right text-mist-100">{osLabel(device.os, device.arch)}</dd>
+              <dt className="text-mist-500">Version</dt>
+              <dd className="truncate text-right text-mist-100">{device.osVersion ?? "Unknown"}</dd>
+              <dt className="text-mist-500">Agent</dt>
+              <dd className="truncate text-right font-mono text-xs text-mist-100">{device.agentVersion}</dd>
+              <dt className="text-mist-500">PowerShell 7</dt>
+              <dd className="truncate text-right font-mono text-xs text-mist-100">
+                {device.capabilities.pwshVersion ?? "Not detected"}
+              </dd>
+              <dt className="text-mist-500">Windows PowerShell</dt>
+              <dd className="truncate text-right font-mono text-xs text-mist-100">
+                {device.capabilities.powershellVersion ?? "Not detected"}
+              </dd>
+              <dt className="text-mist-500">Last seen</dt>
+              <dd className="truncate text-right text-mist-100">{formatRelativeTime(device.lastSeenAt)}</dd>
+              <dt className="text-mist-500">Enrolled</dt>
+              <dd className="truncate text-right text-mist-100">{formatDateTime(device.createdAt)}</dd>
+            </dl>
+            <div className="flex items-start gap-2.5 border-t border-white/[0.06] px-5 py-3.5">
+              <Cpu className="mt-0.5 h-3.5 w-3.5 flex-none text-mist-500" />
+              <p className="text-[11px] leading-relaxed text-mist-500">
+                Scripts execute with the agent&apos;s Windows service identity (LocalSystem). Keep commands scoped and
+                review the output before chaining follow-up actions.
+              </p>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function LatencyCell({
+  label,
+  value,
+  accent = false,
+  raw = false,
+  testId,
+}: {
+  label: string;
+  value: number | string | null;
+  accent?: boolean;
+  raw?: boolean;
+  testId?: string;
+}) {
+  let display: string;
+  if (value === null) display = "—";
+  else if (typeof value === "number") display = formatDuration(value);
+  else display = value;
+
+  return (
+    <div className="bg-ink-900/80 px-4 py-3" data-testid={testId}>
+      <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-mist-500">{label}</p>
+      <p className={`mt-1 text-sm font-semibold tabular-nums ${accent ? "text-brand-300" : raw ? "font-mono text-mist-100" : "text-mist-100"}`}>
+        {display}
+      </p>
+    </div>
+  );
+}

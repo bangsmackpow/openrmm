@@ -1,0 +1,29 @@
+node_modules/
+dist/
+dist-ssr/
+.output/
+.tanstack/
+.wrangler/
+.vinxi/
+.nitro/
+*.local
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+coverage/
+*.log
+.DS_Store
+
+# Go
+agent/bin/
+agent/*.exe
+agent/*.test
+agent/coverage.out
+
+# Local tool state
+.tools/
+.local/
+artifacts/

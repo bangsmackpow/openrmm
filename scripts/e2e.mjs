@@ -1,0 +1,259 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const BASE = (process.env.RMM_E2E_URL ?? "http://localhost:3000").replace(/\/$/, "");
+const AGENT_BIN = path.join(ROOT, "agent", "bin", process.platform === "win32" ? "rmm-agent.exe" : "rmm-agent");
+const ARTIFACTS = path.join(ROOT, "artifacts");
+const EMAIL = process.env.RMM_E2E_EMAIL ?? "admin@builtnetwork.test";
+const PASSWORD = process.env.RMM_E2E_PASSWORD ?? "E2E-Strong-Passphrase-2026!";
+
+function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].filter(Boolean);
+  const found = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!found) throw new Error("No Chrome/Edge binary found. Set CHROME_PATH.");
+  return found;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitUntil(check, { timeout = 20_000, interval = 150, label = "condition" } = {}) {
+  const started = Date.now();
+  let lastError;
+  while (Date.now() - started < timeout) {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(interval);
+  }
+  throw new Error(`Timed out waiting for ${label}${lastError ? `: ${lastError.message}` : ""}`);
+}
+
+async function waitForPath(page, predicate, { timeout = 30_000, label = "navigation" } = {}) {
+  await waitUntil(
+    () => {
+      try {
+        return predicate(new URL(page.url()));
+      } catch {
+        return false;
+      }
+    },
+    { timeout, label },
+  );
+}
+
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+  } else {
+    child.kill("SIGKILL");
+  }
+}
+
+async function main() {
+  fs.mkdirSync(ARTIFACTS, { recursive: true });
+  if (!fs.existsSync(AGENT_BIN)) {
+    throw new Error(`Agent binary missing at ${AGENT_BIN}. Run: cd agent && go build -o bin/rmm-agent.exe ./cmd/rmm-agent`);
+  }
+
+  try {
+    const probe = await fetch(BASE);
+    if (!probe.ok) throw new Error(`HTTP ${probe.status}`);
+  } catch (error) {
+    throw new Error(`Dev server is not reachable at ${BASE}. Start it with "pnpm dev" first. (${error.message})`);
+  }
+
+  const suffix = Date.now().toString(36).slice(-5);
+  const deviceName = `E2E-PC-${suffix}`;
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "rmm-e2e-"));
+  const agentLogs = [];
+  let agentProcess = null;
+  let browser = null;
+  let page = null;
+
+  try {
+    console.log("1. Launching browser:", findChrome());
+    browser = await chromium.launch({ executablePath: findChrome(), headless: true });
+    const context = await browser.newContext({ viewport: { width: 1460, height: 1040 } });
+    page = await context.newPage();
+    page.on("pageerror", (error) => console.error("[pageerror]", error.message));
+
+    console.log("2. Opening console and signing in / bootstrapping first admin");
+    await page.goto(BASE, { waitUntil: "domcontentloaded" });
+    await waitForPath(page, (url) => url.pathname === "/login", { label: "redirect to /login" });
+    const heading = (await page.locator("h2").first().innerText()).trim();
+
+    if (heading.includes("Create the admin account")) {
+      const createButton = page.getByRole("button", { name: "Create admin account" });
+      await createButton.waitFor({ state: "visible", timeout: 30_000 });
+      await page.getByLabel("Your name").fill("BuiltNetwork Admin");
+      await page.getByLabel("Email").fill(EMAIL);
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      await page.getByLabel("Confirm password").fill(PASSWORD);
+      await createButton.click();
+      await waitForPath(page, (url) => url.pathname === "/setup", { label: "redirect to /setup" });
+
+      const openButton = page.getByRole("button", { name: "Open the console" });
+      await openButton.waitFor({ state: "visible", timeout: 20_000 });
+      await page.getByLabel("Workspace name").fill("BuiltNetwork");
+      await openButton.click();
+      await waitForPath(page, (url) => url.pathname === "/", { label: "redirect to dashboard" });
+    } else {
+      const signInButton = page.getByRole("button", { name: "Sign in" });
+      await signInButton.waitFor({ state: "visible", timeout: 30_000 });
+      await page.getByLabel("Email").fill(EMAIL);
+      await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+      await signInButton.click();
+      await waitForPath(page, (url) => url.pathname === "/" || url.pathname === "/setup", { label: "sign-in navigation" });
+      if (new URL(page.url()).pathname === "/setup") {
+        const openButton = page.getByRole("button", { name: "Open the console" });
+        await openButton.waitFor({ state: "visible", timeout: 20_000 });
+        await page.getByLabel("Workspace name").fill("BuiltNetwork");
+        await openButton.click();
+        await waitForPath(page, (url) => url.pathname === "/", { label: "redirect to dashboard" });
+      }
+    }
+
+    await page.getByRole("heading", { name: "Overview" }).waitFor({ timeout: 20_000 });
+    console.log("   Signed in; workspace ready.");
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-overview.png"), fullPage: true });
+
+    console.log("3. Generating an enrollment token");
+    await page.getByRole("link", { name: "Devices", exact: true }).first().click();
+    await waitForPath(page, (url) => url.pathname === "/devices", { label: "devices page" });
+    await page.getByRole("heading", { name: "Devices" }).waitFor();
+    await page.locator('[data-hydrated="true"]').waitFor({ timeout: 20_000 });
+
+    const enrollButton = page.getByRole("button", { name: "Enroll device" }).first();
+    if (await enrollButton.isVisible().catch(() => false)) await enrollButton.click();
+    await page.getByRole("heading", { name: "Enroll a Windows endpoint" }).waitFor({ timeout: 10_000 });
+    await page.getByLabel(/Label/).fill("E2E workstation");
+    await page.getByRole("button", { name: "Generate enrollment token" }).click();
+    const tokenLocator = page
+      .locator("section")
+      .filter({ hasText: "Enroll a Windows endpoint" })
+      .locator("code")
+      .first();
+    await tokenLocator.waitFor({ timeout: 15_000 });
+    const token = (await tokenLocator.innerText()).trim();
+    assert.match(token, /^rmm_enr_[A-Za-z0-9_-]+$/, "expected an enrollment token");
+    console.log("   Token issued:", `${token.slice(0, 14)}…`);
+
+    console.log("4. Enrolling the Go agent:", deviceName);
+    const enroll = spawnSync(
+      AGENT_BIN,
+      ["enroll", "--server", BASE, "--token", token, "--name", deviceName, "--state-dir", stateDir],
+      { encoding: "utf8", timeout: 60_000, windowsHide: true },
+    );
+    if (enroll.status !== 0) {
+      throw new Error(`Agent enrollment failed (${enroll.status}):\n${enroll.stdout}\n${enroll.stderr}`);
+    }
+    console.log(enroll.stdout.trim().split(/\r?\n/).map((line) => `   ${line}`).join("\n"));
+
+    agentProcess = spawn(AGENT_BIN, ["run", "--server", BASE, "--state-dir", stateDir], {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    agentProcess.stdout.on("data", (chunk) => agentLogs.push(String(chunk)));
+    agentProcess.stderr.on("data", (chunk) => agentLogs.push(String(chunk)));
+
+    await waitUntil(() => agentLogs.join("").includes("connected to gateway"), {
+      timeout: 20_000,
+      label: "agent to connect to the gateway",
+    });
+    console.log("   Agent connected.");
+
+    console.log("5. Waiting for the device to show online");
+    await page.getByRole("button", { name: "Refresh" }).click();
+    const deviceRow = page.locator("tbody tr").filter({ hasText: deviceName }).first();
+    await deviceRow.waitFor({ timeout: 15_000 });
+    await waitUntil(async () => (await deviceRow.innerText()).includes("Online"), {
+      timeout: 15_000,
+      label: "device to show Online",
+    });
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-devices.png"), fullPage: true });
+
+    console.log("6. Opening the device console");
+    await deviceRow.getByRole("link").first().click();
+    await waitForPath(page, (url) => url.pathname.startsWith("/devices/dev_"), { label: "device detail page" });
+    await page.getByRole("heading", { name: deviceName }).waitFor({ timeout: 20_000 });
+    await page.getByText("Realtime connected").waitFor({ timeout: 15_000 });
+
+    const output = page.getByTestId("job-output");
+    const exitCode = page.getByTestId("metric-exit-code");
+    const timeToStart = page.getByTestId("metric-time-to-start");
+
+    console.log("7. Running PowerShell command (success path)");
+    const successScript = `Write-Output "e2e-ok-${suffix}"; Start-Sleep -Milliseconds 250; Write-Output "second-line"`;
+    await page.getByLabel("Script", { exact: true }).fill(successScript);
+    await page.getByRole("button", { name: "Run command" }).click();
+    await waitUntil(async () => (await page.getByTestId("metric-exit-code").innerText()).trim().endsWith("0"), {
+      timeout: 25_000,
+      label: "job exit code 0",
+    });
+    const successOutput = await output.innerText();
+    assert.match(successOutput, new RegExp(`e2e-ok-${suffix}`), "expected stdout to contain marker");
+    assert.match(successOutput, /second-line/, "expected stdout to contain second line");
+    const latencyText = (await timeToStart.innerText()).trim();
+    assert.match(latencyText, /\d/, `expected numeric start latency, got ${JSON.stringify(latencyText)}`);
+    console.log("   Output:", JSON.stringify(successOutput.trim()));
+    console.log("   Time to start:", latencyText.replace(/\s+/g, " "));
+
+    console.log("8. Running PowerShell command (non-zero exit code)");
+    const failureScript = `Write-Output "exit-three-${suffix}"; exit 3`;
+    await page.getByLabel("Script", { exact: true }).fill(failureScript);
+    await page.getByRole("button", { name: "Run command" }).click();
+    await waitUntil(async () => (await exitCode.innerText()).trim().endsWith("3") && (await output.innerText()).includes(`exit-three-${suffix}`), {
+      timeout: 25_000,
+      label: "job exit code 3",
+    });
+    const failureOutput = await output.innerText();
+    assert.match(failureOutput, new RegExp(`exit-three-${suffix}`), "expected marker before exit 3");
+    console.log("   Exit code 3 captured; output:", JSON.stringify(failureOutput.trim()));
+
+    await page.getByText("Failed", { exact: true }).first().waitFor({ timeout: 10_000 });
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-device-command.png"), fullPage: true });
+
+    console.log("\nE2E PASSED");
+    console.log(`Artifacts: ${ARTIFACTS}`);
+    console.log(`Device: ${deviceName}`);
+  } catch (error) {
+    console.error("\nE2E FAILED:", error);
+    if (page) {
+      try {
+        await page.screenshot({ path: path.join(ARTIFACTS, "e2e-failure.png"), fullPage: true });
+        console.error("Failure URL:", page.url());
+        console.error("Failure page text:", (await page.locator("body").innerText()).slice(0, 1500));
+      } catch {
+        // ignore screenshot failures
+      }
+    }
+    if (agentLogs.length > 0) console.error("Agent logs:\n" + agentLogs.join("").slice(-2000));
+    process.exitCode = 1;
+  } finally {
+    killTree(agentProcess);
+    if (browser) await browser.close().catch(() => {});
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+}
+
+await main();

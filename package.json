@@ -1,0 +1,23 @@
+{
+  "name": "builtnetwork-rmm",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev": "pnpm --filter @rmm/web dev",
+    "build": "pnpm --filter @rmm/web build",
+    "preview": "pnpm --filter @rmm/web preview",
+    "test": "pnpm --filter @rmm/protocol test && pnpm --filter @rmm/web test",
+    "test:all": "pnpm test && pnpm agent:test",
+    "typecheck": "pnpm --filter @rmm/protocol typecheck && pnpm --filter @rmm/web typecheck",
+    "db:generate": "pnpm --filter @rmm/web db:generate",
+    "db:migrate:local": "pnpm --filter @rmm/web db:migrate:local",
+    "db:migrate:remote": "pnpm --filter @rmm/web db:migrate:remote",
+    "agent:test": "cd agent && go test ./...",
+    "agent:build": "cd agent && go build -o bin/rmm-agent.exe ./cmd/rmm-agent",
+    "e2e": "node scripts/e2e.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}

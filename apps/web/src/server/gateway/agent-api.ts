@@ -1,0 +1,164 @@
+import {
+  ENROLLMENT_TOKEN_PREFIX,
+  enrollRequestSchema,
+  enrollResponseSchema,
+  type EnrollResponse,
+} from "@rmm/protocol";
+import {
+  randomToken,
+  sha256Hex,
+  timingSafeEqualText,
+  verifyRealtimeTicket,
+} from "./crypto";
+
+interface DeviceAuthRow {
+  id: string;
+  tenant_id: string;
+  secret_hash: string;
+}
+
+const json = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+
+const errorJson = (error: string, status: number): Response => json({ error }, status);
+
+function gatewayStub(env: Env) {
+  return env.GATEWAY.get(env.GATEWAY.idFromName("global"));
+}
+
+/** Handles /agent/v1/*. Called from the custom Worker entrypoint before TanStack. */
+export async function handleAgentApi(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (url.pathname === "/agent/v1/enroll" && request.method === "POST") return handleEnroll(request, env);
+  if (url.pathname === "/agent/v1/connect" && request.method === "GET") return handleAgentConnect(request, env);
+
+  return errorJson("not_found", 404);
+}
+
+async function handleEnroll(request: Request, env: Env): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return errorJson("invalid_json", 400);
+  }
+
+  const parsed = enrollRequestSchema.safeParse(body);
+  if (!parsed.success) {
+    return json({ error: "invalid_request", issues: parsed.error.issues.map((issue) => issue.message) }, 400);
+  }
+  const input = parsed.data;
+  if (!input.token.startsWith(ENROLLMENT_TOKEN_PREFIX)) return errorJson("invalid_token", 401);
+
+  const now = new Date().toISOString();
+  const tokenHash = await sha256Hex(input.token);
+  const token = await env.DB.prepare("SELECT id, tenant_id, expires_at, used_at FROM enrollment_tokens WHERE token_hash = ?")
+    .bind(tokenHash)
+    .first<{ id: string; tenant_id: string; expires_at: string; used_at: string | null }>();
+  if (!token || token.used_at || token.expires_at <= now) return errorJson("invalid_token", 401);
+
+  const deviceId = `dev_${crypto.randomUUID()}`;
+  const deviceSecret = randomToken(32);
+  const secretHash = await sha256Hex(deviceSecret);
+
+  const [claim] = await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE enrollment_tokens SET used_at = ?, used_by_device_id = ? WHERE id = ? AND tenant_id = ? AND used_at IS NULL",
+    ).bind(now, deviceId, token.id, token.tenant_id),
+    env.DB.prepare(
+      `INSERT INTO devices
+         (id, tenant_id, name, hostname, os, os_version, arch, agent_version, protocol_version, capabilities, secret_hash, created_at, updated_at, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL)`,
+    ).bind(
+      deviceId,
+      token.tenant_id,
+      input.name.trim() || input.hostname,
+      input.hostname,
+      input.os,
+      input.capabilities.osVersion ?? null,
+      input.arch,
+      input.agentVersion,
+      JSON.stringify(input.capabilities),
+      secretHash,
+      now,
+      now,
+    ),
+  ]);
+
+  if ((claim.meta.changes ?? 0) === 0) {
+    // A concurrent enrollment consumed the token first; the batch rolled back the insert.
+    return errorJson("token_already_used", 409);
+  }
+
+  const response: EnrollResponse = {
+    deviceId,
+    deviceSecret,
+    tenantId: token.tenant_id,
+    serverTime: now,
+  };
+  return json(enrollResponseSchema.parse(response), 201);
+}
+
+async function authenticateDevice(request: Request, env: Env): Promise<DeviceAuthRow | null> {
+  const header = request.headers.get("Authorization");
+  if (!header?.startsWith("Bearer ")) return null;
+  const credential = header.slice("Bearer ".length).trim();
+  const dot = credential.indexOf(".");
+  if (dot <= 0 || dot === credential.length - 1) return null;
+
+  const deviceId = credential.slice(0, dot);
+  const secret = credential.slice(dot + 1);
+  const device = await env.DB.prepare("SELECT id, tenant_id, secret_hash FROM devices WHERE id = ?")
+    .bind(deviceId)
+    .first<DeviceAuthRow>();
+  if (!device) return null;
+
+  const candidateHash = await sha256Hex(secret);
+  return timingSafeEqualText(candidateHash, device.secret_hash) ? device : null;
+}
+
+async function handleAgentConnect(request: Request, env: Env): Promise<Response> {
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
+
+  const device = await authenticateDevice(request, env);
+  if (!device) return errorJson("unauthorized", 401);
+
+  const headers = new Headers(request.headers);
+  headers.delete("x-rmm-device-id");
+  headers.delete("x-rmm-tenant-id");
+  headers.set("x-rmm-device-id", device.id);
+  headers.set("x-rmm-tenant-id", device.tenant_id);
+
+  const target = new URL(request.url);
+  target.pathname = "/agent/connect";
+  target.search = "";
+
+  return gatewayStub(env).fetch(new Request(target.toString(), { method: "GET", headers }));
+}
+
+/** Handles /realtime/connect?ticket=... for authenticated console subscribers. */
+export async function handleRealtimeConnect(request: Request, env: Env): Promise<Response> {
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
+  const url = new URL(request.url);
+  const ticket = url.searchParams.get("ticket");
+  if (!ticket) return errorJson("ticket_required", 401);
+
+  const claims = await verifyRealtimeTicket(env.REALTIME_TICKET_SECRET, ticket);
+  if (!claims) return errorJson("invalid_ticket", 401);
+
+  const headers = new Headers(request.headers);
+  headers.delete("x-rmm-tenant-id");
+  headers.delete("x-rmm-user-id");
+  headers.set("x-rmm-tenant-id", claims.tenantId);
+  headers.set("x-rmm-user-id", claims.userId);
+
+  const target = new URL(request.url);
+  target.pathname = "/console/connect";
+  target.search = "";
+
+  return gatewayStub(env).fetch(new Request(target.toString(), { method: "GET", headers }));
+}

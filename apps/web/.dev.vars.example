@@ -1,0 +1,13 @@
+# Copy to .dev.vars for local development. Never commit real secrets.
+# Generate with: openssl rand -base64 32 (or any 32+ byte random string)
+BETTER_AUTH_SECRET=replace-with-at-least-32-random-bytes
+REALTIME_TICKET_SECRET=replace-with-a-different-32-byte-secret
+
+# Public origin used by Better Auth for cookies and callbacks.
+# Use your deployed HTTPS origin in production.
+BETTER_AUTH_URL=http://localhost:3000
+
+# Optional: email delivery for alerts (not wired yet)
+# RESEND_API_KEY=
+# ALERT_EMAIL_FROM=alerts@builtnetwork.com
+# ALERT_EMAIL_TO=support@builtnetwork.com

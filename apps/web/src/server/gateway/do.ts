@@ -1,0 +1,364 @@
+import {
+  agentToServerMessageSchema,
+  MAX_OUTPUT_BYTES,
+  PROTOCOL_VERSION,
+  type AgentExitMessage,
+  type AgentHelloMessage,
+  type GatewayEvent,
+  type JobView,
+  type ProtocolJob,
+} from "@rmm/protocol";
+import { DurableObject } from "cloudflare:workers";
+import { isoNow, rowToJobView, type JobRow } from "./shared";
+
+type AgentAttachment = {
+  kind: "agent";
+  deviceId: string;
+  tenantId: string;
+  connectedAt: string;
+};
+
+type ConsoleAttachment = {
+  kind: "console";
+  tenantId: string;
+  userId: string;
+  connectedAt: string;
+};
+
+type Attachment = AgentAttachment | ConsoleAttachment;
+
+/**
+ * Single gateway Durable Object for the MVP. It owns agent presence and routes
+ * jobs/events between agents and console sockets. Presence lives here; jobs and
+ * audit metadata live in D1. Hibernation keeps idle connections cheap.
+ */
+export class Gateway extends DurableObject<Env> {
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("Expected WebSocket upgrade", { status: 426 });
+    }
+
+    if (url.pathname === "/agent/connect") return this.acceptAgent(request);
+    if (url.pathname === "/console/connect") return this.acceptConsole(request);
+    return new Response("Not found", { status: 404 });
+  }
+
+  private async acceptAgent(request: Request): Promise<Response> {
+    const deviceId = request.headers.get("x-rmm-device-id");
+    const tenantId = request.headers.get("x-rmm-tenant-id");
+    if (!deviceId || !tenantId) return new Response("Missing device context", { status: 400 });
+
+    // One live control socket per device; a newer connection replaces the old one.
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (att?.kind === "agent" && att.deviceId === deviceId) {
+        try {
+          ws.close(4001, "replaced by a newer connection");
+        } catch {
+          // already closed
+        }
+      }
+    }
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    const attachment: AgentAttachment = { kind: "agent", deviceId, tenantId, connectedAt: isoNow() };
+    server.serializeAttachment(attachment);
+    this.ctx.acceptWebSocket(server);
+
+    const now = isoNow();
+    await this.env.DB.prepare("UPDATE devices SET last_seen_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?")
+      .bind(now, now, deviceId, tenantId)
+      .run();
+
+    this.broadcast(tenantId, { type: "device.presence", deviceId, online: true, at: now });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async acceptConsole(request: Request): Promise<Response> {
+    const tenantId = request.headers.get("x-rmm-tenant-id");
+    const userId = request.headers.get("x-rmm-user-id");
+    if (!tenantId || !userId) return new Response("Missing console context", { status: 400 });
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    const attachment: ConsoleAttachment = { kind: "console", tenantId, userId, connectedAt: isoNow() };
+    server.serializeAttachment(attachment);
+    this.ctx.acceptWebSocket(server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** RPC: push a job to a connected agent. Returns delivered=false when offline. */
+  async dispatchJob(job: ProtocolJob): Promise<{ delivered: boolean }> {
+    const target = this.ctx
+      .getWebSockets()
+      .find((ws) => {
+        const att = this.attachment(ws);
+        return att?.kind === "agent" && att.deviceId === job.deviceId && att.tenantId === job.tenantId && ws.readyState === 1;
+      });
+
+    if (!target) return { delivered: false };
+
+    const now = isoNow();
+    const updated = await this.env.DB.prepare(
+      "UPDATE jobs SET status = 'dispatched', dispatched_at = ? WHERE id = ? AND tenant_id = ? AND status = 'queued'",
+    )
+      .bind(now, job.id, job.tenantId)
+      .run();
+    if ((updated.meta.changes ?? 0) === 0) return { delivered: false };
+
+    try {
+      target.send(JSON.stringify({ type: "job", protocolVersion: PROTOCOL_VERSION, job }));
+    } catch {
+      const failed = await this.markDeliveryFailed(job.id, job.tenantId, "Agent connection closed while dispatching");
+      if (failed) this.broadcast(job.tenantId, { type: "job.update", job: failed });
+      return { delivered: false };
+    }
+
+    const row = await this.getJobRow(job.id);
+    if (row) {
+      const view = rowToJobView(row);
+      this.broadcast(view.tenantId, { type: "job.update", job: view });
+      return { delivered: true };
+    }
+    return { delivered: false };
+  }
+
+  /** RPC: device ids whose agent control socket is currently attached. */
+  async getOnlineDeviceIds(): Promise<string[]> {
+    const ids = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (att?.kind === "agent" && ws.readyState === 1) ids.add(att.deviceId);
+    }
+    return [...ids];
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const att = this.attachment(ws);
+    if (!att) return;
+
+    let data: unknown;
+    try {
+      const text = typeof message === "string" ? message : new TextDecoder().decode(message);
+      data = JSON.parse(text);
+    } catch {
+      return;
+    }
+
+    if (att.kind === "console") return;
+
+    const parsed = agentToServerMessageSchema.safeParse(data);
+    if (!parsed.success) {
+      console.warn("Gateway: rejected agent frame", parsed.error.issues[0]?.message);
+      return;
+    }
+
+    const msg = parsed.data;
+    if (msg.type === "hello") {
+      await this.handleHello(att, msg);
+      return;
+    }
+
+    const row = await this.getJobRow(msg.jobId);
+    if (!row || row.device_id !== att.deviceId || row.tenant_id !== att.tenantId) {
+      console.warn("Gateway: ignoring frame for unknown or foreign job", msg.jobId);
+      return;
+    }
+
+    if (msg.type === "ack") {
+      await this.handleAck(row, msg.phase, msg.at, msg.engine);
+    } else if (msg.type === "output") {
+      if (isTerminal(row.status)) return;
+      this.broadcast(att.tenantId, {
+        type: "job.output",
+        jobId: row.id,
+        deviceId: row.device_id,
+        seq: msg.seq,
+        stream: msg.stream,
+        data: msg.data,
+      });
+    } else if (msg.type === "exit") {
+      await this.handleExit(row, msg);
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
+    const att = this.attachment(ws);
+    if (!att || att.kind !== "agent") return;
+
+    const hasReplacement = this.ctx
+      .getWebSockets()
+      .some((other) => {
+        if (other === ws) return false;
+        const otherAtt = this.attachment(other);
+        return otherAtt?.kind === "agent" && otherAtt.deviceId === att.deviceId && other.readyState === 1;
+      });
+    if (hasReplacement) return;
+
+    const now = isoNow();
+    await this.env.DB.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ? AND tenant_id = ?")
+      .bind(now, att.deviceId, att.tenantId)
+      .run();
+    this.broadcast(att.tenantId, { type: "device.presence", deviceId: att.deviceId, online: false, at: now });
+  }
+
+  async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
+    console.warn("Gateway: websocket error", error);
+    try {
+      ws.close(1011, "websocket error");
+    } catch {
+      // ignore
+    }
+  }
+
+  private attachment(ws: WebSocket): Attachment | null {
+    try {
+      return (ws.deserializeAttachment() as Attachment | null) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private broadcast(tenantId: string, event: GatewayEvent): void {
+    const payload = JSON.stringify(event);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (att?.kind !== "console" || att.tenantId !== tenantId || ws.readyState !== 1) continue;
+      try {
+        ws.send(payload);
+      } catch {
+        // Dead console sockets are cleaned up by their close handler.
+      }
+    }
+  }
+
+  private async getJobRow(jobId: string): Promise<JobRow | null> {
+    return (
+      (await this.env.DB.prepare("SELECT * FROM jobs WHERE id = ?").bind(jobId).first<JobRow>()) ?? null
+    );
+  }
+
+  private async reloadJob(jobId: string): Promise<JobView | null> {
+    const row = await this.getJobRow(jobId);
+    return row ? rowToJobView(row) : null;
+  }
+
+  private async handleHello(att: AgentAttachment, msg: AgentHelloMessage): Promise<void> {
+    const now = isoNow();
+    await this.env.DB.prepare(
+      `UPDATE devices
+          SET agent_version = ?, hostname = ?, os = ?, os_version = ?, arch = ?, protocol_version = ?,
+              capabilities = ?, last_seen_at = ?, updated_at = ?
+        WHERE id = ? AND tenant_id = ?`,
+    )
+      .bind(
+        msg.agentVersion,
+        msg.hostname,
+        msg.os,
+        msg.capabilities.osVersion ?? null,
+        msg.arch,
+        msg.protocolVersion,
+        JSON.stringify(msg.capabilities),
+        now,
+        now,
+        att.deviceId,
+        att.tenantId,
+      )
+      .run();
+  }
+
+  private async handleAck(row: JobRow, phase: "received" | "started", at: string, engine?: string): Promise<void> {
+    if (isTerminal(row.status)) return;
+    const now = isoNow();
+    const eventAt = Number.isFinite(Date.parse(at)) ? new Date(at).toISOString() : now;
+
+    if (phase === "received") {
+      await this.env.DB.prepare(
+        `UPDATE jobs
+            SET status = CASE WHEN status IN ('queued', 'dispatched') THEN 'received' ELSE status END,
+                acked_at = COALESCE(acked_at, ?),
+                dispatched_at = COALESCE(dispatched_at, ?)
+          WHERE id = ? AND tenant_id = ? AND device_id = ?`,
+      )
+        .bind(eventAt, eventAt, row.id, row.tenant_id, row.device_id)
+        .run();
+    } else {
+      await this.env.DB.prepare(
+        `UPDATE jobs
+            SET status = 'running',
+                acked_at = COALESCE(acked_at, ?),
+                started_at = COALESCE(started_at, ?),
+                dispatched_at = COALESCE(dispatched_at, ?),
+                engine_used = COALESCE(engine_used, ?)
+          WHERE id = ? AND tenant_id = ? AND device_id = ?
+            AND status NOT IN ('succeeded', 'failed', 'timed_out', 'delivery_failed')`,
+      )
+        .bind(eventAt, eventAt, eventAt, engine ?? null, row.id, row.tenant_id, row.device_id)
+        .run();
+    }
+
+    const job = await this.reloadJob(row.id);
+    if (job) this.broadcast(job.tenantId, { type: "job.update", job });
+  }
+
+  private async handleExit(row: JobRow, msg: AgentExitMessage): Promise<void> {
+    if (isTerminal(row.status)) return;
+    const now = isoNow();
+    const status = msg.timedOut ? "timed_out" : msg.exitCode === 0 ? "succeeded" : "failed";
+    const output = truncateUtf8(msg.output, MAX_OUTPUT_BYTES);
+    const error = msg.error ?? (msg.timedOut ? "Command timed out" : null);
+
+    await this.env.DB.prepare(
+      `UPDATE jobs
+          SET status = ?, exit_code = ?, output = ?, error = ?, duration_ms = ?,
+              completed_at = COALESCE(completed_at, ?),
+              started_at = COALESCE(started_at, ?),
+              acked_at = COALESCE(acked_at, ?),
+              dispatched_at = COALESCE(dispatched_at, ?)
+        WHERE id = ? AND tenant_id = ? AND device_id = ?`,
+    )
+      .bind(
+        status,
+        msg.exitCode,
+        output,
+        error,
+        msg.durationMs,
+        now,
+        now,
+        now,
+        now,
+        row.id,
+        row.tenant_id,
+        row.device_id,
+      )
+      .run();
+
+    const job = await this.reloadJob(row.id);
+    if (job) this.broadcast(job.tenantId, { type: "job.exit", job });
+  }
+
+  private async markDeliveryFailed(jobId: string, tenantId: string, error: string): Promise<JobView | null> {
+    const now = isoNow();
+    await this.env.DB.prepare(
+      `UPDATE jobs SET status = 'delivery_failed', error = ?, completed_at = ?, dispatched_at = COALESCE(dispatched_at, ?)
+        WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched')`,
+    )
+      .bind(error, now, now, jobId, tenantId)
+      .run();
+    return this.reloadJob(jobId);
+  }
+}
+
+function isTerminal(status: string): boolean {
+  return status === "succeeded" || status === "failed" || status === "timed_out" || status === "delivery_failed";
+}
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  const encoded = new TextEncoder().encode(value);
+  if (encoded.length <= maxBytes) return value;
+  return new TextDecoder("utf-8", { fatal: false }).decode(encoded.slice(0, maxBytes)) + "\n… output truncated";
+}
