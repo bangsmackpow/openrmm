@@ -13,7 +13,7 @@ This document records the decisions behind Milestone 1 and the design direction 
 | Latency | Console push → execution start on an online endpoint should be well under one second (p50 target; p95 under one second). Current measured cold-start local path: ~450 ms. If execution cannot start, the console receives a clear failure/acknowledgement rather than silent delay. |
 | Scripts | PowerShell 7 (`pwsh`) is the default engine; Windows PowerShell 5.1 is the guaranteed fallback. Explicit 5.1 execution is selectable. No secret parameters in the initial push. |
 | Notifications | Email only, sent to a support address. More channels later through an adapter. |
-| Installation | Manual MSI first, with scriptable properties for later GPO/Intune-style deployment. |
+| Installation | PowerShell one-line installer and hosted agent download first. MSI packaging can wrap the same service setup later for GPO/Intune-style deployment. |
 | Long-term shape | Cloudflare is the starting platform, not a permanent constraint. Keep service boundaries, the agent protocol, and storage portable enough to move to owned infrastructure and microservices later. |
 | Cloudflare products | TanStack Start on Workers; Better Auth; D1; Durable Objects. Analytics Engine, R2, Queues, and Email are for the next slices. |
 
@@ -27,7 +27,8 @@ Browser (TanStack Start console)
 Cloudflare Worker (apps/web/src/server.ts)
    ├─ /api/auth/*, server functions ──► D1 (Better Auth + app tables)
    ├─ /agent/v1/enroll, /agent/v1/connect
-   └─ /realtime/connect
+   ├─ /realtime/connect
+   └─ static assets: /install.ps1, /download/rmm-agent.exe + .sha256
           │
           ▼
    Gateway Durable Object ("global")
@@ -35,11 +36,17 @@ Cloudflare Worker (apps/web/src/server.ts)
    ├─ console sockets (job.update, job.output, job.exit, device.presence)
    └─ jobs/job state in D1
 
-Go agent (Windows)
-   ├─ enroll: POST /agent/v1/enroll, save identity
+Go agent (OpenRMMAgent Windows service, LocalSystem)
+   ├─ install: public/install.ps1 verifies SHA-256, writes bootstrap.json, registers/starts service
+   ├─ bootstrap: one-time token → POST /agent/v1/enroll → identity.json, bootstrap.json removed
    ├─ run: persistent WSS /agent/v1/connect; reconnect with jittered backoff
    └─ executor: pwsh 7 (auto) → Windows PowerShell 5.1 fallback; timeout + tree kill
 ```
+
+Agent files live in `C:\Program Files\OpenRMM\rmm-agent.exe`; state and logs live in
+`C:\ProgramData\OpenRMM\` (`bootstrap.json`, `identity.json`, `agent.log`), ACL-restricted by the
+installer to SYSTEM and local Administrators. Service restarts use SCM recovery actions
+(5 s / 15 s / 60 s, reset after 24 h).
 
 ### Realtime command sequence
 
@@ -60,7 +67,7 @@ If the agent's socket drops mid-job, acks/exits are buffered in memory and flush
 
 ### Latency observations
 
-- The E2E run measured ~4 ms from server insert to dispatch, ~440 ms from dispatch to process start, and ~446–465 ms total from created to started with a cold `pwsh.exe` spawn on Windows 11.
+- The local E2E runs measured ~4 ms from server insert to dispatch and ~446 ms–1.09 s total from created to process start with a cold `pwsh.exe` spawn on Windows 11 (varies with machine load).
 - Cold spawn is currently the largest component. A warm runspace pool is planned for the interactive terminal and high-frequency quick commands, but the one-second target is already met on this machine for short commands.
 - **Open question / rule:** the "30–60s" cadence applies to metrics, heartbeat, and update checks—not console command dispatch.
 
@@ -82,7 +89,8 @@ R2, Queues, and Analytics Engine bindings are intentionally not in `wrangler.jso
 
 - **Users:** Better Auth session cookies. First account can sign up only while `user` is empty; afterwards public sign-up is rejected. Workspace creation is a separate `/setup` step and is allowed only while no organization exists.
 - **Roles:** member roles `owner`/`admin` are required by `requireAdmin`; only the initial owner is created today. Invitation/SSO/technician tiers are planned.
-- **Agents:** enrollment tokens are one-time and hashed. Device secret is 32 random bytes, shown only at enrollment, stored as SHA-256 in D1, and sent as `Authorization: Bearer <deviceId>.<secret>` over TLS. Compare is constant-time.
+- **Agents:** enrollment tokens are one-time, hashed, and expire after 24 hours. The installer writes the token into a SYSTEM/Administrators-only `bootstrap.json`; on first start the service exchanges it for a device identity, saves `identity.json`, and deletes the bootstrap file. The device secret is 32 random bytes, shown only at enrollment, stored as SHA-256 in D1, and sent as `Authorization: Bearer <deviceId>.<secret>` over TLS. Compare is constant-time.
+- **Installer:** `install.ps1` requires elevation, verifies the downloaded agent against a SHA-256 file from the same origin, stops/recreates the service, preserves an existing identity on upgrades, and supports `-Uninstall [-Purge]`. The binary is not Authenticode-signed yet.
 - **Console realtime:** server function mints a five-minute HMAC-SHA256 ticket containing tenant and user ids; `/realtime/connect` verifies it before forwarding to the DO.
 - **Hygiene:** unknown/foreign job frames are ignored by the DO after ownership checks; the agent ignores jobs addressed to another device/tenant; hung commands are killed as a process tree.
 
@@ -93,7 +101,8 @@ R2, Queues, and Analytics Engine bindings are intentionally not in `wrangler.jso
 - Production rate limiting / abuse controls on `/agent/v1/enroll` and auth routes.
 - Invitation-based user creation; currently the sign-up hook blocks every user once the first exists.
 - 2FA/passkey setup UI (plugin and schema are present).
-- Agent service + MSI + signed auto-update.
+- Authenticode signing of the hosted agent and signed agent auto-update (SHA-256 download verification is in place; Ed25519 update manifests are planned).
+- MSI packaging for GPO/Intune deployment (the PowerShell installer is the current path).
 - Per-tenant rate limits and quotas.
 
 ## Software lifecycle design (next milestone)

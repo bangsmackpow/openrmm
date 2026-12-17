@@ -96,10 +96,9 @@ function DevicesPage() {
     }
   }
 
-  const enrollCommand = token
-    ? `rmm-agent enroll --server ${origin} --token ${token.token} --name "${label.trim() || "PC-NAME"}"`
+  const installCommand = token
+    ? `powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm '${origin}/install.ps1'))) -Server '${origin}' -Token '${token.token}'"`
     : "";
-  const runCommand = `rmm-agent run --server ${origin}`;
 
   const onlineCount = devices.filter((device) => device.online).length;
 
@@ -143,8 +142,9 @@ function DevicesPage() {
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Enroll a Windows endpoint</h2>
               <p className="mt-0.5 text-xs leading-relaxed text-mist-500">
-                Generate a one-time token, run the agent with it once, then start the agent. The token is shown only
-                now and expires after 24 hours.
+                Generate a one-time token, then run the install command in an elevated PowerShell on the endpoint. It
+                installs the OpenRMMAgent Windows service, enrolls this device, and starts automatically at boot. The
+                token is shown only now and expires after 24 hours.
               </p>
             </div>
           </div>
@@ -187,9 +187,10 @@ function DevicesPage() {
               {!token ? (
                 <div className="flex h-full min-h-[150px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-6 text-center">
                   <Terminal className="h-5 w-5 text-mist-500" />
-                  <p className="mt-2 text-sm font-medium text-mist-300">Your enrollment instructions appear here</p>
+                  <p className="mt-2 text-sm font-medium text-mist-300">Your install command appears here</p>
                   <p className="mt-1 max-w-sm text-xs leading-relaxed text-mist-500">
-                    Device agent and MSI packaging are in active development. For now use the agent CLI from a build.
+                    The endpoint needs outbound HTTPS access to {origin}. You&apos;ll run the generated command in an
+                    elevated PowerShell window on the endpoint.
                   </p>
                 </div>
               ) : (
@@ -216,39 +217,38 @@ function DevicesPage() {
                   <div className="rounded-xl border border-white/[0.08] bg-black/25 p-3.5">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
-                        1 · Enroll the agent (run as administrator)
+                        1 · Open PowerShell as Administrator on the endpoint and run
                       </span>
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => void copyText(enrollCommand, "enroll")}
+                        onClick={() => void copyText(installCommand, "install")}
                       >
-                        {copied === "enroll" ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-                        {copied === "enroll" ? "Copied" : "Copy"}
+                        {copied === "install" ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copied === "install" ? "Copied" : "Copy"}
                       </button>
                     </div>
-                    <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-mist-300">
-                      {enrollCommand}
+                    <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-mist-300">
+                      {installCommand}
                     </pre>
                   </div>
 
                   <div className="rounded-xl border border-white/[0.08] bg-black/25 p-3.5">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
-                        2 · Start the control channel
+                        2 · What happens next
                       </span>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void copyText(runCommand, "run")}
-                      >
-                        {copied === "run" ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
-                        {copied === "run" ? "Copied" : "Copy"}
-                      </button>
                     </div>
-                    <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-mist-300">
-                      {runCommand}
-                    </pre>
+                    <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-mist-300">
+                      <li>PowerShell downloads and SHA-256-verifies <span className="font-mono text-mist-300">rmm-agent.exe</span> over HTTPS.</li>
+                      <li>It installs the <span className="font-mono text-mist-300">OpenRMMAgent</span> service under LocalSystem with automatic startup.</li>
+                      <li>The service enrolls this endpoint with the one-time token, then deletes the bootstrap file.</li>
+                      <li>You can close PowerShell. The device appears <strong className="font-semibold text-mist-200">Online</strong> in Devices, and reconnects automatically after reboots.</li>
+                    </ol>
+                    <p className="mt-2.5 text-[11px] leading-relaxed text-mist-500">
+                      Requires administrator rights and outbound HTTPS (443) to {origin}. The build is checksum-verified
+                      but not Authenticode-signed yet.
+                    </p>
                   </div>
                 </>
               )}

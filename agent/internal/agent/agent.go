@@ -138,6 +138,13 @@ func (c *Client) runConnection(ctx context.Context) error {
 	c.sendMu.Unlock()
 	c.logger.Info("connected to gateway", "server", c.identity.Server)
 
+	// Cancellation (Ctrl+C or Windows service stop) must close the active
+	// socket immediately; otherwise a blocked ReadMessage would delay shutdown.
+	go func() {
+		<-sessionCtx.Done()
+		_ = conn.Close()
+	}()
+
 	// Ping loop keeps NAT/edge state alive and detects half-open sockets.
 	go func() {
 		ticker := time.NewTicker(pingPeriod)

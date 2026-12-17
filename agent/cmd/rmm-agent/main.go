@@ -1,15 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"runtime"
@@ -18,8 +14,6 @@ import (
 	"time"
 
 	"builtnetwork.com/rmm/agent/internal/agent"
-	"builtnetwork.com/rmm/agent/internal/executor"
-	"builtnetwork.com/rmm/agent/internal/protocol"
 	"builtnetwork.com/rmm/agent/internal/state"
 )
 
@@ -30,6 +24,11 @@ Usage:
   rmm-agent run    [--server <url>] [--state-dir <dir>]
   rmm-agent status [--state-dir <dir>]
   rmm-agent version
+
+On Windows, "run" starts as a console process when launched from a terminal and
+as the OpenRMMAgent Windows service when launched by the Service Control Manager.
+On a fresh machine, "run" will enroll automatically from bootstrap.json if the
+installer wrote one (server + one-time token).
 `
 
 func main() {
@@ -66,7 +65,7 @@ func main() {
 func runEnroll(args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	serverFlag := fs.String("server", "", "control-plane origin, e.g. https://rmm.builtnetwork.com")
+	serverFlag := fs.String("server", "", "control-plane origin, e.g. https://rmm.builtnetworks.com")
 	token := fs.String("token", "", "one-time enrollment token")
 	name := fs.String("name", "", "display name for this device (defaults to hostname)")
 	stateDirFlag := fs.String("state-dir", "", "directory for agent identity")
@@ -80,7 +79,7 @@ func runEnroll(args []string) error {
 		return err
 	}
 	if strings.TrimSpace(*token) == "" {
-		return errors.New("--token is required")
+		return fmt.Errorf("--token is required")
 	}
 
 	stateDir := state.ResolveStateDir(*stateDirFlag)
@@ -88,77 +87,27 @@ func runEnroll(args []string) error {
 		return fmt.Errorf("this agent is already enrolled (%s); pass --force to replace the identity", state.IdentityPath(stateDir))
 	}
 
-	host, err := os.Hostname()
-	if err != nil || strings.TrimSpace(host) == "" {
-		host = "unknown-host"
-	}
-	displayName := strings.TrimSpace(*name)
-	if displayName == "" {
-		displayName = host
-	}
-
-	fmt.Fprintln(os.Stderr, "Probing PowerShell engines…")
-	caps := executor.DetectCapabilities()
-	request := protocol.EnrollRequest{
-		Token:        strings.TrimSpace(*token),
-		Name:         displayName,
-		Hostname:     host,
-		OS:           runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		AgentVersion: agent.AgentVersion,
-		Capabilities: caps,
-	}
-	body, err := json.Marshal(request)
+	fmt.Fprintln(os.Stderr, "Enrolling and probing PowerShell engines…")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	result, err := agent.Enroll(ctx, server, *token, *name)
 	if err != nil {
 		return err
 	}
-
-	httpClient := &http.Client{Timeout: 20 * time.Second}
-	req, err := http.NewRequest(http.MethodPost, server+"/agent/v1/enroll", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "rmm-agent/"+agent.AgentVersion)
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("enrollment request failed: %w", err)
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if resp.StatusCode != http.StatusCreated {
-		var apiErr protocol.ErrorResponse
-		_ = json.Unmarshal(respBody, &apiErr)
-		if apiErr.Error != "" {
-			return fmt.Errorf("enrollment rejected (%s): %s", resp.Status, apiErr.Error)
-		}
-		return fmt.Errorf("enrollment rejected (%s): %s", resp.Status, strings.TrimSpace(string(respBody)))
-	}
-
-	var enrolled protocol.EnrollResponse
-	if err := json.Unmarshal(respBody, &enrolled); err != nil {
-		return fmt.Errorf("decode enrollment response: %w", err)
-	}
-	if enrolled.DeviceID == "" || enrolled.DeviceSecret == "" || enrolled.TenantID == "" {
-		return errors.New("enrollment response was missing device credentials")
-	}
-
-	identity := state.NewIdentity(server, enrolled.DeviceID, enrolled.DeviceSecret, enrolled.TenantID, displayName, time.Now())
-	if err := state.Save(stateDir, identity); err != nil {
+	if err := state.Save(stateDir, result.Identity); err != nil {
 		return err
 	}
 
-	fmt.Printf("Enrolled as %s\n", enrolled.DeviceID)
-	fmt.Printf("Tenant:   %s\n", enrolled.TenantID)
+	fmt.Printf("Enrolled as %s\n", result.Identity.DeviceID)
+	fmt.Printf("Tenant:   %s\n", result.Identity.TenantID)
 	fmt.Printf("Identity: %s\n", state.IdentityPath(stateDir))
-	if caps.PwshVersion != "" {
-		fmt.Printf("pwsh:     %s\n", caps.PwshVersion)
+	if result.Capabilities.PwshVersion != "" {
+		fmt.Printf("pwsh:     %s\n", result.Capabilities.PwshVersion)
 	} else {
 		fmt.Println("pwsh:     not detected (auto engine will use Windows PowerShell 5.1)")
 	}
-	if caps.PowershellVersion != "" {
-		fmt.Printf("Windows PowerShell: %s\n", caps.PowershellVersion)
+	if result.Capabilities.PowershellVersion != "" {
+		fmt.Printf("Windows PowerShell: %s\n", result.Capabilities.PowershellVersion)
 	}
 	fmt.Println("Next: rmm-agent run")
 	return nil
@@ -167,39 +116,25 @@ func runEnroll(args []string) error {
 func runAgent(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	serverFlag := fs.String("server", "", "override the server stored in the identity")
-	stateDirFlag := fs.String("state-dir", "", "directory for agent identity")
+	serverFlag := fs.String("server", "", "override the server stored in the identity or bootstrap file")
+	stateDirFlag := fs.String("state-dir", "", "directory for agent identity and logs")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
 	stateDir := state.ResolveStateDir(*stateDirFlag)
-	identity, err := state.Load(stateDir)
-	if err != nil {
+
+	// Under the Service Control Manager, log to a file and let SCM manage the
+	// process lifecycle. In a terminal, fall through to the interactive path.
+	if handled, err := runAsServiceIfNeeded(stateDir, *serverFlag); handled {
 		return err
-	}
-	if strings.TrimSpace(*serverFlag) != "" {
-		server, err := state.NormalizeServerURL(*serverFlag)
-		if err != nil {
-			return err
-		}
-		identity.Server = server
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	client := agent.NewClient(identity, logger)
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger.Info("starting agent",
-		"agentVersion", agent.AgentVersion,
-		"server", identity.Server,
-		"deviceId", identity.DeviceID,
-		"os", runtime.GOOS,
-		"arch", runtime.GOARCH,
-	)
-	return client.Run(ctx)
+	logger.Info("starting agent in console mode", "agentVersion", agent.AgentVersion, "os", runtime.GOOS, "arch", runtime.GOARCH)
+	return runDaemon(ctx, stateDir, *serverFlag, logger)
 }
 
 func runStatus(args []string) error {

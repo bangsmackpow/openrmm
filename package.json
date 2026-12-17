@@ -4,9 +4,10 @@
   "type": "module",
   "packageManager": "pnpm@12.29.0",
   "scripts": {
-    "dev": "pnpm --filter @rmm/web dev",
+    "dev": "pnpm stage:agent && pnpm --filter @rmm/web dev",
     "build": "pnpm --filter @rmm/web build",
-    "deploy": "pnpm --filter @rmm/web run deploy",
+    "deploy": "pnpm stage:agent && pnpm --filter @rmm/web run deploy",
+    "stage:agent": "node scripts/stage-agent.mjs",
     "preview": "pnpm --filter @rmm/web preview",
     "test": "pnpm --filter @rmm/protocol test && pnpm --filter @rmm/web test",
     "test:all": "pnpm test && pnpm agent:test",

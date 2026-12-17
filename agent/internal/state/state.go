@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// ErrNotEnrolled reports that no device identity exists yet. Callers can use
+// errors.Is to distinguish a fresh machine that should bootstrap-enroll.
+var ErrNotEnrolled = errors.New("agent is not enrolled")
+
 const (
 	filename       = "identity.json"
 	dirPermissions = 0o700
@@ -30,7 +34,7 @@ type Identity struct {
 func DefaultStateDir() string {
 	if runtime.GOOS == "windows" {
 		if programData := os.Getenv("ProgramData"); programData != "" {
-			return filepath.Join(programData, "BuiltNetwork", "RMM")
+			return filepath.Join(programData, "OpenRMM")
 		}
 	}
 	configDir, err := os.UserConfigDir()
@@ -79,7 +83,7 @@ func Load(dir string) (Identity, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return Identity{}, fmt.Errorf("agent is not enrolled (no identity at %s); run 'rmm-agent enroll' first", path)
+			return Identity{}, fmt.Errorf("%w: no identity at %s", ErrNotEnrolled, path)
 		}
 		return Identity{}, err
 	}

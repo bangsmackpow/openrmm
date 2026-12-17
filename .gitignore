@@ -27,3 +27,4 @@ agent/coverage.out
 .tools/
 .local/
 artifacts/
+apps/web/public/download/

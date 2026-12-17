@@ -8,7 +8,8 @@ import { chromium } from "playwright-core";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BASE = (process.env.RMM_E2E_URL ?? "http://localhost:3000").replace(/\/$/, "");
-const AGENT_BIN = path.join(ROOT, "agent", "bin", process.platform === "win32" ? "rmm-agent.exe" : "rmm-agent");
+// Exercise the exact executable that the hosted installer downloads.
+const AGENT_BIN = path.join(ROOT, "apps", "web", "public", "download", "rmm-agent.exe");
 const ARTIFACTS = path.join(ROOT, "artifacts");
 const EMAIL = process.env.RMM_E2E_EMAIL ?? "admin@builtnetwork.test";
 const PASSWORD = process.env.RMM_E2E_PASSWORD ?? "E2E-Strong-Passphrase-2026!";
@@ -72,7 +73,7 @@ function killTree(child) {
 async function main() {
   fs.mkdirSync(ARTIFACTS, { recursive: true });
   if (!fs.existsSync(AGENT_BIN)) {
-    throw new Error(`Agent binary missing at ${AGENT_BIN}. Run: cd agent && go build -o bin/rmm-agent.exe ./cmd/rmm-agent`);
+    throw new Error(`Agent binary missing at ${AGENT_BIN}. Run: pnpm stage:agent`);
   }
 
   try {
@@ -158,16 +159,13 @@ async function main() {
     assert.match(token, /^rmm_enr_[A-Za-z0-9_-]+$/, "expected an enrollment token");
     console.log("   Token issued:", `${token.slice(0, 14)}…`);
 
-    console.log("4. Enrolling the Go agent:", deviceName);
-    const enroll = spawnSync(
-      AGENT_BIN,
-      ["enroll", "--server", BASE, "--token", token, "--name", deviceName, "--state-dir", stateDir],
-      { encoding: "utf8", timeout: 60_000, windowsHide: true },
+    console.log("4. Bootstrapping the Go agent from installer-written config:", deviceName);
+    // This is the same bootstrap.json that install.ps1 writes before starting the service.
+    fs.writeFileSync(
+      path.join(stateDir, "bootstrap.json"),
+      JSON.stringify({ server: BASE, token, name: deviceName }),
+      "utf8",
     );
-    if (enroll.status !== 0) {
-      throw new Error(`Agent enrollment failed (${enroll.status}):\n${enroll.stdout}\n${enroll.stderr}`);
-    }
-    console.log(enroll.stdout.trim().split(/\r?\n/).map((line) => `   ${line}`).join("\n"));
 
     agentProcess = spawn(AGENT_BIN, ["run", "--server", BASE, "--state-dir", stateDir], {
       stdio: ["ignore", "pipe", "pipe"],
@@ -180,7 +178,9 @@ async function main() {
       timeout: 20_000,
       label: "agent to connect to the gateway",
     });
-    console.log("   Agent connected.");
+    assert.ok(fs.existsSync(path.join(stateDir, "identity.json")), "expected bootstrap enrollment to save identity.json");
+    assert.ok(!fs.existsSync(path.join(stateDir, "bootstrap.json")), "expected bootstrap.json to be removed after enrollment");
+    console.log("   Bootstrap enrollment succeeded; one-time token file consumed and removed.");
 
     console.log("5. Waiting for the device to show online");
     await page.getByRole("button", { name: "Refresh" }).click();
