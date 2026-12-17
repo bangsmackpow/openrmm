@@ -135,7 +135,7 @@ function parseDisks(value: string): MonitoringDiskView[] {
 }
 
 function emailConfigured(): boolean {
-  return Boolean(env.RESEND_API_KEY?.trim() && env.ALERT_EMAIL_FROM?.trim() && env.ALERT_EMAIL_TO?.trim());
+  return Boolean(env.EMAIL && env.ALERT_EMAIL_FROM?.trim() && env.ALERT_EMAIL_TO?.trim());
 }
 
 async function loadMonitoringPage(tenantId: string): Promise<MonitoringPageData> {

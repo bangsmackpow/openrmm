@@ -36,6 +36,11 @@
       "bucket_name": "openrmm-output"
     }
   ],
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
   "durable_objects": {
     "bindings": [
       {

@@ -5,7 +5,7 @@ Windows-first remote monitoring and management, built around two ideas:
 1. **Speed:** press Run in the browser and PowerShell is already executing on the endpoint. The agent holds a persistent WebSocket; no polling queue sits in the hot path.
 2. **One software lifecycle:** install and update are the same policy/reconciler. If RMM deployed it, RMM keeps it current.
 
-> **Current status — Milestones 1 & 2 are live.** Production console: **https://rmm.builtnetworks.com**. Working end to end: admin bootstrap, Better Auth sessions, workspace tenancy, one-time enrollment, hosted one-line Windows installer, automatic bootstrap enrollment, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, latency telemetry, a LocalSystem Windows service, software install/update management (Chrome, Firefox ESR, PowerShell 7), 60-second endpoint health telemetry, curated major Windows events, alert evaluation, and email alert delivery through Resend (activates once the Resend secrets are set). Agent/execution hardening and remote-desktop integration are next (see [Roadmap](#roadmap)).
+> **Current status — Milestones 1 & 2 are live.** Production console: **https://rmm.builtnetworks.com**. Working end to end: admin bootstrap, Better Auth sessions, workspace tenancy, one-time enrollment, hosted one-line Windows installer, automatic bootstrap enrollment, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, latency telemetry, a LocalSystem Windows service with self-updating agent, software install/update management (Chrome, Firefox ESR, PowerShell 7), edge-evaluated endpoint health telemetry, curated major Windows events, alert evaluation, and email alert delivery through Cloudflare Email Service (activates once the sender domain and values are configured). Agent/execution hardening and remote-desktop integration are next (see [Roadmap](#roadmap)).
 
 ## What works today
 
@@ -13,12 +13,13 @@ Windows-first remote monitoring and management, built around two ideas:
 - **Auth & tenancy** — Better Auth email/password with the organization plugin. The first account becomes the full admin; public sign-up closes afterwards. Every app row carries `tenant_id`.
 - **Self-contained enrollment** — generate a one-time token in **Devices → Enroll device**, copy the one-line installer command, and run it in an elevated PowerShell on the endpoint. It downloads `rmm-agent.exe` over HTTPS, verifies its SHA-256 checksum, installs the `OpenRMMAgent` service, enrolls with the token, and deletes the bootstrap file.
 - **Windows service** — `OpenRMMAgent` runs under LocalSystem with automatic startup, failure recovery, single-generation log rotation, and clean shutdown. Logs: `C:\ProgramData\OpenRMM\agent.log`.
+- **Agent auto-update** — the installed Windows service polls `GET /download/rmm-agent.json` every 6 hours (with a 1–6 minute startup delay). A newer version is downloaded from `/download/rmm-agent.exe`, verified against the manifest SHA-256 and its `version` output, then a detached copy of the new agent swaps the executable and restarts `OpenRMMAgent`; if the new service does not start, the previous binary (`.old`) is restored. Auto-update is disabled for console/E2E runs. Updates are checksum-verified over HTTPS; Authenticode signing and signed manifests are still planned. Logs: `C:\ProgramData\OpenRMM\update.log`. **Agents older than 0.5.0 need one manual reinstall to receive auto-update.**
 - **Realtime gateway** — a Durable Object holds each agent's control WebSocket and console subscriptions. Commands are pushed directly; output, acks, and exit events stream back live.
 - **Go agent** — PowerShell 7 (`pwsh`) by default, Windows PowerShell 5.1 fallback, explicit 5.1 selection, timeout with process-tree termination, 256 KiB output cap, reconnect with jittered backoff, buffered exit frames, duplicate-job protection.
 - **Output storage** — the `jobs` row keeps a bounded 16 KiB preview; larger outputs are written to R2 (`openrmm-output`) and loaded on demand from the device page's **Load full output** button.
 - **Timing** — every job records created → dispatched → received → started → completed. The device page shows push, ack, total time-to-start, run time, and exit code. Cold-start time-to-start has measured 446 ms–1.09 s; a warm runspace pool is still planned.
 - **Software lifecycle** — a **Software** page deploys and updates **Google Chrome**, **Mozilla Firefox ESR**, and **PowerShell 7**. A device's desired state is pushed over its existing control socket; the agent downloads, verifies, installs, re-detects, and reports progress live. New catalog releases automatically retarget managed devices, so install and update are the same pipeline. PowerShell 7 is seeded automatically for every endpoint. See [Software lifecycle](#software-lifecycle).
-- **Monitoring & alerts** — endpoints upload CPU, memory, fixed-disk health, and curated major Windows events every 60 seconds. A **Monitoring** page (refreshing every 30 s while visible) shows endpoint health, major events, and open/resolved alerts; email notifications go to the support address through Resend. See [Monitoring & alerts](#monitoring--alerts).
+- **Monitoring & alerts** — agents evaluate health thresholds locally from server-pushed policy, upload state transitions with evidence, 5-minute rollups, and curated major Windows events. A **Monitoring** page (refreshing every 30 s while visible) shows endpoint health, major events, and open/resolved alerts; email notifications go to the support address through Cloudflare Email Service. See [Monitoring & alerts](#monitoring--alerts).
 - **Tests** — protocol schemas, gateway ticket crypto, console formatters, email/alert-rule unit tests, Go executor tests (auto engine, explicit 5.1, non-zero exit, timeout/kill, bootstrap state), Go software tests (version compare, zip extraction/pointer activation, Authenticode verification, MSI registry detection), Go telemetry tests (CPU/memory/disk sampling and event collector), and a Playwright E2E script that drives the real UI and the staged agent binary through commands, Software, and Monitoring.
 
 ## Quick start (local)
@@ -148,15 +149,16 @@ The Windows PowerShell child gets a clean `PSModulePath` so collection also work
 
 Other collected events (service 7031/7034, Application Error 1000, Windows Update 20, WDI corrected hardware errors, Disk 51/153, etc.) are stored and shown in **Monitoring → Major events** but do not page by default yet.
 
-**Email notifications:** Resend (`POST https://api.resend.com/emails`) with an `Idempotency`-friendly one-email-per-open-alert rule: repeated occurrences while an alert is open update the alert detail without resending. Missing configuration or API errors are recorded on the alert (`notify_error`) and shown in the UI; telemetry ingest never fails because email failed. Recovery emails are not sent in v1.
+**Email notifications:** Cloudflare Email Service outbound via the Worker `send_email` binding `EMAIL` (`env.EMAIL.send(...)`, no API key). The sender domain (for example `rmm.builtnetworks.com`) must be onboarded to Cloudflare Email Service for this account; Cloudflare manages its bounce MX/SPF/DKIM records. Emails are sent once per open alert: repeated occurrences while an alert is open update the alert detail without resending. Missing configuration or send errors (including `E_SENDER_DOMAIN_*` / `E_RECIPIENT_*`) are recorded on the alert (`notify_error`) and shown in the UI; telemetry ingest never fails because email failed. Recovery emails are not sent in v1.
 
-Set the email secrets with Wrangler (use a verified Resend sender on your domain):
+Set the sender/recipient values with Wrangler (or the dashboard) after onboarding the sender domain:
 
 ```powershell
-"re_your_api_key" | pnpm --filter @rmm/web exec wrangler secret put RESEND_API_KEY
-"OpenRMM Alerts <alerts@builtnetworks.com>" | pnpm --filter @rmm/web exec wrangler secret put ALERT_EMAIL_FROM
-"support@builtnetworks.com" | pnpm --filter @rmm/web exec wrangler secret put ALERT_EMAIL_TO
+"OpenRMM Alerts <alerts@rmm.builtnetworks.com>" | pnpm --filter @rmm/web exec wrangler secret put ALERT_EMAIL_FROM
+"support@yourdomain.com" | pnpm --filter @rmm/web exec wrangler secret put ALERT_EMAIL_TO
 ```
+
+Local development simulates the `EMAIL` binding in Wrangler (messages are logged rather than sent). Use `remote: true` on the binding temporarily if you need real sends from local dev.
 
 **Workers cron (two schedules):**
 - `* * * * *` — offline detection, stale-alert cleanup, and retention pruning
@@ -191,7 +193,7 @@ apps/web/                  TanStack Start console + Cloudflare Worker
   src/server/gateway/      Agent API, Gateway Durable Object, HMAC tickets, crypto helpers
   src/server/functions/    Authenticated server functions (devices, jobs, workspace, software)
   src/server/software/     Catalog definitions, version comparison, vendor feed sync
-  src/server/monitoring/   Alert engine, Resend email adapter, offline tick + retention
+  src/server/monitoring/   Alert engine, Cloudflare Email Service adapter, policy, offline tick + retention
   src/db/                  Drizzle schema (Better Auth + app tables) and migrations
   src/routes/              Login, setup, overview, devices, device command console
   src/lib/                 Auth client, formatters, realtime WebSocket hook
@@ -203,7 +205,8 @@ agent/                     Go Windows agent
   internal/software/       Desired-state reconcile, download/hash, MSI + ZIP installers
   internal/apps/           Versioned portable app pointer under Program Files\OpenRMM\apps
   internal/state/          identity.json + bootstrap.json persistence
-  internal/telemetry/      CPU/memory/disk + curated event collectors, buffered uploader
+  internal/telemetry/      CPU/memory/disk + curated event collectors, edge rules, rollups, uploader
+  internal/updater/        Agent manifest check, verified download, Windows helper swap/restart
   internal/protocol/       Wire messages (mirrors packages/protocol)
 scripts/e2e.mjs            Playwright-core end-to-end test
 scripts/stage-agent.mjs    Cross-compile Windows x64 agent into public/download + checksum
@@ -239,7 +242,7 @@ See [docs/architecture.md](docs/architecture.md) for the software lifecycle desi
 - Custom domain (console): `rmm.builtnetworks.com` in zone `builtnetworks.com`. Preview URLs are disabled.
 - Agent/install/realtime origin: `https://openrmm.curtislamasters.workers.dev`, set via Worker var `AGENT_ORIGIN`. The zone's Bot Fight Mode challenges PowerShell/non-browser clients on the custom domain, so machine traffic uses workers.dev; the console stays branded.
 - Secrets set in Cloudflare (never in the repo): `BETTER_AUTH_SECRET`, `REALTIME_TICKET_SECRET`, `BETTER_AUTH_URL=https://rmm.builtnetworks.com`.
-- Email alert secrets (optional until configured): `RESEND_API_KEY`, `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO`.
+- Email alerts: `EMAIL` `send_email` binding (configured in `wrangler.jsonc`); set `ALERT_EMAIL_FROM` and `ALERT_EMAIL_TO` (optional until the sender domain is onboarded).
 - Crons: `* * * * *` (monitoring tick), `23 */6 * * *` (software catalog sync).
 
 To ship an update:
@@ -248,10 +251,12 @@ To ship an update:
 pnpm test
 pnpm typecheck
 pnpm agent:test
-pnpm deploy                       # stages agent (x64 Windows) + builds + wrangler deploy
+pnpm deploy                       # stages agent (x64 Windows + rmm-agent.json) + builds + wrangler deploy
 # If the schema changed first:
 pnpm db:migrate:remote
 ```
+
+To release an agent update, bump `AgentVersion` in `agent/internal/agent/agent.go`, then run `pnpm stage:agent`/`pnpm deploy` so `rmm-agent.json` and the binary checksum are regenerated and served. Agents 0.5.0+ pick it up automatically within six hours; the console shows the new `agent_version` after they reconnect.
 
 `wrangler.jsonc` uses the production D1 id; local development data is stored separately under `apps/web/.wrangler` and is keyed by that id, so a fresh clone needs `pnpm db:migrate:local` once.
 
@@ -263,6 +268,7 @@ The repo name is `openrmm`; the product UI is branded BuiltNetwork RMM. No licen
 - Enrollment tokens are one-time, tenant-scoped, hashed in D1, and valid for 24 hours. The installer writes the token to `bootstrap.json` on a SYSTEM/Administrators-only directory; the service deletes it after a successful enrollment and never logs it. A failed install may leave it behind until expiry — delete `bootstrap.json` when retrying or run the uninstaller with `-Purge`.
 - Agent download is checksum-verified against a SHA-256 file served by the same Worker. **Authenticode signing is not configured yet**, so Windows will show an unknown publisher and SmartScreen may warn until a certificate is available.
 - Jobs are pushed over an authenticated agent socket, but job payloads are not individually signed yet. Planned: Ed25519 device identity, signed jobs, signed agent updates, optional device approval.
+- Agent auto-update verifies the download SHA-256 and the staged binary's `version` output over HTTPS, and rolls back if the restarted service fails; it is not Authenticode-signed or manifest-signed yet, so the TLS origin remains part of the trust boundary.
 - The device secret is stored in `identity.json` in an ACL-restricted directory. Windows DPAPI/CNG protection and certificate pinning are planned.
 - There is no invitation or role-management UI yet (Better Auth organization/RBAC/two-factor tables are already in the schema). First-run signup is single-admin only.
 - The gateway is a single `global` Durable Object; sharding by region/tenant comes when the fleet grows.
@@ -273,7 +279,7 @@ The repo name is `openrmm`; the product UI is branded BuiltNetwork RMM. No licen
 ## Roadmap
 
 1. **Software lifecycle — v1 shipped:** catalog recipes, desired-state deployment, automatic updates, and PowerShell 7 auto-install are live. Next increments: uninstall/pinning, group policies and maintenance windows, custom MSI uploads, old-version cleanup.
-2. **Monitoring & events — v1 shipped:** 60-second health telemetry, curated Windows events, built-in alert rules, offline detection, retention, and Resend email notifications are live. Next increments: correlation rules (failed-logon aggregation, service/app crash loops, update failures), per-tenant thresholds and maintenance windows, recovery emails, time-series rollups beyond 7 days.
+2. **Monitoring & events — v1 shipped:** edge-evaluated health telemetry, 5-minute rollups, curated Windows events, built-in alert rules, offline detection, retention, and Cloudflare Email Service notifications are live. Next increments: correlation rules (failed-logon aggregation, service/app crash loops, update failures), per-tenant policy editor UI and maintenance windows, recovery emails, time-series rollups beyond 30 days.
 3. **Agent & execution hardening (next):** signed jobs + Ed25519 device identity, Authenticode signing, signed auto-update, MSI packaging, DPAPI secret storage, warm PowerShell runspace pool, Server Core validation.
 4. **Tenancy & identity:** invitation flow, technician/viewer roles, 2FA/passkey UI, audit views, rate limits, per-tenant quotas.
 5. **Remote desktop:** integrate [`bangsmackpow/managed`](https://github.com/bangsmackpow/managed) (Rust agent, Cloudflare `SessionRoom` DO, Realtime TURN, React viewer) through shared device identity, session tickets, RBAC, and audit. GoVNC (`dev\govnc`) is a portable VNC viewer option, not a full remote desktop data plane.

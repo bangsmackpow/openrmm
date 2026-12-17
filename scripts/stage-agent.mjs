@@ -18,6 +18,8 @@ const AGENT_DIR = path.join(ROOT, "agent");
 const STAGE_DIR = path.join(ROOT, "apps", "web", "public", "download");
 const OUT_EXE = path.join(STAGE_DIR, "rmm-agent.exe");
 const HASH_FILE = `${OUT_EXE}.sha256`;
+const MANIFEST_FILE = path.join(STAGE_DIR, "rmm-agent.json");
+const AGENT_SOURCE = path.join(AGENT_DIR, "internal", "agent", "agent.go");
 
 const goBin = process.env.GO_BIN ?? "go";
 fs.mkdirSync(STAGE_DIR, { recursive: true });
@@ -44,4 +46,17 @@ if (result.status !== 0) {
 const bytes = fs.readFileSync(OUT_EXE);
 const digest = createHash("sha256").update(bytes).digest("hex");
 fs.writeFileSync(HASH_FILE, `${digest}  rmm-agent.exe\n`, "utf8");
-console.log(`Staged ${(bytes.length / 1024 / 1024).toFixed(2)} MiB · sha256 ${digest}`);
+
+// The agent auto-updater polls this small manifest to discover a newer build.
+const agentSource = fs.readFileSync(AGENT_SOURCE, "utf8");
+const versionMatch = agentSource.match(/const AgentVersion = "([^"]+)"/);
+if (!versionMatch) {
+  throw new Error(`Could not find AgentVersion in ${AGENT_SOURCE}`);
+}
+const version = versionMatch[1];
+fs.writeFileSync(
+  MANIFEST_FILE,
+  `${JSON.stringify({ version, sha256: digest, size: bytes.length }, null, 2)}\n`,
+  "utf8",
+);
+console.log(`Staged agent ${version}: ${(bytes.length / 1024 / 1024).toFixed(2)} MiB · sha256 ${digest}`);

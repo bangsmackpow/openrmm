@@ -80,7 +80,7 @@ func (s *rmmService) Execute(_ []string, requests <-chan svc.ChangeRequest, chan
 
 	done := make(chan error, 1)
 	go func() {
-		done <- runDaemon(ctx, s.stateDir, s.serverOverride, s.logger)
+		done <- runDaemon(ctx, s.stateDir, s.serverOverride, s.logger, true)
 	}()
 
 	changes <- svc.Status{State: svc.Running, Accepts: accepts}

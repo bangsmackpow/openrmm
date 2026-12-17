@@ -15,6 +15,7 @@ import (
 
 	"builtnetwork.com/rmm/agent/internal/agent"
 	"builtnetwork.com/rmm/agent/internal/state"
+	"builtnetwork.com/rmm/agent/internal/updater"
 )
 
 const usageText = `rmm-agent — BuiltNetwork RMM endpoint agent
@@ -45,6 +46,10 @@ func main() {
 		err = runAgent(os.Args[2:])
 	case "status":
 		err = runStatus(os.Args[2:])
+	case "apply-update":
+		// Hidden helper subcommand used by the auto-updater after it spawns the
+		// staged binary and exits.
+		err = updater.RunApplyUpdate(os.Args[2:])
 	case "version":
 		fmt.Printf("rmm-agent %s (%s/%s)\n", agent.AgentVersion, runtime.GOOS, runtime.GOARCH)
 		return
@@ -134,7 +139,9 @@ func runAgent(args []string) error {
 	defer stop()
 
 	logger.Info("starting agent in console mode", "agentVersion", agent.AgentVersion, "os", runtime.GOOS, "arch", runtime.GOARCH)
-	return runDaemon(ctx, stateDir, *serverFlag, logger)
+	// Auto-update applies only to the installed Windows service; console runs
+	// (development, E2E) should not replace the local test binary.
+	return runDaemon(ctx, stateDir, *serverFlag, logger, false)
 }
 
 func runStatus(args []string) error {

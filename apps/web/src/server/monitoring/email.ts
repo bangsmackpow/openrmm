@@ -15,6 +15,8 @@ export interface EmailResult {
   error?: string;
 }
 
+type EmailSender = string | { email: string; name: string };
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -23,24 +25,41 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
+/** Parses "Display Name <address@example.com>" into the EmailAddress shape
+ * accepted by the Cloudflare Email Service binding. */
+export function parseSenderAddress(value: string): EmailSender {
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(.*?)\s*<([^<>]+)>\s*$/);
+  if (!match) return trimmed;
+  const name = (match[1] ?? "").trim().replace(/^"(.*)"$/, "$1").trim();
+  const email = (match[2] ?? "").trim();
+  if (!name || !email) return email || trimmed;
+  return { name, email };
+}
+
+function parseRecipients(value: string): string[] {
+  return value
+    .split(",")
+    .map((recipient) => recipient.trim())
+    .filter(Boolean);
+}
+
 /**
- * Sends one alert email through Resend. Missing configuration or API failures
- * never throw; they are returned so the alert can record notify_error.
+ * Sends one alert email through the Cloudflare Email Service `send_email`
+ * binding (EMAIL). The sender must belong to a domain onboarded to Email
+ * Service for this account. Missing configuration or send failures never
+ * throw; they are returned so the alert can record notify_error.
  */
 export async function sendAlertEmail(env: Env, input: AlertEmailInput): Promise<EmailResult> {
-  const apiKey = env.RESEND_API_KEY?.trim();
   const from = env.ALERT_EMAIL_FROM?.trim();
   const rawRecipients = env.ALERT_EMAIL_TO?.trim();
-  if (!apiKey || !from || !rawRecipients) {
+  if (!env.EMAIL || !from || !rawRecipients) {
     return {
       sent: false,
-      error: "Email is not configured (set RESEND_API_KEY, ALERT_EMAIL_FROM, and ALERT_EMAIL_TO secrets).",
+      error: "Email is not configured (add the EMAIL binding and set ALERT_EMAIL_FROM and ALERT_EMAIL_TO).",
     };
   }
-  const recipients = rawRecipients
-    .split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
+  const recipients = parseRecipients(rawRecipients);
   if (recipients.length === 0) return { sent: false, error: "ALERT_EMAIL_TO has no recipients." };
 
   const consoleUrl = env.BETTER_AUTH_URL ? `${env.BETTER_AUTH_URL.replace(/\/+$/, "")}/monitoring` : "";
@@ -65,33 +84,20 @@ ${consoleUrl ? `<p><a href="${escapeHtml(consoleUrl)}">Open the monitoring conso
 <p style="font-size:12px;color:#64748b">Sent by OpenRMM · BuiltNetwork</p>
 </div>`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10_000);
   try {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-        "user-agent": "OpenRMM/1.0",
-      },
-      body: JSON.stringify({ from, to: recipients, subject, text, html }),
-      signal: controller.signal,
+    const response = await env.EMAIL.send({
+      from: parseSenderAddress(from),
+      to: recipients,
+      subject,
+      text,
+      html,
     });
-    const body = await response.text();
-    if (!response.ok) {
-      return { sent: false, error: `Resend returned HTTP ${response.status}: ${body.slice(0, 300)}` };
-    }
-    let id: string | undefined;
-    try {
-      id = (JSON.parse(body) as { id?: string }).id;
-    } catch {
-      id = undefined;
-    }
+    const id = response?.messageId;
     return { sent: true, ...(id ? { id } : {}) };
-  } catch (error) {
-    return { sent: false, error: error instanceof Error ? error.message : String(error) };
-  } finally {
-    clearTimeout(timer);
+  } catch (cause) {
+    const code =
+      cause && typeof cause === "object" && "code" in cause && typeof cause.code === "string" ? cause.code : null;
+    const message = cause instanceof Error ? cause.message : String(cause);
+    return { sent: false, error: code ? `${code}: ${message}` : message };
   }
 }

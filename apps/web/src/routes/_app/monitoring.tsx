@@ -129,8 +129,8 @@ function MonitoringPage() {
           <Info className="mt-0.5 h-4 w-4 flex-none text-amber-300" />
           <span className="leading-relaxed">
             Email delivery is not configured yet. Alerts are still evaluated, stored, and shown below. Add the Worker
-            secrets <span className="font-mono text-[12px]">RESEND_API_KEY</span>,{" "}
-            <span className="font-mono text-[12px]">ALERT_EMAIL_FROM</span>, and{" "}
+            onboarding a sender domain in Cloudflare Email Service and setting{" "}
+            <span className="font-mono text-[12px]">ALERT_EMAIL_FROM</span> and{" "}
             <span className="font-mono text-[12px]">ALERT_EMAIL_TO</span> to send notifications to the support address.
           </span>
         </div>
@@ -409,7 +409,8 @@ function MonitoringPage() {
 
       <p className="text-[11px] leading-relaxed text-mist-500" suppressHydrationWarning>
         Last refreshed {formatRelativeTime(data.generatedAt)}. Alerts are evaluated when telemetry arrives; offline
-        detection and retention cleanup run every minute. Email notifications are sent through Resend when configured.
+        detection and retention cleanup run every minute. Email notifications are sent through Cloudflare Email Service
+        when configured.
       </p>
     </div>
   );

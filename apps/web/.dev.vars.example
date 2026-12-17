@@ -12,8 +12,9 @@ BETTER_AUTH_URL=http://localhost:3000
 # because the branded zone has Bot Fight Mode enabled for non-browser clients.
 AGENT_ORIGIN=http://localhost:3000
 
-# Email alerts (Resend). All three are required to send alert emails; without
-# them alerts are still recorded and shown in Monitoring with notify_error set.
-# RESEND_API_KEY=re_...
-# ALERT_EMAIL_FROM=OpenRMM Alerts <alerts@builtnetworks.com>
+# Email alerts use the Cloudflare Email Service `send_email` binding (EMAIL).
+# The sender must belong to an onboarded Email Service domain (for example
+# rmm.builtnetworks.com). Without both values alerts are still recorded and
+# shown in Monitoring with notify_error set; local dev simulates delivery.
+# ALERT_EMAIL_FROM=OpenRMM Alerts <alerts@rmm.builtnetworks.com>
 # ALERT_EMAIL_TO=support@builtnetworks.com

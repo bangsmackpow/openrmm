@@ -11,14 +11,24 @@ import (
 
 	"builtnetwork.com/rmm/agent/internal/agent"
 	"builtnetwork.com/rmm/agent/internal/state"
+	"builtnetwork.com/rmm/agent/internal/updater"
 )
 
 // runDaemon loads the device identity (or consumes bootstrap.json once) and
-// then runs the persistent control-plane client until ctx is canceled.
-func runDaemon(ctx context.Context, stateDir, serverOverride string, logger *slog.Logger) error {
+// then runs the persistent control-plane client until ctx is canceled. When
+// autoUpdate is true (Windows service), a background goroutine polls the
+// server's agent manifest and restarts into newer verified builds.
+func runDaemon(ctx context.Context, stateDir, serverOverride string, logger *slog.Logger, autoUpdate bool) error {
 	identity, err := loadOrEnroll(ctx, stateDir, serverOverride, logger)
 	if err != nil {
 		return err
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if autoUpdate && runtime.GOOS == "windows" {
+		updateRunner := updater.New(identity.Server, agent.AgentVersion, stateDir, logger)
+		go updateRunner.Run(runCtx, cancel)
 	}
 
 	client := agent.NewClient(identity, logger)
@@ -29,7 +39,7 @@ func runDaemon(ctx context.Context, stateDir, serverOverride string, logger *slo
 		"os", runtime.GOOS,
 		"arch", runtime.GOARCH,
 	)
-	return client.Run(ctx)
+	return client.Run(runCtx)
 }
 
 func loadOrEnroll(ctx context.Context, stateDir, serverOverride string, logger *slog.Logger) (state.Identity, error) {

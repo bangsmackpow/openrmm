@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { sendAlertEmail, type AlertEmailInput } from "./email";
+import { describe, expect, it, vi } from "vitest";
+import { parseSenderAddress, sendAlertEmail, type AlertEmailInput } from "./email";
 
 const input: AlertEmailInput = {
   severity: "critical",
@@ -10,63 +10,59 @@ const input: AlertEmailInput = {
   openedAt: "2026-12-17T12:00:00.000Z",
 };
 
-afterEach(() => {
-  vi.unstubAllGlobals();
+describe("parseSenderAddress", () => {
+  it("parses display-name senders and plain addresses", () => {
+    expect(parseSenderAddress("OpenRMM Alerts <alerts@rmm.builtnetworks.com>")).toEqual({
+      name: "OpenRMM Alerts",
+      email: "alerts@rmm.builtnetworks.com",
+    });
+    expect(parseSenderAddress('"BuiltNetwork Alerts" <alerts@rmm.builtnetworks.com>')).toEqual({
+      name: "BuiltNetwork Alerts",
+      email: "alerts@rmm.builtnetworks.com",
+    });
+    expect(parseSenderAddress("alerts@rmm.builtnetworks.com")).toBe("alerts@rmm.builtnetworks.com");
+  });
 });
 
 describe("sendAlertEmail", () => {
-  it("reports missing Resend configuration without throwing", async () => {
+  it("reports missing email configuration or binding without throwing", async () => {
     const result = await sendAlertEmail({} as Env, input);
     expect(result.sent).toBe(false);
     expect(result.error).toMatch(/not configured/);
   });
 
-  it("posts the alert to Resend with recipients and a user agent", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ id: "email_123" }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
+  it("sends through the Cloudflare Email Service binding", async () => {
+    const send = vi.fn(async () => ({ messageId: "msg_123" }));
     const env = {
-      RESEND_API_KEY: "re_test_key",
-      ALERT_EMAIL_FROM: "OpenRMM Alerts <alerts@example.test>",
+      EMAIL: { send },
+      ALERT_EMAIL_FROM: "OpenRMM Alerts <alerts@rmm.builtnetworks.com>",
       ALERT_EMAIL_TO: "support@example.test, ops@example.test",
       BETTER_AUTH_URL: "https://console.example.test",
-    } as Env;
+    } as unknown as Env;
 
     const result = await sendAlertEmail(env, input);
-    expect(result).toEqual({ sent: true, id: "email_123" });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://api.resend.com/emails");
-    expect(init.method).toBe("POST");
-    const headers = init.headers as Record<string, string>;
-    expect(headers.authorization).toBe("Bearer re_test_key");
-    expect(headers["user-agent"]).toBe("OpenRMM/1.0");
-    const body = JSON.parse(String(init.body)) as {
-      from: string;
-      to: string[];
-      subject: string;
-      text: string;
-      html: string;
-    };
-    expect(body.from).toBe("OpenRMM Alerts <alerts@example.test>");
-    expect(body.to).toEqual(["support@example.test", "ops@example.test"]);
-    expect(body.subject).toContain("[OpenRMM][CRITICAL]");
-    expect(body.subject).toContain("FRONT-DESK-PC");
-    expect(body.text).toContain("System · disk · Event ID 7");
-    expect(body.html).toContain("https://console.example.test/monitoring");
+    expect(result).toEqual({ sent: true, id: "msg_123" });
+    expect(send).toHaveBeenCalledTimes(1);
+    const message = (send.mock.calls[0] as unknown as [Record<string, unknown>])[0]!;
+    expect(message.from).toEqual({ name: "OpenRMM Alerts", email: "alerts@rmm.builtnetworks.com" });
+    expect(message.to).toEqual(["support@example.test", "ops@example.test"]);
+    expect(String(message.subject)).toContain("[OpenRMM][CRITICAL]");
+    expect(String(message.subject)).toContain("FRONT-DESK-PC");
+    expect(String(message.text)).toContain("System · disk · Event ID 7");
+    expect(String(message.html)).toContain("https://console.example.test/monitoring");
   });
 
-  it("returns Resend errors instead of throwing", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ message: "Invalid API key" }), { status: 401 })),
-    );
+  it("returns Cloudflare Email Service errors instead of throwing", async () => {
+    const send = vi.fn(async () => {
+      throw Object.assign(new Error("Rate limit exceeded"), { code: "E_RATE_LIMIT_EXCEEDED" });
+    });
     const env = {
-      RESEND_API_KEY: "re_bad",
-      ALERT_EMAIL_FROM: "alerts@example.test",
+      EMAIL: { send },
+      ALERT_EMAIL_FROM: "alerts@rmm.builtnetworks.com",
       ALERT_EMAIL_TO: "support@example.test",
-    } as Env;
+    } as unknown as Env;
     const result = await sendAlertEmail(env, input);
     expect(result.sent).toBe(false);
-    expect(result.error).toMatch(/HTTP 401/);
+    expect(result.error).toMatch(/E_RATE_LIMIT_EXCEEDED/);
   });
 });
