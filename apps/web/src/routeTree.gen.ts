@@ -14,6 +14,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppDevicesRouteImport } from './routes/_app/devices'
+import { Route as AppSoftwareRouteImport } from './routes/_app/software'
 import { Route as AppDevicesIndexRouteImport } from './routes/_app/devices.index'
 import { Route as AppDevicesDeviceIdRouteImport } from './routes/_app/devices.$deviceId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -42,6 +43,11 @@ const AppDevicesRoute = AppDevicesRouteImport.update({
   path: '/devices',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSoftwareRoute = AppSoftwareRouteImport.update({
+  id: '/software',
+  path: '/software',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppDevicesIndexRoute = AppDevicesIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -63,6 +69,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/setup': typeof SetupRoute
   '/devices': typeof AppDevicesRouteWithChildren
+  '/software': typeof AppSoftwareRoute
   '/devices/$deviceId': typeof AppDevicesDeviceIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/devices/': typeof AppDevicesIndexRoute
@@ -70,6 +77,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/setup': typeof SetupRoute
+  '/software': typeof AppSoftwareRoute
   '/': typeof AppIndexRoute
   '/devices/$deviceId': typeof AppDevicesDeviceIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -81,6 +89,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/setup': typeof SetupRoute
   '/_app/devices': typeof AppDevicesRouteWithChildren
+  '/_app/software': typeof AppSoftwareRoute
   '/_app/': typeof AppIndexRoute
   '/_app/devices/$deviceId': typeof AppDevicesDeviceIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -93,6 +102,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/setup'
     | '/devices'
+    | '/software'
     | '/devices/$deviceId'
     | '/api/auth/$'
     | '/devices/'
@@ -100,6 +110,7 @@ export interface FileRouteTypes {
   to:
     | '/login'
     | '/setup'
+    | '/software'
     | '/'
     | '/devices/$deviceId'
     | '/api/auth/$'
@@ -110,6 +121,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/setup'
     | '/_app/devices'
+    | '/_app/software'
     | '/_app/'
     | '/_app/devices/$deviceId'
     | '/api/auth/$'
@@ -160,6 +172,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppDevicesRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/software': {
+      id: '/_app/software'
+      path: '/software'
+      fullPath: '/software'
+      preLoaderRoute: typeof AppSoftwareRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/devices/': {
       id: '/_app/devices/'
       path: '/'
@@ -200,11 +219,13 @@ const AppDevicesRouteWithChildren = AppDevicesRoute._addFileChildren(
 
 interface AppRouteChildren {
   AppDevicesRoute: typeof AppDevicesRouteWithChildren
+  AppSoftwareRoute: typeof AppSoftwareRoute
   AppIndexRoute: typeof AppIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppDevicesRoute: AppDevicesRouteWithChildren,
+  AppSoftwareRoute: AppSoftwareRoute,
   AppIndexRoute: AppIndexRoute,
 }
 

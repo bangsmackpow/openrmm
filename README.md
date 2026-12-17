@@ -5,7 +5,7 @@ Windows-first remote monitoring and management, built around two ideas:
 1. **Speed:** press Run in the browser and PowerShell is already executing on the endpoint. The agent holds a persistent WebSocket; no polling queue sits in the hot path.
 2. **One software lifecycle:** install and update are the same policy/reconciler. If RMM deployed it, RMM keeps it current.
 
-> **Current status — Milestone 1 is live.** Production console: **https://rmm.builtnetworks.com** (first-run admin setup is still open). Working end to end: admin bootstrap, Better Auth sessions, workspace tenancy, one-time enrollment, hosted one-line Windows installer, automatic bootstrap enrollment, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, latency telemetry, and a Windows service that starts at boot. Software deployment, monitoring/event ingestion, email alerts, and remote-desktop integration are next (see [Roadmap](#roadmap)).
+> **Current status — Milestone 1 + Software lifecycle v1 are live.** Production console: **https://rmm.builtnetworks.com**. Working end to end: admin bootstrap, Better Auth sessions, workspace tenancy, one-time enrollment, hosted one-line Windows installer, automatic bootstrap enrollment, persistent realtime command channel, PowerShell execution with live output, exit codes, timeouts, latency telemetry, a LocalSystem Windows service, and software install/update management for Chrome, Firefox ESR, and PowerShell 7. Monitoring/event ingestion, email alerts, and remote-desktop integration are next (see [Roadmap](#roadmap)).
 
 ## What works today
 
@@ -16,7 +16,8 @@ Windows-first remote monitoring and management, built around two ideas:
 - **Realtime gateway** — a Durable Object holds each agent's control WebSocket and console subscriptions. Commands are pushed directly; output, acks, and exit events stream back live.
 - **Go agent** — PowerShell 7 (`pwsh`) by default, Windows PowerShell 5.1 fallback, explicit 5.1 selection, timeout with process-tree termination, 256 KiB output cap, reconnect with jittered backoff, buffered exit frames, duplicate-job protection.
 - **Timing** — every job records created → dispatched → received → started → completed. The device page shows push, ack, total time-to-start, run time, and exit code. Cold-start time-to-start has measured 446 ms–1.09 s; a warm runspace pool is still planned.
-- **Tests** — protocol schemas, gateway ticket crypto, console formatters, Go executor tests (auto engine, explicit 5.1, non-zero exit, timeout/kill, bootstrap state), and a Playwright E2E script that drives the real UI and the staged agent binary.
+- **Software lifecycle** — a **Software** page deploys and updates **Google Chrome**, **Mozilla Firefox ESR**, and **PowerShell 7**. A device's desired state is pushed over its existing control socket; the agent downloads, verifies, installs, re-detects, and reports progress live. New catalog releases automatically retarget managed devices, so install and update are the same pipeline. PowerShell 7 is seeded automatically for every endpoint. See [Software lifecycle](#software-lifecycle).
+- **Tests** — protocol schemas, gateway ticket crypto, console formatters, Go executor tests (auto engine, explicit 5.1, non-zero exit, timeout/kill, bootstrap state), Go software tests (version compare, zip extraction/pointer activation, Authenticode verification, MSI registry detection), and a Playwright E2E script that drives the real UI and the staged agent binary.
 
 ## Quick start (local)
 
@@ -88,6 +89,25 @@ Served by the Worker from `apps/web/public` (staged fresh on every `pnpm dev` / 
 
 The current agent build is SHA-256-verified but **not Authenticode-signed** yet; signing requires a Windows code-signing certificate and a signing step in `scripts/stage-agent.mjs`.
 
+## Software lifecycle
+
+Built-in catalog (versions and download URLs come from vendor release feeds):
+
+| App | Channel | Installer | Detection | Integrity check |
+| --- | --- | --- | --- | --- |
+| Google Chrome | Stable · Enterprise | Official x64 MSI | Uninstall registry `Google Chrome` | Authenticode signer contains `Google LLC` |
+| Mozilla Firefox ESR | ESR · x64 | Official Mozilla ESR MSI | Uninstall registry `Mozilla Firefox*` | Authenticode signer contains `Mozilla Corporation` |
+| PowerShell 7 | Stable · x64 | Official GitHub release ZIP | OpenRMM app pointer under `C:\Program Files\OpenRMM\apps\powershell7` | SHA-256 when published by the release **and** Authenticode signer `Microsoft Corporation` on extracted `pwsh.exe` |
+
+How it works:
+
+- **Deploy:** pick an app and a device (or all enrolled devices) on the Software page. That creates a `device_software` row and pushes the desired manifest to online agents; offline agents receive it on their next connection.
+- **Reconcile:** the agent detects the installed version, compares it with the target, and if missing/older (and running elevated) downloads, verifies, installs, re-detects, and reports `downloading → verifying → installing → installed` (or `failed` / `reboot_required`). Developer shells that aren't elevated report a clear failure without downloading.
+- **Update:** `software_releases` holds the latest known version per app. Every flag refresh, every six-hour cron, and every agent connection retargets managed rows to the latest release and pushes the new manifest, so updates use the same path as installs. Failures are retried on reconnect/next reconcile; no automatic reboots.
+- **PowerShell 7:** PowerShell 7.7+ no longer ships an MSI, so OpenRMM installs the official ZIP into a versioned app directory and activates `pwsh.exe` through a pointer. The executor prefers the managed binary, then falls back to a system `pwsh`, then Windows PowerShell 5.1. Other applications that expect `pwsh` on `PATH` are not modified.
+- **Catalog refresh:** vendor feeds are queried by the Worker (Chrome versionhistory API, Mozilla product-details + MSI redirect, GitHub latest release + optional `hashes.sha256`). A failed feed keeps the previous release and is shown as a warning. Manual **Refresh versions** is on the Software page; cron runs at minute 23 every six hours.
+- **Current limits:** no uninstall, version pinning, group policies, or scheduled maintenance windows yet; Chrome/Firefox use MSI only; old PowerShell extraction folders are kept (they may be in use by running scripts) until a cleanup feature is added. The installed agent must be updated to the build containing this feature before it understands software manifests.
+
 ## Tests
 
 ```powershell
@@ -113,7 +133,8 @@ apps/web/                  TanStack Start console + Cloudflare Worker
   public/download/         Generated agent + SHA-256 (gitignored, staged before dev/deploy)
   src/server.ts            Custom Worker entry: /agent/v1/*, /realtime/connect, TanStack
   src/server/gateway/      Agent API, Gateway Durable Object, HMAC tickets, crypto helpers
-  src/server/functions/    Authenticated server functions (devices, jobs, workspace)
+  src/server/functions/    Authenticated server functions (devices, jobs, workspace, software)
+  src/server/software/     Catalog definitions, version comparison, vendor feed sync
   src/db/                  Drizzle schema (Better Auth + app tables) and migrations
   src/routes/              Login, setup, overview, devices, device command console
   src/lib/                 Auth client, formatters, realtime WebSocket hook
@@ -122,6 +143,8 @@ agent/                     Go Windows agent
   cmd/rmm-agent/           CLI, daemon loop, Windows service handler
   internal/executor/       PowerShell 7/5.1 runner, streaming, timeout + tree kill
   internal/agent/          WebSocket client, enrollment, reconnect logic
+  internal/software/       Desired-state reconcile, download/hash, MSI + ZIP installers
+  internal/apps/           Versioned portable app pointer under Program Files\OpenRMM\apps
   internal/state/          identity.json + bootstrap.json persistence
   internal/protocol/       Wire messages (mirrors packages/protocol)
 scripts/e2e.mjs            Playwright-core end-to-end test
@@ -182,15 +205,14 @@ The repo name is `openrmm`; the product UI is branded BuiltNetwork RMM. No licen
 - The device secret is stored in `identity.json` in an ACL-restricted directory. Windows DPAPI/CNG protection and certificate pinning are planned.
 - There is no invitation or role-management UI yet (Better Auth organization/RBAC/two-factor tables are already in the schema). First-run signup is single-admin only.
 - The gateway is a single `global` Durable Object; sharding by region/tenant comes when the fleet grows.
-- PowerShell 7 is used if installed but is **not installed automatically yet**; that lands with the software lifecycle engine.
-- No MSI is provided yet — the PowerShell installer is the supported install path. MSI packaging can wrap the same service setup later for GPO/Intune.
+- Software installation requires an elevated agent (the installed service is LocalSystem; a manual console agent launched from a normal shell will report “administrator rights are required”). Vendor installers run silently with no forced browser close or reboot; `3010`/`1641` are reported as reboot required.
+- The agent still uses a system PowerShell 7 when no OpenRMM-managed copy exists; automatic PowerShell 7 installation is part of the software reconcile path and takes effect on the next job.
 - Linux/macOS agents and Bash exist in the protocol/UI scaffolding but are not built or tested yet.
 
 ## Roadmap
 
-1. **Software lifecycle (next):** app recipes/catalog (Chrome Enterprise, Firefox ESR, custom MSI/EXE), desired-state policies, direct package downloads with hash verification, progress/state reporting, automatic updates, and PowerShell 7 auto-install through the same pipeline. ArtCraft packaging specifics are deferred.
-2. **Scripts & schedules:** versioned script repository, approved revisions, scheduled and alert-triggered runs, a true interactive terminal session.
-3. **Monitoring & events:** CPU/memory/disk metrics over 30–60 s intervals, curated Windows event profile with correlation rules, offline detection, email alerts with dedupe/cooldowns, Analytics Engine for recent metrics and R2 for archives.
+1. **Software lifecycle — v1 shipped:** catalog recipes, desired-state deployment, automatic updates, and PowerShell 7 auto-install are live. Next increments: uninstall/pinning, group policies and maintenance windows, custom MSI uploads, old-version cleanup.
+2. **Monitoring & events (next):** CPU/memory/disk metrics over 30–60 s intervals, curated Windows event profile with correlation rules, offline detection, email alerts with dedupe/cooldowns, Analytics Engine for recent metrics and R2 for archives.
 4. **Agent hardening:** Authenticode signing, MSI packaging, signed auto-update, DPAPI secret storage, warm PowerShell runspace pool, Server Core validation.
 5. **Tenancy & identity:** invitation flow, technician/viewer roles, 2FA/passkey UI, audit views, rate limits, per-tenant quotas.
 6. **Remote desktop:** integrate [`bangsmackpow/managed`](https://github.com/bangsmackpow/managed) (Rust agent, Cloudflare `SessionRoom` DO, Realtime TURN, React viewer) through shared device identity, session tickets, RBAC, and audit.

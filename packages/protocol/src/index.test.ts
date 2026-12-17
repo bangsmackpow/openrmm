@@ -59,6 +59,55 @@ describe("protocol schemas", () => {
     expect(event.type).toBe("job.output");
   });
 
+  it("validates software desired-state manifests", () => {
+    const message = serverToAgentMessageSchema.parse({
+      type: "software",
+      apps: [
+        {
+          appId: "powershell7",
+          name: "PowerShell 7",
+          version: "7.7.1",
+          downloadUrl: "https://example.test/PowerShell-7.7.1-win-x64.zip",
+          installerType: "zip",
+          executable: "pwsh.exe",
+          sha256: "a".repeat(64),
+        },
+      ],
+    });
+    expect(message.type).toBe("software");
+    if (message.type === "software") {
+      expect(message.apps[0]?.installArgs).toBe("");
+    }
+  });
+
+  it("validates software status frames and console events", () => {
+    const status = agentToServerMessageSchema.parse({
+      type: "software_status",
+      appId: "chrome",
+      targetVersion: "160.0.8195.45",
+      phase: "installing",
+      installedVersion: "159.0.8154.107",
+      progress: 75,
+    });
+    expect(status.type).toBe("software_status");
+
+    const event = gatewayEventSchema.parse({
+      type: "software.update",
+      software: {
+        tenantId: "tenant_1",
+        deviceId: "device_1",
+        appId: "chrome",
+        targetVersion: "160.0.8195.45",
+        installedVersion: "159.0.8154.107",
+        status: "installing",
+        progress: 75,
+        message: null,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+    expect(event.type).toBe("software.update");
+  });
+
   it("rejects empty commands and excessive timeouts", () => {
     expect(() =>
       runCommandInputSchema.parse({ deviceId: "device_1", script: "", engine: "auto" }),

@@ -13,7 +13,9 @@ import (
 	"sync"
 	"time"
 
+	"builtnetwork.com/rmm/agent/internal/apps"
 	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetwork.com/rmm/agent/internal/winenv"
 )
 
 type resolvedEngine struct {
@@ -106,7 +108,11 @@ func (e *Executor) Run(parent context.Context, job protocol.Job, hooks Hooks) Re
 
 	cmd := exec.CommandContext(runCtx, engine.Path, args...)
 	cmd.Dir = tmpDir
-	cmd.Env = append(os.Environ(),
+	baseEnv := os.Environ()
+	if engine.Kind == "powershell" && runtime.GOOS == "windows" {
+		baseEnv = winenv.ForWindowsPowerShell(baseEnv)
+	}
+	cmd.Env = append(baseEnv,
 		"RMM_JOB_ID="+job.ID,
 		"RMM_DEVICE_ID="+job.DeviceID,
 		"RMM_TENANT_ID="+job.TenantID,
@@ -247,6 +253,14 @@ func resolveEngine(requested string) (resolvedEngine, error) {
 }
 
 func findPowerShell7() (resolvedEngine, error) {
+	// Prefer an OpenRMM-managed PowerShell 7 installation (latest stable zip).
+	if path, version, ok := apps.ManagedPowerShell(); ok {
+		if version == "" {
+			version = powerShellVersion(path)
+		}
+		return resolvedEngine{Kind: "pwsh", Path: path, Version: version}, nil
+	}
+
 	candidates := []string{"pwsh"}
 	if runtime.GOOS == "windows" {
 		if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {

@@ -236,6 +236,20 @@ async function main() {
     await page.getByText("Failed", { exact: true }).first().waitFor({ timeout: 10_000 });
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-device-command.png"), fullPage: true });
 
+    console.log("9. Checking the Software page and automatic PowerShell 7 desired state");
+    await page.getByRole("link", { name: "Software", exact: true }).first().click();
+    await waitForPath(page, (url) => url.pathname === "/software", { label: "software page" });
+    await page.getByRole("heading", { name: "Software", exact: true }).waitFor({ timeout: 20_000 });
+    for (const appName of ["Google Chrome", "Mozilla Firefox ESR", "PowerShell 7"]) {
+      await page.getByRole("heading", { name: appName, exact: true }).waitFor({ timeout: 20_000 });
+    }
+    const powershellCard = page.locator('section[data-app-id="powershell7"]');
+    await powershellCard.locator("ul li").filter({ hasText: deviceName }).first().waitFor({ timeout: 20_000 });
+    const powershellCardText = await powershellCard.innerText();
+    assert.match(powershellCardText, /v7\.\d+/, "PowerShell card should show the latest target version");
+    console.log("   Software catalog rendered; PowerShell 7 auto-desired for", deviceName);
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-software.png"), fullPage: true });
+
     console.log("\nE2E PASSED");
     console.log(`Artifacts: ${ARTIFACTS}`);
     console.log(`Device: ${deviceName}`);

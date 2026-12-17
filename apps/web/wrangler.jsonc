@@ -15,6 +15,9 @@
   "vars": {
     "AGENT_ORIGIN": "https://openrmm.curtislamasters.workers.dev"
   },
+  "triggers": {
+    "crons": ["23 */6 * * *"]
+  },
   "observability": {
     "enabled": true
   },

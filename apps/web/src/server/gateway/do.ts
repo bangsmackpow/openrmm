@@ -7,8 +7,12 @@ import {
   type GatewayEvent,
   type JobView,
   type ProtocolJob,
+  type SoftwareApp,
+  type SoftwareStatusMessage,
+  type SoftwareView,
 } from "@rmm/protocol";
 import { DurableObject } from "cloudflare:workers";
+import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
 import { isoNow, rowToJobView, type JobRow } from "./shared";
 
 type AgentAttachment = {
@@ -26,6 +30,47 @@ type ConsoleAttachment = {
 };
 
 type Attachment = AgentAttachment | ConsoleAttachment;
+
+interface SoftwareReleaseRow {
+  app_id: string;
+  version: string;
+  download_url: string;
+  sha256: string | null;
+  updated_at: string;
+}
+
+interface DeviceSoftwareRow {
+  tenant_id: string;
+  device_id: string;
+  app_id: string;
+  target_version: string;
+  installed_version: string | null;
+  status: string;
+  progress: number | null;
+  message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface DeviceSoftwareJoinedRow extends DeviceSoftwareRow {
+  release_version: string;
+  download_url: string;
+  sha256: string | null;
+}
+
+function rowToSoftwareView(row: DeviceSoftwareRow): SoftwareView {
+  return {
+    tenantId: row.tenant_id,
+    deviceId: row.device_id,
+    appId: row.app_id,
+    targetVersion: row.target_version,
+    installedVersion: row.installed_version,
+    status: row.status,
+    progress: row.progress,
+    message: row.message,
+    updatedAt: row.updated_at,
+  };
+}
 
 /**
  * Single gateway Durable Object for the MVP. It owns agent presence and routes
@@ -137,6 +182,25 @@ export class Gateway extends DurableObject<Env> {
     return [...ids];
   }
 
+  /**
+   * RPC: refresh target versions for every connected agent and push its
+   * desired software state. Called after catalog/deployment changes.
+   */
+  async refreshAllSoftware(): Promise<{ pushed: number }> {
+    let pushed = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (att?.kind !== "agent" || ws.readyState !== 1) continue;
+      try {
+        await this.refreshAndPushSoftware(att, ws);
+        pushed += 1;
+      } catch (error) {
+        console.error("Gateway: software refresh failed for device", att.deviceId, error);
+      }
+    }
+    return { pushed };
+  }
+
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = this.attachment(ws);
     if (!att) return;
@@ -159,7 +223,11 @@ export class Gateway extends DurableObject<Env> {
 
     const msg = parsed.data;
     if (msg.type === "hello") {
-      await this.handleHello(att, msg);
+      await this.handleHello(att, msg, ws);
+      return;
+    }
+    if (msg.type === "software_status") {
+      await this.handleSoftwareStatus(att, msg);
       return;
     }
 
@@ -247,7 +315,7 @@ export class Gateway extends DurableObject<Env> {
     return row ? rowToJobView(row) : null;
   }
 
-  private async handleHello(att: AgentAttachment, msg: AgentHelloMessage): Promise<void> {
+  private async handleHello(att: AgentAttachment, msg: AgentHelloMessage, ws: WebSocket): Promise<void> {
     const now = isoNow();
     await this.env.DB.prepare(
       `UPDATE devices
@@ -269,6 +337,176 @@ export class Gateway extends DurableObject<Env> {
         att.tenantId,
       )
       .run();
+
+    try {
+      await this.refreshAndPushSoftware(att, ws);
+    } catch (error) {
+      console.error("Gateway: failed to push initial software state", error);
+    }
+  }
+
+  private async getSoftwareRelease(appId: string): Promise<SoftwareReleaseRow | null> {
+    return (
+      (await this.env.DB.prepare("SELECT * FROM software_releases WHERE app_id = ?")
+        .bind(appId)
+        .first<SoftwareReleaseRow>()) ?? null
+    );
+  }
+
+  /**
+   * Ensure auto-install apps (PowerShell 7) are desired, retarget every desired
+   * app to the latest release, and push the resulting manifest to the agent.
+   */
+  private async refreshAndPushSoftware(att: AgentAttachment, ws: WebSocket): Promise<void> {
+    const now = isoNow();
+
+    for (const definition of autoInstallApps()) {
+      const release = await this.getSoftwareRelease(definition.id);
+      if (!release) continue;
+      await this.env.DB.prepare(
+        `INSERT OR IGNORE INTO device_software
+           (tenant_id, device_id, app_id, target_version, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+        .bind(att.tenantId, att.deviceId, definition.id, release.version, now, now)
+        .run();
+    }
+
+    await this.env.DB.prepare(
+      `UPDATE device_software
+          SET target_version = (SELECT version FROM software_releases WHERE app_id = device_software.app_id),
+              updated_at = ?
+        WHERE tenant_id = ? AND device_id = ?
+          AND EXISTS (SELECT 1 FROM software_releases WHERE app_id = device_software.app_id)`,
+    )
+      .bind(now, att.tenantId, att.deviceId)
+      .run();
+
+    const joined = await this.env.DB.prepare(
+      `SELECT ds.*, sr.version AS release_version, sr.download_url, sr.sha256
+         FROM device_software ds
+         JOIN software_releases sr ON sr.app_id = ds.app_id
+        WHERE ds.tenant_id = ? AND ds.device_id = ?
+        ORDER BY ds.app_id`,
+    )
+      .bind(att.tenantId, att.deviceId)
+      .all<DeviceSoftwareJoinedRow>();
+
+    const rows = joined.results ?? [];
+    for (const row of rows) {
+      if (
+        (row.status === "installed" || row.status === "reboot_required") &&
+        (!row.installed_version || compareVersions(row.installed_version, row.release_version) < 0)
+      ) {
+        await this.env.DB.prepare(
+          "UPDATE device_software SET status = 'update_available', message = NULL, updated_at = ? WHERE tenant_id = ? AND device_id = ? AND app_id = ?",
+        )
+          .bind(now, att.tenantId, att.deviceId, row.app_id)
+          .run();
+        row.status = "update_available";
+        row.message = null;
+        row.updated_at = now;
+        this.broadcast(att.tenantId, { type: "software.update", software: rowToSoftwareView(row) });
+      }
+    }
+
+    const apps: SoftwareApp[] = [];
+    for (const row of rows) {
+      const definition = getSoftwareDefinition(row.app_id);
+      if (!definition) continue;
+      apps.push({
+        appId: definition.id,
+        name: definition.name,
+        version: row.release_version,
+        downloadUrl: row.download_url,
+        installerType: definition.installerType,
+        installArgs: definition.installArgs,
+        ...(definition.detectionPattern ? { detectionPattern: definition.detectionPattern } : {}),
+        ...(definition.executable ? { executable: definition.executable } : {}),
+        ...(definition.signerContains ? { signerContains: definition.signerContains } : {}),
+        sha256: row.sha256,
+      });
+    }
+
+    if (ws.readyState !== 1) return;
+    ws.send(JSON.stringify({ type: "software", apps }));
+  }
+
+  private async handleSoftwareStatus(att: AgentAttachment, msg: SoftwareStatusMessage): Promise<void> {
+    const row = await this.env.DB.prepare(
+      "SELECT * FROM device_software WHERE tenant_id = ? AND device_id = ? AND app_id = ?",
+    )
+      .bind(att.tenantId, att.deviceId, msg.appId)
+      .first<DeviceSoftwareRow>();
+    if (!row) return;
+
+    const now = isoNow();
+    let status = row.status;
+    let installed = msg.installedVersion?.trim() || row.installed_version;
+    let progress = row.progress;
+    let message = row.message;
+    let updatedAt = now;
+    const matchesTarget = msg.targetVersion === row.target_version;
+
+    switch (msg.phase) {
+      case "downloading":
+      case "verifying":
+      case "installing":
+        if (matchesTarget) {
+          status = msg.phase;
+          if (msg.progress !== undefined) progress = msg.progress;
+          if (msg.phase === "downloading") message = "Downloading installer…";
+          else if (msg.phase === "verifying") message = "Verifying installer…";
+          else {
+            message = "Installing…";
+            progress = null;
+          }
+        } else {
+          updatedAt = row.updated_at;
+        }
+        break;
+      case "failed":
+        if (matchesTarget) {
+          status = "failed";
+          message = msg.message ?? "Installation failed";
+          progress = null;
+        } else {
+          updatedAt = row.updated_at;
+        }
+        break;
+      case "installed":
+        progress = 100;
+        if (installed && compareVersions(installed, row.target_version) >= 0) {
+          status = "installed";
+          message = msg.message ?? null;
+        } else if (installed) {
+          status = "update_available";
+          message = msg.message ?? null;
+        } else {
+          updatedAt = row.updated_at;
+        }
+        break;
+      case "reboot_required":
+        status = "reboot_required";
+        progress = 100;
+        message = msg.message ?? "Reboot required to complete installation";
+        break;
+    }
+
+    await this.env.DB.prepare(
+      `UPDATE device_software
+          SET installed_version = ?, status = ?, progress = ?, message = ?, updated_at = ?
+        WHERE tenant_id = ? AND device_id = ? AND app_id = ?`,
+    )
+      .bind(installed, status, progress, message, updatedAt, att.tenantId, att.deviceId, msg.appId)
+      .run();
+
+    const fresh = await this.env.DB.prepare(
+      "SELECT * FROM device_software WHERE tenant_id = ? AND device_id = ? AND app_id = ?",
+    )
+      .bind(att.tenantId, att.deviceId, msg.appId)
+      .first<DeviceSoftwareRow>();
+    if (fresh) this.broadcast(att.tenantId, { type: "software.update", software: rowToSoftwareView(fresh) });
   }
 
   private async handleAck(row: JobRow, phase: "received" | "started", at: string, engine?: string): Promise<void> {

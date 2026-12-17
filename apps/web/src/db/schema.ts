@@ -1,6 +1,6 @@
 export * from "./auth-schema";
 
-import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /**
  * Application tables. Every row carries tenant_id, which is the Better Auth
@@ -74,6 +74,41 @@ export const jobs = sqliteTable(
   (table) => [
     index("jobs_tenant_created_idx").on(table.tenantId, table.createdAt),
     index("jobs_device_created_idx").on(table.deviceId, table.createdAt),
+  ],
+);
+
+/** Latest known release for each built-in software catalog app. */
+export const softwareReleases = sqliteTable("software_releases", {
+  appId: text("app_id").primaryKey(),
+  version: text("version").notNull(),
+  downloadUrl: text("download_url").notNull(),
+  sha256: text("sha256"),
+  updatedAt: text("updated_at").notNull(),
+});
+
+/**
+ * Desired and observed software state per device. Row existence means the app
+ * is desired (deployed) on that device; target_version follows the catalog's
+ * latest release so updates flow through the same reconciler.
+ */
+export const deviceSoftware = sqliteTable(
+  "device_software",
+  {
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    appId: text("app_id").notNull(),
+    targetVersion: text("target_version").notNull(),
+    installedVersion: text("installed_version"),
+    status: text("status").notNull().default("pending"),
+    progress: integer("progress"),
+    message: text("message"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deviceId, table.appId] }),
+    index("device_software_tenant_idx").on(table.tenantId),
+    index("device_software_device_idx").on(table.deviceId),
   ],
 );
 

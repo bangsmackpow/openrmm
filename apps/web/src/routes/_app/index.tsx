@@ -95,14 +95,16 @@ function DashboardPage() {
           <p className="mt-2.5 text-xs text-mist-500">Single workspace · role-based permissions ready</p>
         </div>
 
-        <div className="panel p-5">
+        <Link to="/software" className="panel block p-5 no-underline transition-colors hover:border-brand-400/30">
           <div className="flex items-center justify-between">
-            <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-mist-500">Next up</p>
+            <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-mist-500">Software lifecycle</p>
             <Package className="h-4 w-4 text-emerald-300" />
           </div>
-          <p className="mt-3 text-[30px] font-semibold leading-none tracking-tight text-mist-100">Software</p>
-          <p className="mt-2.5 text-xs text-mist-500">Install and update lifecycle lands next</p>
-        </div>
+          <p className="mt-3 text-[30px] font-semibold leading-none tracking-tight text-mist-100">
+            Deploy<span className="ml-2 text-base font-normal text-mist-500">+ update</span>
+          </p>
+          <p className="mt-2.5 text-xs text-mist-500">Chrome, Firefox ESR, and PowerShell 7 are ready to manage</p>
+        </Link>
       </section>
 
       <section className="grid gap-5 xl:grid-cols-[1.15fr_0.85fr]">

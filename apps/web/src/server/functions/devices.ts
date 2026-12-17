@@ -16,10 +16,7 @@ import { getDb } from "#/lib/db";
 import { requireAdmin, writeAudit } from "#/server/authz";
 import { mintRealtimeTicket, randomToken, sha256Hex } from "#/server/gateway/crypto";
 import { isoNow, rowToJobView, type JobRow } from "#/server/gateway/shared";
-
-function gatewayStub() {
-  return env.GATEWAY.get(env.GATEWAY.idFromName("global"));
-}
+import { gatewayStub } from "#/server/gateway/stub";
 
 /**
  * Origin used by machine clients (agent, installer, downloads, realtime WSS).
@@ -96,7 +93,7 @@ export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () 
   const ctx = await requireAdmin();
   const [rows, onlineIds] = await Promise.all([
     listDeviceRows(ctx.tenant.id),
-    gatewayStub().getOnlineDeviceIds(),
+    gatewayStub(env).getOnlineDeviceIds(),
   ]);
   const online = new Set(onlineIds);
   return {
@@ -110,7 +107,7 @@ export const getDashboardFn = createServerFn({ method: "GET" }).handler(async ()
   const ctx = await requireAdmin();
   const [rows, onlineIds, recentRows] = await Promise.all([
     listDeviceRows(ctx.tenant.id),
-    gatewayStub().getOnlineDeviceIds(),
+    gatewayStub(env).getOnlineDeviceIds(),
     env.DB.prepare(
       "SELECT j.*, d.name AS device_name FROM jobs j LEFT JOIN devices d ON d.id = j.device_id AND d.tenant_id = j.tenant_id WHERE j.tenant_id = ? ORDER BY j.created_at DESC LIMIT 8",
     )
@@ -180,7 +177,7 @@ export const getDeviceDetailFn = createServerFn({ method: "GET" })
     if (!row) return null;
 
     const [onlineIds, jobRows] = await Promise.all([
-      gatewayStub().getOnlineDeviceIds(),
+      gatewayStub(env).getOnlineDeviceIds(),
       env.DB.prepare("SELECT * FROM jobs WHERE tenant_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 25")
         .bind(ctx.tenant.id, data.deviceId)
         .all<JobRow>(),
@@ -232,7 +229,7 @@ export const runCommandFn = createServerFn({ method: "POST" })
 
     let delivered = false;
     try {
-      delivered = (await gatewayStub().dispatchJob(protocolJob)).delivered;
+      delivered = (await gatewayStub(env).dispatchJob(protocolJob)).delivered;
     } catch (error) {
       console.error("dispatchJob failed", error);
     }

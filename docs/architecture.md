@@ -105,25 +105,25 @@ R2, Queues, and Analytics Engine bindings are intentionally not in `wrangler.jso
 - MSI packaging for GPO/Intune deployment (the PowerShell installer is the current path).
 - Per-tenant rate limits and quotas.
 
-## Software lifecycle design (next milestone)
+## Software lifecycle (v1 implemented)
 
-Status: **design only, not implemented.** The goal is one engine for both installation and updates.
+Status: **v1 is implemented and deployed.** Built-in apps are Chrome stable (x64 MSI), Firefox ESR (x64 MSI), and PowerShell 7 (stable x64 ZIP, auto-installed on every endpoint).
 
-### Model
+### How v1 works
 
-- **Catalog recipe** (app + channel + platform/arch): artifact location, SHA-256, vendor signature policy, silent install/update/uninstall args, detection rule, version source, running-process/close behavior, reboot requirement, provenance (`rmm` or `self`).
-- **Desired-state policy:** target devices/groups → app + channel + `latest_approved` or pinned version + update mode + schedule/ring/concurrency. RMM-installed apps are owned and reconciled; pre-existing installations are untouched unless “manage existing” is selected.
-- **Reconciler:** agent software manager compares detected version with desired version. Missing → install; older than desired → update; removed/downgraded while managed → restore. Updates are just a newer approved version in the same policy.
-- **Self-updating apps:** explicit `app_managed` mode (Chrome/Google Update, Firefox maintenance service, ArtCraft Launcher) where RMM verifies minimum version and relies on/triggers the vendor updater. Do not run RMM and app updaters blindly against the same install.
-- **Artifacts:** stored in R2/CDN with immutable content hashes. Agent downloads directly from CDN with resume/range support and bounded concurrency, not through the gateway or Durable Object. If an app was not downloaded from RMM, verify the vendor signature before install.
-- **PowerShell 7:** treated as an RMM-managed prerequisite package, installed system-wide via the signed MSI and kept updated through the same engine. The agent keeps working on 5.1 if 7 is unavailable.
+- **Catalog:** static definitions in `apps/web/src/server/software/catalog.ts` plus latest releases in `software_releases`. Vendor feeds are refreshed on the Software page and by a Worker cron every six hours: Chrome versionhistory API, Mozilla `firefox_versions.json` + `firefox-esr-msi-latest-ssl` redirect, GitHub latest PowerShell release.
+- **Desired state:** `device_software` rows mean “this app is deployed to this device at its latest catalog version.” Deploying to a device or all devices upserts rows and calls the Gateway DO `refreshAllSoftware()`; on every agent `hello` the DO ensures PowerShell 7 is desired, retargets all rows to latest releases, and pushes a `{type:"software", apps:[…]}` manifest.
+- **Agent reconcile:** Go `internal/software` manager detects versions (MSI uninstall registry for Chrome/Firefox, versioned app pointer for PowerShell 7), compares numerically, and if missing/older: downloads directly from the vendor over HTTPS (800 MiB cap), verifies integrity, silently installs with `msiexec /qn /norestart` (retries 1618), re-detects, and reports phases back via `software_status`. Failures cool down for 10 minutes/reconnect; there are no automatic reboots. Non-elevated agents fail fast with a clear message.
+- **Integrity:** MSI installers require a valid Authenticode signature whose subject contains the publisher (`Google LLC`, `Mozilla Corporation`). PowerShell 7 ZIP entries are extracted to `C:\Program Files\OpenRMM\apps\powershell7\<version>`, the extracted `pwsh.exe` must have a valid `Microsoft Corporation` Authenticode signature, and the ZIP SHA-256 is checked when the release publishes one. The pointer file `current.json` activates the version atomically. The executor prefers this managed `pwsh` and falls back to system `pwsh` then 5.1.
+- **UI:** Software page shows catalog cards with latest versions, deployment target selector, per-device status/progress/errors, and live updates through the gateway WebSocket `software.update` events (plus polling fallback).
 
-### Open items
+### Not in v1 (later increments)
 
+- Uninstall, version pinning/rollback, groups/policies/maintenance windows, rings, concurrency limits, R2-mirrored artifacts, custom MSI/EXE uploads.
+- No old PowerShell version cleanup yet (old extracted directories remain on disk).
+- Self-updating app mode (`app_managed`) is not implemented; RMM-managed installs are assumed for all three built-ins.
 - ArtCraft distribution details are deferred: public ArtCraft suite vs Launcher vs individual MSI; which apps; signing; mirroring permission; whether the Launcher should own updates.
-- Default channels proposed: Chrome Enterprise stable; Firefox ESR. x64 first, ARM64 later.
-- Update defaults proposed: auto-update RMM-managed apps to latest approved; no forced browser close or automatic reboot initially; rings/pinning added when needed; rollback is best-effort (vendors often do not support downgrades).
-- Custom MSI/EXE upload with admin-supplied recipe comes after built-in apps. winget/Chocolatey adapters are possible for the long tail, not the foundation.
+- winget/Chocolatey adapters remain options for the long tail, not the foundation.
 
 ## Windows event profile (planned)
 

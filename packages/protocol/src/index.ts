@@ -44,6 +44,55 @@ export const protocolJobSchema = z.object({
 });
 export type ProtocolJob = z.infer<typeof protocolJobSchema>;
 
+/** Software desired-state entries pushed from the gateway to an agent. */
+export const softwareAppSchema = z.object({
+  appId: z.string().min(1),
+  name: z.string().min(1),
+  version: z.string().min(1),
+  downloadUrl: z.string().url(),
+  installerType: z.enum(["msi", "zip"]),
+  installArgs: z.string().default(""),
+  detectionPattern: z.string().optional(),
+  executable: z.string().optional(),
+  signerContains: z.string().optional(),
+  sha256: z
+    .string()
+    .regex(/^[0-9a-fA-F]{64}$/, "expected a hex SHA-256")
+    .nullable()
+    .optional(),
+});
+export type SoftwareApp = z.infer<typeof softwareAppSchema>;
+
+export const softwarePhaseSchema = z.enum([
+  "downloading",
+  "verifying",
+  "installing",
+  "installed",
+  "failed",
+  "reboot_required",
+]);
+export type SoftwarePhase = z.infer<typeof softwarePhaseSchema>;
+
+export const softwareStatusSchema = z.object({
+  appId: z.string().min(1),
+  targetVersion: z.string().min(1),
+  phase: softwarePhaseSchema,
+  installedVersion: z.string().optional(),
+  progress: z.number().int().min(0).max(100).optional(),
+  message: z.string().optional(),
+});
+
+export const softwareMessageSchema = z.object({
+  type: z.literal("software"),
+  apps: z.array(softwareAppSchema),
+});
+
+export const softwareStatusMessageSchema = z.object({
+  type: z.literal("software_status"),
+  ...softwareStatusSchema.shape,
+});
+export type SoftwareStatusMessage = z.infer<typeof softwareStatusMessageSchema>;
+
 export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("job"),
@@ -54,6 +103,7 @@ export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("ping"),
     at: z.string(),
   }),
+  softwareMessageSchema,
 ]);
 export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
 
@@ -110,6 +160,7 @@ export const agentToServerMessageSchema = z.discriminatedUnion("type", [
   agentAckMessageSchema,
   agentOutputMessageSchema,
   agentExitMessageSchema,
+  softwareStatusMessageSchema,
 ]);
 export type AgentToServerMessage = z.infer<typeof agentToServerMessageSchema>;
 
@@ -137,6 +188,20 @@ export const jobViewSchema = z.object({
 });
 export type JobView = z.infer<typeof jobViewSchema>;
 
+/** One device's desired/observed state for a catalog application. */
+export const softwareViewSchema = z.object({
+  tenantId: z.string(),
+  deviceId: z.string(),
+  appId: z.string(),
+  targetVersion: z.string(),
+  installedVersion: z.string().nullable(),
+  status: z.string(),
+  progress: z.number().int().nullable(),
+  message: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type SoftwareView = z.infer<typeof softwareViewSchema>;
+
 /** Messages pushed from the gateway Durable Object to console websockets. */
 export const gatewayEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("job.update"), job: jobViewSchema }),
@@ -155,6 +220,7 @@ export const gatewayEventSchema = z.discriminatedUnion("type", [
     online: z.boolean(),
     at: z.string(),
   }),
+  z.object({ type: z.literal("software.update"), software: softwareViewSchema }),
 ]);
 export type GatewayEvent = z.infer<typeof gatewayEventSchema>;
 

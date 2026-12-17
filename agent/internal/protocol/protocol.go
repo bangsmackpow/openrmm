@@ -45,6 +45,35 @@ type HelloMessage struct {
 	Capabilities    Capabilities `json:"capabilities"`
 }
 
+// SoftwareApp is a desired application release pushed from the gateway.
+type SoftwareApp struct {
+	AppID            string `json:"appId"`
+	Name             string `json:"name"`
+	Version          string `json:"version"`
+	DownloadURL      string `json:"downloadUrl"`
+	InstallerType    string `json:"installerType"`
+	InstallArgs      string `json:"installArgs"`
+	DetectionPattern string `json:"detectionPattern,omitempty"`
+	Executable       string `json:"executable,omitempty"`
+	SignerContains   string `json:"signerContains,omitempty"`
+	SHA256           string `json:"sha256,omitempty"`
+}
+
+type SoftwareMessage struct {
+	Type string        `json:"type"`
+	Apps []SoftwareApp `json:"apps"`
+}
+
+type SoftwareStatusMessage struct {
+	Type             string `json:"type"`
+	AppID            string `json:"appId"`
+	TargetVersion    string `json:"targetVersion"`
+	Phase            string `json:"phase"`
+	InstalledVersion string `json:"installedVersion,omitempty"`
+	Progress         int    `json:"progress,omitempty"`
+	Message          string `json:"message,omitempty"`
+}
+
 type AckMessage struct {
 	Type   string `json:"type"`
 	JobID  string `json:"jobId"`

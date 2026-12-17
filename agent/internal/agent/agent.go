@@ -17,6 +17,7 @@ import (
 
 	"builtnetwork.com/rmm/agent/internal/executor"
 	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetwork.com/rmm/agent/internal/software"
 	"builtnetwork.com/rmm/agent/internal/state"
 )
 
@@ -46,22 +47,27 @@ type Client struct {
 
 	seenMu sync.Mutex
 	seen   map[string]time.Time
+
+	software *software.Manager
 }
 
 func NewClient(identity state.Identity, logger *slog.Logger) *Client {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Client{
+	client := &Client{
 		identity:     identity,
 		capabilities: executor.DetectCapabilities(),
 		executor:     executor.New(),
 		logger:       logger.With("deviceId", identity.DeviceID),
 		seen:         make(map[string]time.Time),
 	}
+	client.software = software.New(client.send, logger.With("component", "software"))
+	return client
 }
 
 func (c *Client) Run(ctx context.Context) error {
+	go c.software.Run(ctx)
 	backoff := 250 * time.Millisecond
 	for {
 		if ctx.Err() != nil {
@@ -193,6 +199,13 @@ func (c *Client) runConnection(ctx context.Context) error {
 				continue
 			}
 			c.handleJob(sessionCtx, msg.Job)
+		case "software":
+			var msg protocol.SoftwareMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed software desired state", "error", err)
+				continue
+			}
+			c.software.SetDesired(msg.Apps)
 		case "ping":
 			// Server application-level ping: the WebSocket pong is enough, nothing to do.
 		default:
