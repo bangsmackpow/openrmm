@@ -386,7 +386,9 @@ async function main() {
       });
     });
     assert.equal(greeting, "RFB 003.008\n");
-    await page.getByRole("button", { name: /End session|Close/ }).click();
+    // Use a DOM click: the earlier govnc:// auto-launch attempt can leave the
+    // headless browser's mouse input attached to its external-protocol prompt.
+    await page.evaluate(() => document.querySelector('[data-testid="remote-close"]')?.click());
     await page.getByText("On-demand VNC session").waitFor({ state: "detached", timeout: 10_000 });
     console.log("   Remote session started on demand, relayed RFB through the RemoteSession DO, and ended cleanly.");
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-devices-remote.png"), fullPage: true });

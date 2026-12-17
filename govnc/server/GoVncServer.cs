@@ -119,6 +119,7 @@ namespace GoVnc.Server
 
         public void Run()
         {
+            DesktopSwitcher.EnsureActiveDesktop(true);
             Rectangle virtualScreen = SystemInformation.VirtualScreen;
             if (virtualScreen.Width <= 0 || virtualScreen.Height <= 0 || virtualScreen.Width > 8192 || virtualScreen.Height > 8192)
             {
@@ -218,47 +219,59 @@ namespace GoVnc.Server
                     break;
                 }
 
-                // Apply clipboard text received from the viewer.
-                byte[] clipBytes;
-                while (clientClipboard.TryDequeue(out clipBytes))
+                DesktopSwitcher.EnsureActiveDesktop();
+                bool secureDesktop = DesktopSwitcher.IsSecureDesktop();
+
+                // Clipboard is disabled while the Winlogon/UAC secure desktop is
+                // active so lock-screen credentials can never enter clipboard sync.
+                if (!secureDesktop)
                 {
+                    byte[] clipBytes;
+                    while (clientClipboard.TryDequeue(out clipBytes))
+                    {
+                        try
+                        {
+                            string text = Encoding.GetEncoding("ISO-8859-1").GetString(clipBytes);
+                            if (text.Length > 0)
+                            {
+                                Clipboard.SetText(text);
+                                lastClipboard = text;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Write("clipboard set failed: " + ex.Message);
+                        }
+                    }
+
                     try
                     {
-                        string text = Encoding.GetEncoding("ISO-8859-1").GetString(clipBytes);
-                        if (text.Length > 0)
+                        string currentClip = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+                        if (currentClip != null && currentClip.Length > 0 && currentClip != lastClipboard)
                         {
-                            Clipboard.SetText(text);
-                            lastClipboard = text;
+                            lastClipboard = currentClip;
+                            byte[] textBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(currentClip);
+                            int sendLength = Math.Min(textBytes.Length, 256 * 1024);
+                            byte[] header = new byte[8];
+                            header[0] = 3; // ServerCutText
+                            WriteU32(header, 4, (uint)sendLength);
+                            Write(header);
+                            if (sendLength > 0)
+                            {
+                                byte[] body = new byte[sendLength];
+                                Buffer.BlockCopy(textBytes, 0, body, 0, sendLength);
+                                Write(body);
+                            }
                         }
                     }
-                    catch (Exception ex)
-                    {
-                        Log.Write("clipboard set failed: " + ex.Message);
-                    }
+                    catch (Exception) { }
                 }
-
-                // Send local clipboard changes to the viewer.
-                try
+                else
                 {
-                    string currentClip = Clipboard.ContainsText() ? Clipboard.GetText() : null;
-                    if (currentClip != null && currentClip.Length > 0 && currentClip != lastClipboard)
-                    {
-                        lastClipboard = currentClip;
-                        byte[] textBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(currentClip);
-                        int sendLength = Math.Min(textBytes.Length, 256 * 1024);
-                        byte[] header = new byte[8];
-                        header[0] = 3; // ServerCutText
-                        WriteU32(header, 4, (uint)sendLength);
-                        Write(header);
-                        if (sendLength > 0)
-                        {
-                            byte[] body = new byte[sendLength];
-                            Buffer.BlockCopy(textBytes, 0, body, 0, sendLength);
-                            Write(body);
-                        }
-                    }
+                    byte[] ignored;
+                    while (clientClipboard.TryDequeue(out ignored)) { }
+                    lastClipboard = null;
                 }
-                catch (Exception) { }
 
                 bool full;
                 int rx, ry, rw, rh;
@@ -389,37 +402,46 @@ namespace GoVnc.Server
 
         private byte[] CaptureScreen()
         {
-            try
+            DesktopSwitcher.EnsureActiveDesktop();
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                using (Bitmap bitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb))
+                try
                 {
-                    using (Graphics graphics = Graphics.FromImage(bitmap))
+                    using (Bitmap bitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb))
                     {
-                        graphics.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
-                    }
-                    BitmapData data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-                    try
-                    {
-                        int rowBytes = width * 4;
-                        byte[] pixels = new byte[rowBytes * height];
-                        for (int y = 0; y < height; y++)
+                        using (Graphics graphics = Graphics.FromImage(bitmap))
                         {
-                            IntPtr rowPtr = new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride);
-                            Marshal.Copy(rowPtr, pixels, y * rowBytes, rowBytes);
+                            graphics.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
                         }
-                        return pixels;
+                        BitmapData data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                        try
+                        {
+                            int rowBytes = width * 4;
+                            byte[] pixels = new byte[rowBytes * height];
+                            for (int y = 0; y < height; y++)
+                            {
+                                IntPtr rowPtr = new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride);
+                                Marshal.Copy(rowPtr, pixels, y * rowBytes, rowBytes);
+                            }
+                            return pixels;
+                        }
+                        finally
+                        {
+                            bitmap.UnlockBits(data);
+                        }
                     }
-                    finally
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("capture attempt " + (attempt + 1) + " failed: " + ex.Message);
+                    if (attempt == 0)
                     {
-                        bitmap.UnlockBits(data);
+                        DesktopSwitcher.EnsureActiveDesktop(true);
+                        Thread.Sleep(100);
                     }
                 }
             }
-            catch (Exception ex)
-            {
-                Log.Write("capture failed: " + ex.Message);
-                return null;
-            }
+            return null;
         }
 
         private void SendFullUpdate(byte[] current)
@@ -539,6 +561,75 @@ namespace GoVnc.Server
         }
     }
 
+    /// <summary>
+    /// Follows the session's current input desktop (Default or Winlogon/UAC).
+    /// GoVNCServer is launched in the active session with a SYSTEM token so it
+    /// can capture and inject input on the lock screen as well as the user desktop.
+    /// </summary>
+    internal static class DesktopSwitcher
+    {
+        private const uint DESKTOP_ALL = 0x01FF;
+        private const int UOI_NAME = 2;
+
+        [ThreadStatic]
+        private static string currentDesktopName;
+        [ThreadStatic]
+        private static DateTime lastCheck;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint desiredAccess);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetThreadDesktop(IntPtr desktop);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool CloseDesktop(IntPtr desktop);
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool GetUserObjectInformation(IntPtr hObj, int nIndex, StringBuilder pvInfo, int nLength, out int lpnLengthNeeded);
+
+        public static bool IsSecureDesktop()
+        {
+            string name = currentDesktopName ?? "";
+            return name.Length > 0 && !string.Equals(name, "Default", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static void EnsureActiveDesktop(bool force = false)
+        {
+            try
+            {
+                DateTime now = DateTime.UtcNow;
+                if (!force && (now - lastCheck).TotalMilliseconds < 250) return;
+                lastCheck = now;
+                IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_ALL);
+                if (desktop == IntPtr.Zero) return;
+                string name = "";
+                try
+                {
+                    StringBuilder builder = new StringBuilder(256);
+                    int needed;
+                    if (GetUserObjectInformation(desktop, UOI_NAME, builder, builder.Capacity * 2, out needed))
+                    {
+                        name = builder.ToString();
+                    }
+                    if (name.Length > 0 && !string.Equals(name, currentDesktopName ?? "", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (SetThreadDesktop(desktop))
+                        {
+                            currentDesktopName = name;
+                            Log.Write("input desktop: " + name);
+                        }
+                    }
+                }
+                finally
+                {
+                    CloseDesktop(desktop);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("desktop switch failed: " + ex.Message);
+            }
+        }
+    }
+
     internal static class NativeInput
     {
         private const int SM_XVIRTUALSCREEN = 76;
@@ -583,6 +674,7 @@ namespace GoVnc.Server
 
         public static void PointerEvent(byte mask, int x, int y)
         {
+            DesktopSwitcher.EnsureActiveDesktop();
             int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
             int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
             int width = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
@@ -614,6 +706,7 @@ namespace GoVnc.Server
 
         public static void KeyEvent(bool down, uint keysym)
         {
+            DesktopSwitcher.EnsureActiveDesktop();
             int vk;
             bool extended;
             bool needShift = false;

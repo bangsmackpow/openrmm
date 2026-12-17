@@ -179,6 +179,9 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 		_ = handle.wait()
 	case <-handle.done():
 		logger.Info("remote VNC server exited", "error", handle.waitErr)
+		if handle.waitErr != nil && ctx.Err() == nil && m.onStatus != nil {
+			m.onStatus(statusFailed, session.ID, truncate("GoVNCServer exited: "+handle.waitErr.Error(), 300))
+		}
 	}
 }
 

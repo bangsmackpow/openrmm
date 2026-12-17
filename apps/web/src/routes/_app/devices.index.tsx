@@ -290,22 +290,26 @@ function DevicesPage() {
 
   async function endRemoteSession(closeAfter: boolean) {
     if (!remoteSession) return;
+    const sessionId = remoteSession.sessionId;
     setRemoteEnding(true);
+    if (closeAfter) {
+      // Close the dialog immediately; ending the relay is a best-effort RPC.
+      setRemoteSession(null);
+      setRemoteStatus(null);
+    }
     try {
-      await endRemoteSessionFn({ data: { sessionId: remoteSession.sessionId } });
-      setRemoteStatus((previous) =>
-        previous
-          ? { ...previous, status: "ended", viewerConnected: false, serverConnected: false }
-          : previous,
-      );
+      await endRemoteSessionFn({ data: { sessionId } });
+      if (!closeAfter) {
+        setRemoteStatus((previous) =>
+          previous
+            ? { ...previous, status: "ended", viewerConnected: false, serverConnected: false }
+            : previous,
+        );
+      }
     } catch (cause) {
       setRemoteError(friendlyError(cause));
     } finally {
       setRemoteEnding(false);
-      if (closeAfter) {
-        setRemoteSession(null);
-        setRemoteStatus(null);
-      }
     }
   }
 
@@ -783,8 +787,16 @@ function DevicesPage() {
                 </button>
                 <button
                   type="button"
+                  data-testid="remote-close"
                   className="btn btn-sm text-red-200"
-                  onClick={() => void endRemoteSession(true)}
+                  onClick={() => {
+                    if (ended) {
+                      setRemoteSession(null);
+                      setRemoteStatus(null);
+                    } else {
+                      void endRemoteSession(true);
+                    }
+                  }}
                   disabled={remoteEnding}
                 >
                   {remoteEnding ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}

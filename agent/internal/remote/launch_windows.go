@@ -46,11 +46,65 @@ func launchProcess(exePath string, extraEnv []string, workDir string, serviceMod
 	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &currentSession); err != nil {
 		currentSession = 0
 	}
-	activeSession := windows.WTSGetActiveConsoleSessionId()
+	activeSession := chooseActiveSession()
 	if !serviceMode || currentSession == activeSession {
 		return launchDirect(exePath, extraEnv, workDir)
 	}
 	return launchInActiveSession(exePath, extraEnv, workDir, activeSession)
+}
+
+var wtsQuerySessionInformationW = windows.NewLazySystemDLL("wtsapi32.dll").NewProc("WTSQuerySessionInformationW")
+
+func sessionUsername(sessionID uint32) string {
+	var buffer *uint16
+	var bytes uint32
+	result, _, _ := wtsQuerySessionInformationW.Call(
+		0, // WTS_CURRENT_SERVER_HANDLE
+		uintptr(sessionID),
+		5, // WTSUserName
+		uintptr(unsafe.Pointer(&buffer)),
+		uintptr(unsafe.Pointer(&bytes)),
+	)
+	if result == 0 || buffer == nil || bytes < 2 {
+		return ""
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(buffer)))
+	return windows.UTF16PtrToString(buffer)
+}
+
+// chooseActiveSession prefers the active console session when a user is
+// logged on there; for RDP-only servers it falls back to an active session
+// with a logged-on user, and otherwise returns the console session (logon screen).
+func chooseActiveSession() uint32 {
+	console := windows.WTSGetActiveConsoleSessionId()
+	var info *windows.WTS_SESSION_INFO
+	var count uint32
+	if err := windows.WTSEnumerateSessions(0, 0, 1, &info, &count); err != nil || info == nil {
+		return console
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(info)))
+	size := unsafe.Sizeof(windows.WTS_SESSION_INFO{})
+	var activeWithUser uint32
+	for idx := uint32(0); idx < count; idx++ {
+		session := (*windows.WTS_SESSION_INFO)(unsafe.Add(unsafe.Pointer(info), uintptr(idx)*size))
+		if session.State != windows.WTSActive || session.SessionID == 0 {
+			continue
+		}
+		user := sessionUsername(session.SessionID)
+		if user == "" {
+			continue
+		}
+		if session.SessionID == console {
+			return console
+		}
+		if activeWithUser == 0 {
+			activeWithUser = session.SessionID
+		}
+	}
+	if activeWithUser != 0 {
+		return activeWithUser
+	}
+	return console
 }
 
 func launchDirect(exePath string, extraEnv []string, workDir string) (*processHandle, error) {
@@ -78,24 +132,14 @@ func launchDirect(exePath string, extraEnv []string, workDir string) (*processHa
 
 func launchInActiveSession(exePath string, extraEnv []string, workDir string, sessionID uint32) (*processHandle, error) {
 	if sessionID == 0xffffffff {
-		return nil, errors.New("no active interactive Windows session is logged on")
+		return nil, errors.New("no active Windows session is available for remote desktop")
 	}
-	var userToken windows.Token
-	if err := windows.WTSQueryUserToken(sessionID, &userToken); err != nil {
-		return nil, fmt.Errorf("no logged-on user session available for remote desktop (session %d): %w", sessionID, err)
-	}
-	defer userToken.Close()
-
-	var primary windows.Token
-	if err := windows.DuplicateTokenEx(
-		userToken,
-		windows.MAXIMUM_ALLOWED,
-		nil,
-		2, // SecurityImpersonation
-		1, // TokenPrimary
-		&primary,
-	); err != nil {
-		return nil, fmt.Errorf("duplicate user token: %w", err)
+	// Launch with a SYSTEM token from the active session's winlogon.exe so the
+	// server can capture and inject input on both the user's desktop and the
+	// Winlogon/UAC secure desktop (lock screen and sign-in).
+	primary, err := findSystemTokenInSession(sessionID)
+	if err != nil {
+		return nil, err
 	}
 	defer primary.Close()
 
@@ -168,6 +212,91 @@ func launchInActiveSession(exePath string, extraEnv []string, workDir string, se
 		return windows.TerminateProcess(info.Process, 1)
 	}
 	return handle, nil
+}
+
+func enablePrivilege(name string) {
+	process, err := windows.GetCurrentProcess()
+	if err != nil {
+		return
+	}
+	var token windows.Token
+	if err := windows.OpenProcessToken(process, windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
+		return
+	}
+	defer token.Close()
+	var luid windows.LUID
+	namePtr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return
+	}
+	if err := windows.LookupPrivilegeValue(nil, namePtr, &luid); err != nil {
+		return
+	}
+	var privileges windows.Tokenprivileges
+	privileges.PrivilegeCount = 1
+	privileges.Privileges[0].Luid = luid
+	privileges.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+	_ = windows.AdjustTokenPrivileges(token, false, &privileges, uint32(unsafe.Sizeof(privileges)), nil, nil)
+}
+
+// findSystemTokenInSession duplicates a primary token from the winlogon.exe
+// process running in the active console session. LocalSystem services can use
+// this to start a process in that session with secure-desktop access.
+func findSystemTokenInSession(sessionID uint32) (windows.Token, error) {
+	enablePrivilege("SeDebugPrivilege")
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return 0, fmt.Errorf("enumerate processes: %w", err)
+	}
+	defer windows.CloseHandle(snapshot)
+
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	var lastErr error
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		exe := windows.UTF16ToString(entry.ExeFile[:])
+		if !strings.EqualFold(exe, "winlogon.exe") {
+			continue
+		}
+		var processSession uint32
+		if windows.ProcessIdToSessionId(entry.ProcessID, &processSession) != nil || processSession != sessionID {
+			continue
+		}
+		var process windows.Handle
+		process, lastErr = windows.OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, entry.ProcessID)
+		if lastErr != nil {
+			process, lastErr = windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION, false, entry.ProcessID)
+		}
+		if lastErr != nil {
+			continue
+		}
+		var rawToken windows.Token
+		openErr := windows.OpenProcessToken(process, windows.TOKEN_DUPLICATE|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_QUERY, &rawToken)
+		_ = windows.CloseHandle(process)
+		if openErr != nil {
+			lastErr = openErr
+			continue
+		}
+		var primary windows.Token
+		dupErr := windows.DuplicateTokenEx(
+			rawToken,
+			windows.MAXIMUM_ALLOWED,
+			nil,
+			2, // SecurityImpersonation
+			1, // TokenPrimary
+			&primary,
+		)
+		rawToken.Close()
+		if dupErr != nil {
+			lastErr = dupErr
+			continue
+		}
+		return primary, nil
+	}
+	if lastErr != nil {
+		return 0, fmt.Errorf("open winlogon SYSTEM token in session %d: %w", sessionID, lastErr)
+	}
+	return 0, fmt.Errorf("no winlogon process found in active session %d", sessionID)
 }
 
 func readEnvBlock(block *uint16) []string {
