@@ -22,7 +22,7 @@ import (
 	"builtnetwork.com/rmm/agent/internal/telemetry"
 )
 
-const AgentVersion = "0.3.0"
+const AgentVersion = "0.4.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -210,6 +210,13 @@ func (c *Client) runConnection(ctx context.Context) error {
 				continue
 			}
 			c.software.SetDesired(msg.Apps)
+		case "monitoring_policy":
+			var msg protocol.MonitoringPolicyMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed monitoring policy", "error", err)
+				continue
+			}
+			c.telemetry.SetPolicy(msg.Policy)
 		case "ping":
 			// Server application-level ping: the WebSocket pong is enough, nothing to do.
 		default:

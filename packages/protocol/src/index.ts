@@ -93,6 +93,45 @@ export const softwareStatusMessageSchema = z.object({
 });
 export type SoftwareStatusMessage = z.infer<typeof softwareStatusMessageSchema>;
 
+/** Monitoring thresholds and collection settings pushed from the server. */
+export const monitoringPolicySchema = z.object({
+  revision: z.number().int().positive(),
+  cpuPercent: z.number().min(1).max(100),
+  memoryPercent: z.number().min(1).max(100),
+  streakSamples: z.number().int().min(1).max(60),
+  diskFreePercent: z.number().min(0).max(100),
+  diskFreeBytes: z.number().int().nonnegative(),
+  collectSystemEvents: z.boolean(),
+  collectApplicationEvents: z.boolean(),
+  collectSecurityEvents: z.boolean(),
+  collectDefenderEvents: z.boolean(),
+  collectionIntervalSeconds: z.number().int().min(30).max(300),
+  rollupIntervalSeconds: z.number().int().min(60).max(3600),
+});
+export type MonitoringPolicy = z.infer<typeof monitoringPolicySchema>;
+
+/** Defaults shared by the server and a newly started agent. */
+export const DEFAULT_MONITORING_POLICY: MonitoringPolicy = {
+  revision: 1,
+  cpuPercent: 90,
+  memoryPercent: 95,
+  streakSamples: 3,
+  diskFreePercent: 10,
+  diskFreeBytes: 5 * 1024 ** 3,
+  collectSystemEvents: true,
+  collectApplicationEvents: true,
+  collectSecurityEvents: true,
+  collectDefenderEvents: true,
+  collectionIntervalSeconds: 60,
+  rollupIntervalSeconds: 300,
+};
+
+export const monitoringPolicyMessageSchema = z.object({
+  type: z.literal("monitoring_policy"),
+  policy: monitoringPolicySchema,
+});
+export type MonitoringPolicyMessage = z.infer<typeof monitoringPolicyMessageSchema>;
+
 export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("job"),
@@ -104,6 +143,7 @@ export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
     at: z.string(),
   }),
   softwareMessageSchema,
+  monitoringPolicyMessageSchema,
 ]);
 export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
 
@@ -272,9 +312,48 @@ export const telemetryEventSchema = z.object({
 });
 export type TelemetryEvent = z.infer<typeof telemetryEventSchema>;
 
+export const telemetryDiskRollupSchema = z.object({
+  mount: z.string().min(1).max(32),
+  totalBytes: z.number().int().nonnegative(),
+  freeBytesMin: z.number().int().nonnegative(),
+});
+export type TelemetryDiskRollup = z.infer<typeof telemetryDiskRollupSchema>;
+
+export const telemetryRollupSchema = z.object({
+  bucketStart: z.string().min(1),
+  samples: z.number().int().positive(),
+  cpuAvg: z.number().min(0).max(100),
+  cpuMin: z.number().min(0).max(100),
+  cpuMax: z.number().min(0).max(100),
+  memoryUsedAvgPercent: z.number().min(0).max(100),
+  memoryUsedMaxPercent: z.number().min(0).max(100),
+  disks: z.array(telemetryDiskRollupSchema).max(64),
+});
+export type TelemetryRollup = z.infer<typeof telemetryRollupSchema>;
+
+export const telemetryEvidenceSchema = z.object({
+  metrics: z.array(telemetryMetricSchema).max(30),
+  events: z.array(telemetryEventSchema).max(20),
+});
+export type TelemetryEvidence = z.infer<typeof telemetryEvidenceSchema>;
+
+/** A local alert state transition produced by an edge-evaluating agent. */
+export const telemetryTransitionSchema = z.object({
+  ts: z.string().min(1),
+  ruleKey: z.string().min(1).max(128),
+  status: z.enum(["open", "resolved"]),
+  detail: z.string().max(2000),
+  evidence: telemetryEvidenceSchema.optional(),
+});
+export type TelemetryTransition = z.infer<typeof telemetryTransitionSchema>;
+
 export const telemetryRequestSchema = z.object({
   metrics: z.array(telemetryMetricSchema).max(180).default([]),
   events: z.array(telemetryEventSchema).max(500).default([]),
+  rollups: z.array(telemetryRollupSchema).max(24).default([]),
+  transitions: z.array(telemetryTransitionSchema).max(64).default([]),
+  // Present from agents that evaluate metric thresholds locally (v0.4.0+).
+  policyRevision: z.number().int().positive().optional(),
 });
 export type TelemetryRequest = z.infer<typeof telemetryRequestSchema>;
 

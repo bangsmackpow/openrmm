@@ -15,6 +15,6 @@ func collectMetricSample(*cpuSampler) (protocol.MetricSample, error) {
 	return protocol.MetricSample{}, errors.New("telemetry collection is only supported on Windows agents")
 }
 
-func collectEvents(context.Context) ([]protocol.EventRecord, error) {
+func collectEvents(context.Context, protocol.MonitoringPolicy) ([]protocol.EventRecord, error) {
 	return nil, nil
 }

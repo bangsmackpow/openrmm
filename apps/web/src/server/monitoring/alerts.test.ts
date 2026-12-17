@@ -1,6 +1,6 @@
 import type { TelemetryEvent } from "@rmm/protocol";
 import { describe, expect, it } from "vitest";
-import { eventAlertRule } from "./alerts";
+import { eventAlertRule, metricTransitionRule } from "./alerts";
 
 const base: TelemetryEvent = {
   ts: "2026-12-17T12:00:00.000Z",
@@ -10,6 +10,26 @@ const base: TelemetryEvent = {
   level: 2,
   recordId: 1,
 };
+
+describe("metricTransitionRule", () => {
+  it("maps allowed edge rule keys and rejects unknown or malformed keys", () => {
+    expect(metricTransitionRule("cpu_high")).toEqual({
+      severity: "warning",
+      title: "Sustained high CPU usage",
+    });
+    expect(metricTransitionRule("memory_high")).toEqual({
+      severity: "warning",
+      title: "Sustained high memory usage",
+    });
+    expect(metricTransitionRule("disk_low:D:")).toEqual({
+      severity: "warning",
+      title: "Low disk space on D:",
+    });
+    expect(metricTransitionRule("disk_low:")).toBeNull();
+    expect(metricTransitionRule(`disk_low:${"x".repeat(33)}`)).toBeNull();
+    expect(metricTransitionRule("hardware_fatal")).toBeNull();
+  });
+});
 
 describe("eventAlertRule", () => {
   it("collapses the unexpected shutdown trio into one alert rule", () => {

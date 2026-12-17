@@ -64,6 +64,28 @@ type SoftwareMessage struct {
 	Apps []SoftwareApp `json:"apps"`
 }
 
+// MonitoringPolicy is pushed by the server and controls local edge detection,
+// event collection, and upload cadence.
+type MonitoringPolicy struct {
+	Revision                 int     `json:"revision"`
+	CPUPercent               float64 `json:"cpuPercent"`
+	MemoryPercent            float64 `json:"memoryPercent"`
+	StreakSamples            int     `json:"streakSamples"`
+	DiskFreePercent          float64 `json:"diskFreePercent"`
+	DiskFreeBytes            uint64  `json:"diskFreeBytes"`
+	CollectSystemEvents      bool    `json:"collectSystemEvents"`
+	CollectApplicationEvents bool    `json:"collectApplicationEvents"`
+	CollectSecurityEvents    bool    `json:"collectSecurityEvents"`
+	CollectDefenderEvents    bool    `json:"collectDefenderEvents"`
+	CollectionIntervalSecs   int     `json:"collectionIntervalSeconds"`
+	RollupIntervalSecs       int     `json:"rollupIntervalSeconds"`
+}
+
+type MonitoringPolicyMessage struct {
+	Type   string           `json:"type"`
+	Policy MonitoringPolicy `json:"policy"`
+}
+
 type SoftwareStatusMessage struct {
 	Type             string `json:"type"`
 	AppID            string `json:"appId"`
@@ -98,9 +120,44 @@ type EventRecord struct {
 	Message  string `json:"message,omitempty"`
 }
 
-type TelemetryBatch struct {
+type DiskRollup struct {
+	Mount        string `json:"mount"`
+	TotalBytes   uint64 `json:"totalBytes"`
+	FreeBytesMin uint64 `json:"freeBytesMin"`
+}
+
+type MetricRollup struct {
+	BucketStart          string       `json:"bucketStart"`
+	Samples              int          `json:"samples"`
+	CPUAvg               float64      `json:"cpuAvg"`
+	CPUMin               float64      `json:"cpuMin"`
+	CPUMax               float64      `json:"cpuMax"`
+	MemoryUsedAvgPercent float64      `json:"memoryUsedAvgPercent"`
+	MemoryUsedMaxPercent float64      `json:"memoryUsedMaxPercent"`
+	Disks                []DiskRollup `json:"disks"`
+}
+
+type TransitionEvidence struct {
 	Metrics []MetricSample `json:"metrics"`
 	Events  []EventRecord  `json:"events"`
+}
+
+// AlertTransition is an edge-evaluated metric rule state change. The server
+// still owns the alert record, dedupe, notifications, and resolution.
+type AlertTransition struct {
+	TS       string              `json:"ts"`
+	RuleKey  string              `json:"ruleKey"`
+	Status   string              `json:"status"`
+	Detail   string              `json:"detail"`
+	Evidence *TransitionEvidence `json:"evidence,omitempty"`
+}
+
+type TelemetryBatch struct {
+	Metrics        []MetricSample    `json:"metrics"`
+	Events         []EventRecord     `json:"events"`
+	Rollups        []MetricRollup    `json:"rollups"`
+	Transitions    []AlertTransition `json:"transitions"`
+	PolicyRevision int               `json:"policyRevision,omitempty"`
 }
 
 type AckMessage struct {

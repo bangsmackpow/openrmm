@@ -107,6 +107,65 @@ describe("protocol schemas", () => {
     }
   });
 
+  it("validates monitoring policy pushes and edge telemetry payloads", () => {
+    const policy = serverToAgentMessageSchema.parse({
+      type: "monitoring_policy",
+      policy: {
+        revision: 2,
+        cpuPercent: 85,
+        memoryPercent: 90,
+        streakSamples: 4,
+        diskFreePercent: 12,
+        diskFreeBytes: 4 * 1024 ** 3,
+        collectSystemEvents: true,
+        collectApplicationEvents: false,
+        collectSecurityEvents: true,
+        collectDefenderEvents: true,
+        collectionIntervalSeconds: 60,
+        rollupIntervalSeconds: 300,
+      },
+    });
+    expect(policy.type).toBe("monitoring_policy");
+
+    const telemetry = telemetryRequestSchema.parse({
+      metrics: [
+        {
+          ts: "2026-12-17T12:00:00Z",
+          cpuPercent: 95,
+          memoryTotalBytes: 16,
+          memoryAvailableBytes: 8,
+          disks: [{ mount: "C:", totalBytes: 100, freeBytes: 2 }],
+        },
+      ],
+      events: [],
+      rollups: [
+        {
+          bucketStart: "2026-12-17T12:00:00Z",
+          samples: 5,
+          cpuAvg: 20,
+          cpuMin: 10,
+          cpuMax: 30,
+          memoryUsedAvgPercent: 50,
+          memoryUsedMaxPercent: 52,
+          disks: [{ mount: "C:", totalBytes: 100, freeBytesMin: 40 }],
+        },
+      ],
+      transitions: [
+        {
+          ts: "2026-12-17T12:00:00Z",
+          ruleKey: "disk_low:C:",
+          status: "open",
+          detail: "C: is low",
+          evidence: { metrics: [], events: [] },
+        },
+      ],
+      policyRevision: 2,
+    });
+    expect(telemetry.policyRevision).toBe(2);
+    expect(telemetry.rollups).toHaveLength(1);
+    expect(telemetry.transitions[0]?.ruleKey).toBe("disk_low:C:");
+  });
+
   it("validates software status frames and console events", () => {
     const status = agentToServerMessageSchema.parse({
       type: "software_status",

@@ -116,11 +116,9 @@ export const deviceSoftware = sqliteTable(
 );
 
 /**
- * One-minute endpoint health sample. Raw retention is 7 days (cleaned by cron).
- * Samples are read via the primary key (device_id, ts): the Monitoring page
- * asks for one latest row per device, and retention deletes per device.
- * Secondary tenant/time indexes only added write amplification, so they were
- * dropped in migration 0003.
+ * Legacy raw metric table. No longer written by the Worker; kept until a
+ * separate migration can drop it after the edge-telemetry deploy is verified
+ * (dropping it earlier would break the previously deployed Worker).
  */
 export const metricSamples = sqliteTable(
   "metric_samples",
@@ -131,11 +129,54 @@ export const metricSamples = sqliteTable(
     cpuPercent: real("cpu_percent").notNull(),
     memoryTotalBytes: integer("memory_total_bytes").notNull(),
     memoryAvailableBytes: integer("memory_available_bytes").notNull(),
-    disksJson: text("disks_json").notNull().default("[]"),
+    disksJson: text("disks_json").default("[]").notNull(),
     createdAt: text("created_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.deviceId, table.ts] })],
 );
+
+/**
+ * Latest health sample per device (one row per device, overwritten by the
+ * agent's heartbeat/rollup uploads). Monitoring reads this instead of scanning
+ * raw metric history.
+ */
+export const deviceHealth = sqliteTable("device_health", {
+  deviceId: text("device_id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  ts: text("ts").notNull(),
+  cpuPercent: real("cpu_percent").notNull(),
+  memoryTotalBytes: integer("memory_total_bytes").notNull(),
+  memoryAvailableBytes: integer("memory_available_bytes").notNull(),
+  disksJson: text("disks_json").notNull().default("[]"),
+  updatedAt: text("updated_at").notNull(),
+});
+
+/** Agent-computed 5-minute health aggregates (one row per device per bucket). */
+export const metricRollups = sqliteTable(
+  "metric_rollups",
+  {
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    bucketStart: text("bucket_start").notNull(),
+    samples: integer("samples").notNull(),
+    cpuAvg: real("cpu_avg").notNull(),
+    cpuMin: real("cpu_min").notNull(),
+    cpuMax: real("cpu_max").notNull(),
+    memoryUsedAvgPercent: real("memory_used_avg_percent").notNull(),
+    memoryUsedMaxPercent: real("memory_used_max_percent").notNull(),
+    disksJson: text("disks_json").notNull().default("[]"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.deviceId, table.bucketStart] })],
+);
+
+/** Per-tenant monitoring policy pushed to agents; absent rows use defaults. */
+export const monitoringPolicies = sqliteTable("monitoring_policies", {
+  tenantId: text("tenant_id").primaryKey(),
+  policyJson: text("policy_json").notNull(),
+  revision: integer("revision").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
 
 /** Curated major Windows events. Deduplicated by device/channel/record id. */
 export const events = sqliteTable(
@@ -175,6 +216,7 @@ export const alerts = sqliteTable(
     severity: text("severity").notNull(),
     title: text("title").notNull(),
     detail: text("detail").notNull(),
+    evidenceJson: text("evidence_json"),
     status: text("status").notNull().default("open"),
     openedAt: text("opened_at").notNull(),
     resolvedAt: text("resolved_at"),

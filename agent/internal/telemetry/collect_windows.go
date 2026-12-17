@@ -157,11 +157,11 @@ func collectMetricSample(sampler *cpuSampler) (protocol.MetricSample, error) {
 	}, nil
 }
 
-// eventCollectorScript is fed to Windows PowerShell 5.1 over stdin. It returns
-// a JSON array of events from the last 150 seconds. The 150-second lookback
-// overlaps the 60-second poll interval intentionally; the server deduplicates
-// by device/channel/record id.
-const eventCollectorScript = `[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+// The event collector script is fed to Windows PowerShell 5.1 over stdin. It
+// returns a JSON array of events from the last 150 seconds. The 150-second
+// lookback overlaps the 60-second poll interval intentionally; the server
+// deduplicates by device/channel/record id.
+const eventCollectorHeader = `[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $ErrorActionPreference = 'SilentlyContinue'
 $since = [DateTime]::UtcNow.AddSeconds(-150)
 $out = New-Object System.Collections.Generic.List[object]
@@ -190,14 +190,39 @@ function Add-CollectedEvents {
         }
     } catch { }
 }
-Add-CollectedEvents -LogName 'System' -Filter @{ LogName = 'System'; StartTime = $since; Level = 1,2,3 } -Predicate { param($e) ($e.Level -eq 1 -or $e.Level -eq 2 -or ($e.Level -eq 3 -and @(7,11,51,153,129,17,18,19,47) -contains [int]$e.Id)) }
-Add-CollectedEvents -LogName 'Application' -Filter @{ LogName = 'Application'; StartTime = $since; Level = 1,2 } -Predicate $null
-Add-CollectedEvents -LogName 'Security' -Filter @{ LogName = 'Security'; StartTime = $since; Id = 4740,1102 } -Predicate $null
-Add-CollectedEvents -LogName 'Microsoft-Windows-Windows Defender/Operational' -Filter @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; StartTime = $since; Id = 1116,1117,5001,5007 } -Predicate $null
-ConvertTo-Json -InputObject @($out.ToArray()) -Compress -Depth 4
 `
 
-func collectEvents(ctx context.Context) ([]protocol.EventRecord, error) {
+const eventCollectorSystem = `Add-CollectedEvents -LogName 'System' -Filter @{ LogName = 'System'; StartTime = $since; Level = 1,2,3 } -Predicate { param($e) ($e.Level -eq 1 -or $e.Level -eq 2 -or ($e.Level -eq 3 -and @(7,11,51,153,129,17,18,19,47) -contains [int]$e.Id)) }
+`
+const eventCollectorApplication = `Add-CollectedEvents -LogName 'Application' -Filter @{ LogName = 'Application'; StartTime = $since; Level = 1,2 } -Predicate $null
+`
+const eventCollectorSecurity = `Add-CollectedEvents -LogName 'Security' -Filter @{ LogName = 'Security'; StartTime = $since; Id = 4740,1102 } -Predicate $null
+`
+const eventCollectorDefender = `Add-CollectedEvents -LogName 'Microsoft-Windows-Windows Defender/Operational' -Filter @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; StartTime = $since; Id = 1116,1117,5001,5007 } -Predicate $null
+`
+const eventCollectorFooter = `ConvertTo-Json -InputObject @($out.ToArray()) -Compress -Depth 4
+`
+
+func buildEventCollectorScript(policy protocol.MonitoringPolicy) string {
+	var builder strings.Builder
+	builder.WriteString(eventCollectorHeader)
+	if policy.CollectSystemEvents {
+		builder.WriteString(eventCollectorSystem)
+	}
+	if policy.CollectApplicationEvents {
+		builder.WriteString(eventCollectorApplication)
+	}
+	if policy.CollectSecurityEvents {
+		builder.WriteString(eventCollectorSecurity)
+	}
+	if policy.CollectDefenderEvents {
+		builder.WriteString(eventCollectorDefender)
+	}
+	builder.WriteString(eventCollectorFooter)
+	return builder.String()
+}
+
+func collectEvents(ctx context.Context, policy protocol.MonitoringPolicy) ([]protocol.EventRecord, error) {
 	runCtx, cancel := context.WithTimeout(ctx, eventCollectLimit)
 	defer cancel()
 
@@ -206,7 +231,7 @@ func collectEvents(ctx context.Context) ([]protocol.EventRecord, error) {
 		powershell = "powershell.exe"
 	}
 	cmd := exec.CommandContext(runCtx, powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-")
-	cmd.Stdin = strings.NewReader(eventCollectorScript)
+	cmd.Stdin = strings.NewReader(buildEventCollectorScript(policy))
 	cmd.Env = winenv.ForWindowsPowerShell(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	output, err := cmd.Output()

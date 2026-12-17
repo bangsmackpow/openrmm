@@ -1,5 +1,13 @@
 import { telemetryRequestSchema } from "@rmm/protocol";
-import { evaluateEvent, evaluateMetricSample, resolveAlert, type DeviceRef } from "#/server/monitoring/alerts";
+import {
+  evaluateEvent,
+  evaluateMetricSample,
+  metricTransitionRule,
+  openAlert,
+  resolveAlert,
+  type DeviceRef,
+} from "#/server/monitoring/alerts";
+import { getMonitoringPolicy } from "#/server/monitoring/policy";
 import { authenticateDevice } from "./agent-api";
 import { isoNow } from "./shared";
 
@@ -12,9 +20,15 @@ const json = (body: unknown, status = 200): Response =>
   });
 
 /**
- * Authenticated telemetry ingest: stores raw metric samples and curated events
- * (both deduplicated), then evaluates alert rules. Alert or email failures are
- * logged without rejecting telemetry that was already stored.
+ * Authenticated telemetry ingest.
+ *
+ * Agents v0.4.0+ evaluate metric thresholds locally and send state transitions
+ * (open/resolved) plus 5-minute rollups and a periodic latest-health heartbeat.
+ * Older agents still send raw 60-second samples; those are evaluated server-side
+ * with the tenant's monitoring policy. Event rules remain server-evaluated.
+ *
+ * Alert or email failures are logged without rejecting telemetry that was
+ * already stored.
  */
 export async function handleTelemetry(request: Request, env: Env): Promise<Response> {
   const device = await authenticateDevice(request, env);
@@ -35,34 +49,83 @@ export async function handleTelemetry(request: Request, env: Env): Promise<Respo
     return json({ error: "invalid_request", issues: parsed.error.issues.slice(0, 5).map((issue) => issue.message) }, 400);
   }
 
-  const { metrics, events } = parsed.data;
+  const { metrics, events, rollups, transitions, policyRevision } = parsed.data;
+  const edgeMode = policyRevision !== undefined;
   const deviceRef: DeviceRef = { tenantId: device.tenant_id, deviceId: device.id, deviceName: device.name };
   const now = isoNow();
 
-  const metricStatements = metrics.map((sample) =>
-    env.DB.prepare(
-      `INSERT OR IGNORE INTO metric_samples
-         (tenant_id, device_id, ts, cpu_percent, memory_total_bytes, memory_available_bytes, disks_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      device.tenant_id,
-      device.id,
-      sample.ts,
-      sample.cpuPercent,
-      sample.memoryTotalBytes,
-      sample.memoryAvailableBytes,
-      JSON.stringify(sample.disks),
-      now,
-    ),
-  );
-  const metricResults = metricStatements.length > 0 ? await env.DB.batch(metricStatements) : [];
-  const acceptedMetrics: typeof metrics = [];
-  metricResults.forEach((result, index) => {
-    if ((result.meta?.changes ?? 0) > 0) {
-      const sample = metrics[index];
-      if (sample) acceptedMetrics.push(sample);
-    }
-  });
+  // Latest-health heartbeat: one row per device, overwritten in place. The
+  // agent sends the latest sample with its periodic rollup upload.
+  let acceptedMetrics = 0;
+  const validMetrics = metrics.filter((sample) => !Number.isNaN(Date.parse(sample.ts)));
+  const heartbeat = validMetrics[validMetrics.length - 1];
+  if (heartbeat) {
+    await env.DB.prepare(
+      `INSERT INTO device_health
+         (device_id, tenant_id, ts, cpu_percent, memory_total_bytes, memory_available_bytes, disks_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(device_id) DO UPDATE SET
+         tenant_id = excluded.tenant_id,
+         ts = excluded.ts,
+         cpu_percent = excluded.cpu_percent,
+         memory_total_bytes = excluded.memory_total_bytes,
+         memory_available_bytes = excluded.memory_available_bytes,
+         disks_json = excluded.disks_json,
+         updated_at = excluded.updated_at
+       WHERE excluded.ts >= device_health.ts`,
+    )
+      .bind(
+        device.id,
+        device.tenant_id,
+        heartbeat.ts,
+        heartbeat.cpuPercent,
+        heartbeat.memoryTotalBytes,
+        heartbeat.memoryAvailableBytes,
+        JSON.stringify(heartbeat.disks),
+        now,
+      )
+      .run();
+    acceptedMetrics = validMetrics.length;
+  }
+
+  // 5-minute aggregates computed on the endpoint.
+  let acceptedRollups = 0;
+  const rollupStatements = rollups
+    .filter((rollup) => !Number.isNaN(Date.parse(rollup.bucketStart)))
+    .map((rollup) =>
+      env.DB.prepare(
+        `INSERT INTO metric_rollups
+           (tenant_id, device_id, bucket_start, samples, cpu_avg, cpu_min, cpu_max,
+            memory_used_avg_percent, memory_used_max_percent, disks_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(device_id, bucket_start) DO UPDATE SET
+           tenant_id = excluded.tenant_id,
+           samples = excluded.samples,
+           cpu_avg = excluded.cpu_avg,
+           cpu_min = excluded.cpu_min,
+           cpu_max = excluded.cpu_max,
+           memory_used_avg_percent = excluded.memory_used_avg_percent,
+           memory_used_max_percent = excluded.memory_used_max_percent,
+           disks_json = excluded.disks_json,
+           created_at = excluded.created_at`,
+      ).bind(
+        device.tenant_id,
+        device.id,
+        rollup.bucketStart,
+        rollup.samples,
+        rollup.cpuAvg,
+        rollup.cpuMin,
+        rollup.cpuMax,
+        rollup.memoryUsedAvgPercent,
+        rollup.memoryUsedMaxPercent,
+        JSON.stringify(rollup.disks),
+        now,
+      ),
+    );
+  if (rollupStatements.length > 0) {
+    await env.DB.batch(rollupStatements);
+    acceptedRollups = rollupStatements.length;
+  }
 
   const eventStatements = events.map((event) =>
     env.DB.prepare(
@@ -92,20 +155,56 @@ export async function handleTelemetry(request: Request, env: Env): Promise<Respo
     }
   });
 
-  // Telemetry proves the device is alive; clear any open offline alert.
+  // Edge-evaluated metric transitions: the server still owns the alert record,
+  // dedupe, email notification, and resolution state.
+  let acceptedTransitions = 0;
+  for (const transition of transitions) {
+    const rule = metricTransitionRule(transition.ruleKey);
+    if (!rule) continue;
+    try {
+      if (transition.status === "open") {
+        await openAlert(env, {
+          ...deviceRef,
+          ruleKey: transition.ruleKey,
+          severity: rule.severity,
+          title: rule.title,
+          detail: transition.detail,
+          evidenceJson: transition.evidence ? JSON.stringify(transition.evidence) : undefined,
+        });
+      } else {
+        await resolveAlert(env, device.tenant_id, device.id, transition.ruleKey);
+      }
+      acceptedTransitions += 1;
+    } catch (error) {
+      console.error("telemetry: transition evaluation failed", error);
+    }
+  }
+
+  // Any telemetry (including an edge heartbeat) proves the device is alive;
+  // clear any open offline alert.
   try {
-    if (acceptedMetrics.length > 0 || acceptedEvents.length > 0) {
+    if (edgeMode || acceptedMetrics > 0 || acceptedEvents.length > 0 || acceptedRollups > 0 || acceptedTransitions > 0) {
       await resolveAlert(env, device.tenant_id, device.id, "offline");
     }
   } catch (error) {
     console.error("telemetry: offline alert resolve failed", error);
   }
 
-  for (const sample of acceptedMetrics) {
+  // Legacy raw agents keep server-side metric alert evaluation using the
+  // tenant's policy. Edge agents own metric evaluation and send transitions.
+  if (!edgeMode && validMetrics.length > 0) {
+    let policy = null;
     try {
-      await evaluateMetricSample(env, deviceRef, sample);
+      policy = await getMonitoringPolicy(env, device.tenant_id);
     } catch (error) {
-      console.error("telemetry: metric alert evaluation failed", error);
+      console.error("telemetry: policy load failed; using defaults", error);
+    }
+    for (const sample of validMetrics) {
+      try {
+        await evaluateMetricSample(env, deviceRef, sample, policy ?? undefined);
+      } catch (error) {
+        console.error("telemetry: metric alert evaluation failed", error);
+      }
     }
   }
   for (const event of acceptedEvents) {
@@ -118,7 +217,9 @@ export async function handleTelemetry(request: Request, env: Env): Promise<Respo
 
   return json({
     ok: true,
-    acceptedMetrics: acceptedMetrics.length,
+    acceptedMetrics,
     acceptedEvents: acceptedEvents.length,
+    acceptedRollups,
+    acceptedTransitions,
   });
 }

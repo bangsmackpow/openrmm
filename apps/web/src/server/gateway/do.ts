@@ -12,6 +12,7 @@ import {
   type SoftwareView,
 } from "@rmm/protocol";
 import { DurableObject } from "cloudflare:workers";
+import { getMonitoringPolicy } from "#/server/monitoring/policy";
 import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
 import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, rowToJobView, type JobRow } from "./shared";
 
@@ -342,6 +343,33 @@ export class Gateway extends DurableObject<Env> {
       await this.refreshAndPushSoftware(att, ws);
     } catch (error) {
       console.error("Gateway: failed to push initial software state", error);
+    }
+
+    try {
+      await this.pushMonitoringPolicy(att, ws);
+    } catch (error) {
+      console.error("Gateway: failed to push monitoring policy", error);
+    }
+  }
+
+  private async pushMonitoringPolicy(att: AgentAttachment, ws: WebSocket): Promise<void> {
+    const policy = await getMonitoringPolicy(this.env, att.tenantId);
+    if (ws.readyState !== 1) return;
+    ws.send(JSON.stringify({ type: "monitoring_policy", policy }));
+  }
+
+  /** Push the current monitoring policy to every connected agent in a tenant. */
+  async refreshMonitoringPolicy(tenantId: string): Promise<void> {
+    const policy = await getMonitoringPolicy(this.env, tenantId);
+    const payload = JSON.stringify({ type: "monitoring_policy", policy });
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (att?.kind !== "agent" || att.tenantId !== tenantId || ws.readyState !== 1) continue;
+      try {
+        ws.send(payload);
+      } catch {
+        // Closed sockets are cleaned up by their close handler.
+      }
     }
   }
 

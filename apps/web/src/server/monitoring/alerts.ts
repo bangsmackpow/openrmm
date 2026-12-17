@@ -1,4 +1,4 @@
-import type { TelemetryEvent, TelemetryMetric } from "@rmm/protocol";
+import { DEFAULT_MONITORING_POLICY, type MonitoringPolicy, type TelemetryEvent, type TelemetryMetric } from "@rmm/protocol";
 import { isoNow } from "#/server/gateway/shared";
 import { sendAlertEmail, type AlertSeverity } from "./email";
 
@@ -20,6 +20,7 @@ export interface OpenAlertInput extends DeviceRef {
   severity: AlertSeverity;
   title: string;
   detail: string;
+  evidenceJson?: string | null;
 }
 
 interface AlertRow {
@@ -28,6 +29,7 @@ interface AlertRow {
   detail: string;
   title: string;
   severity: string;
+  evidence_json: string | null;
   last_notified_at: string | null;
   notify_error: string | null;
   opened_at: string;
@@ -50,23 +52,32 @@ export async function openAlert(env: Env, input: OpenAlertInput): Promise<void> 
     .first<AlertRow>();
 
   if (existing?.status === "open") {
-    if (existing.title === input.title && existing.detail === input.detail && existing.severity === input.severity) {
+    const evidenceChanged = input.evidenceJson !== undefined && existing.evidence_json !== input.evidenceJson;
+    if (
+      existing.title === input.title &&
+      existing.detail === input.detail &&
+      existing.severity === input.severity &&
+      !evidenceChanged
+    ) {
       return;
     }
-    await env.DB.prepare("UPDATE alerts SET title = ?, detail = ?, severity = ?, updated_at = ? WHERE fingerprint = ?")
-      .bind(input.title, input.detail, input.severity, now, fingerprint)
+    await env.DB.prepare(
+      "UPDATE alerts SET title = ?, detail = ?, severity = ?, evidence_json = COALESCE(?, evidence_json), updated_at = ? WHERE fingerprint = ?",
+    )
+      .bind(input.title, input.detail, input.severity, input.evidenceJson ?? null, now, fingerprint)
       .run();
     return;
   }
 
   await env.DB.prepare(
     `INSERT INTO alerts
-       (fingerprint, tenant_id, device_id, rule_key, severity, title, detail, status, opened_at, resolved_at, last_notified_at, notify_error, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, NULL, NULL, ?, ?)
+       (fingerprint, tenant_id, device_id, rule_key, severity, title, detail, evidence_json, status, opened_at, resolved_at, last_notified_at, notify_error, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, NULL, NULL, ?, ?)
      ON CONFLICT(fingerprint) DO UPDATE SET
        severity = excluded.severity,
        title = excluded.title,
        detail = excluded.detail,
+       evidence_json = excluded.evidence_json,
        status = 'open',
        opened_at = excluded.opened_at,
        resolved_at = NULL,
@@ -82,6 +93,7 @@ export async function openAlert(env: Env, input: OpenAlertInput): Promise<void> 
       input.severity,
       input.title,
       input.detail,
+      input.evidenceJson ?? null,
       now,
       existing?.created_at ?? now,
       now,
@@ -143,18 +155,37 @@ function formatBytes(bytes: number): string {
   return `${Math.round(bytes / 1024 ** 2)} MiB`;
 }
 
+/** Maps an edge-evaluated metric transition rule key to its server-owned
+ * severity and title. Unknown keys are ignored. */
+export function metricTransitionRule(ruleKey: string): { severity: AlertSeverity; title: string } | null {
+  if (ruleKey === "cpu_high") return { severity: "warning", title: "Sustained high CPU usage" };
+  if (ruleKey === "memory_high") return { severity: "warning", title: "Sustained high memory usage" };
+  if (ruleKey.startsWith("disk_low:")) {
+    const mount = ruleKey.slice("disk_low:".length);
+    if (!mount || mount.length > 32) return null;
+    return { severity: "warning", title: `Low disk space on ${mount}` };
+  }
+  return null;
+}
+
 /** Evaluates CPU/memory streaks and low-disk thresholds for one new sample. */
-export async function evaluateMetricSample(env: Env, device: DeviceRef, sample: TelemetryMetric): Promise<void> {
-  // CPU: sustained threshold for STREAK_SAMPLES consecutive samples.
-  if (sample.cpuPercent >= CPU_THRESHOLD_PERCENT) {
+export async function evaluateMetricSample(
+  env: Env,
+  device: DeviceRef,
+  sample: TelemetryMetric,
+  policy: MonitoringPolicy = DEFAULT_MONITORING_POLICY,
+): Promise<void> {
+  const streakSamples = policy.streakSamples;
+  // CPU: sustained threshold for streakSamples consecutive samples.
+  if (sample.cpuPercent >= policy.cpuPercent) {
     const count = await bumpStreak(env, device.tenantId, device.deviceId, "cpu_high", sample.ts);
-    if (count >= STREAK_SAMPLES) {
+    if (count >= streakSamples) {
       await openAlert(env, {
         ...device,
         ruleKey: "cpu_high",
         severity: "warning",
         title: "Sustained high CPU usage",
-        detail: `CPU usage has been at or above ${CPU_THRESHOLD_PERCENT}% for ${count} consecutive samples (latest: ${sample.cpuPercent.toFixed(1)}%).`,
+        detail: `CPU usage has been at or above ${policy.cpuPercent}% for ${count} consecutive samples (latest: ${sample.cpuPercent.toFixed(1)}%).`,
       });
     }
   } else {
@@ -167,15 +198,15 @@ export async function evaluateMetricSample(env: Env, device: DeviceRef, sample: 
     sample.memoryTotalBytes > 0
       ? ((sample.memoryTotalBytes - sample.memoryAvailableBytes) / sample.memoryTotalBytes) * 100
       : 0;
-  if (usedPercent >= MEMORY_THRESHOLD_PERCENT) {
+  if (usedPercent >= policy.memoryPercent) {
     const count = await bumpStreak(env, device.tenantId, device.deviceId, "memory_high", sample.ts);
-    if (count >= STREAK_SAMPLES) {
+    if (count >= streakSamples) {
       await openAlert(env, {
         ...device,
         ruleKey: "memory_high",
         severity: "warning",
         title: "Sustained high memory usage",
-        detail: `Memory usage has been at or above ${MEMORY_THRESHOLD_PERCENT}% for ${count} consecutive samples (latest: ${usedPercent.toFixed(1)}% used, ${formatBytes(sample.memoryAvailableBytes)} available of ${formatBytes(sample.memoryTotalBytes)}).`,
+        detail: `Memory usage has been at or above ${policy.memoryPercent}% for ${count} consecutive samples (latest: ${usedPercent.toFixed(1)}% used, ${formatBytes(sample.memoryAvailableBytes)} available of ${formatBytes(sample.memoryTotalBytes)}).`,
       });
     }
   } else {
@@ -190,13 +221,13 @@ export async function evaluateMetricSample(env: Env, device: DeviceRef, sample: 
     const freePercent = (disk.freeBytes / disk.totalBytes) * 100;
     const ruleKey = `disk_low:${disk.mount}`;
     currentMounts.add(ruleKey);
-    if (freePercent < DISK_LOW_PERCENT || disk.freeBytes < DISK_LOW_BYTES) {
+    if (freePercent < policy.diskFreePercent || disk.freeBytes < policy.diskFreeBytes) {
       await openAlert(env, {
         ...device,
         ruleKey,
         severity: "warning",
         title: `Low disk space on ${disk.mount}`,
-        detail: `${disk.mount} has ${formatBytes(disk.freeBytes)} free of ${formatBytes(disk.totalBytes)} (${freePercent.toFixed(1)}% free). Threshold: below ${DISK_LOW_PERCENT}% free or under ${formatBytes(DISK_LOW_BYTES)}.`,
+        detail: `${disk.mount} has ${formatBytes(disk.freeBytes)} free of ${formatBytes(disk.totalBytes)} (${freePercent.toFixed(1)}% free). Threshold: below ${policy.diskFreePercent}% free or under ${formatBytes(policy.diskFreeBytes)}.`,
       });
     } else {
       await resolveAlert(env, device.tenantId, device.deviceId, ruleKey);

@@ -148,14 +148,12 @@ async function loadMonitoringPage(tenantId: string): Promise<MonitoringPageData>
       env.DB.prepare("SELECT id, name, os_version, agent_version, last_seen_at FROM devices WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
         .bind(tenantId)
         .all<DeviceRow>(),
-      // One indexed lookup per device via metric_samples' (device_id, ts)
-      // primary key — avoids scanning all 7 days of raw samples per refresh.
+      // Latest health is one row per device (overwritten by heartbeats); the
+      // join from devices uses device_health's device_id primary key.
       env.DB.prepare(
-        `SELECT m.device_id, m.ts, m.cpu_percent, m.memory_total_bytes, m.memory_available_bytes, m.disks_json
+        `SELECT h.device_id, h.ts, h.cpu_percent, h.memory_total_bytes, h.memory_available_bytes, h.disks_json
            FROM devices d
-           JOIN metric_samples m
-             ON m.device_id = d.id
-            AND m.ts = (SELECT MAX(m2.ts) FROM metric_samples m2 WHERE m2.device_id = d.id)
+           JOIN device_health h ON h.device_id = d.id
           WHERE d.tenant_id = ?`,
       )
         .bind(tenantId)
