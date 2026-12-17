@@ -146,11 +146,20 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 	if maxSeconds < 5 {
 		maxSeconds = 5
 	}
+	// Give GoVNCServer an explicit log path the agent can read even when the
+	// server runs in another session (SYSTEM in the user's session), so an early
+	// exit can be explained to the operator.
+	logPath := filepath.Join(m.stateDir, "remote", sessionLogName(session.ID))
+	_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
+	_ = os.Remove(logPath)
+	defer os.Remove(logPath)
+
 	env := []string{
 		"GOVNC_RELAY_URL=" + session.RelayURL,
 		"GOVNC_RELAY_AUTH=" + session.Token,
 		"GOVNC_SESSION_ID=" + session.ID,
 		"GOVNC_MAX_SECONDS=" + fmt.Sprintf("%d", maxSeconds),
+		"GOVNC_LOG=" + logPath,
 	}
 	workDir := m.launchWorkDir()
 	handle, err := launchProcess(serverPath, env, workDir, m.serviceMode)
@@ -180,9 +189,45 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 	case <-handle.done():
 		logger.Info("remote VNC server exited", "error", handle.waitErr)
 		if handle.waitErr != nil && ctx.Err() == nil && m.onStatus != nil {
-			m.onStatus(statusFailed, session.ID, truncate("GoVNCServer exited: "+handle.waitErr.Error(), 300))
+			reason := remoteFailureReason(logPath, handle.waitErr)
+			logger.Warn("remote VNC server failed", "reason", reason)
+			m.onStatus(statusFailed, session.ID, truncate(reason, 300))
 		}
 	}
+}
+
+var sessionIDPattern = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
+
+func sessionLogName(sessionID string) string {
+	name := sessionIDPattern.ReplaceAllString(sessionID, "_")
+	if name == "" {
+		name = "session"
+	}
+	return name + ".log"
+}
+
+// remoteFailureReason combines the process exit status with the first "fatal:"
+// line GoVNCServer wrote to its log (for example a screen-capture failure).
+func remoteFailureReason(logPath string, waitErr error) string {
+	base := "GoVNCServer exited"
+	if waitErr != nil {
+		base += " (" + waitErr.Error() + ")"
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		return base
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	for idx := len(lines) - 1; idx >= 0; idx-- {
+		line := strings.TrimSpace(lines[idx])
+		if pos := strings.Index(line, " fatal: "); pos >= 0 {
+			detail := strings.TrimSpace(line[pos+len(" fatal: "):])
+			if detail != "" {
+				return base + ": " + detail
+			}
+		}
+	}
+	return base
 }
 
 func (m *Manager) launchWorkDir() string {

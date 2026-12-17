@@ -134,10 +134,12 @@ func launchInActiveSession(exePath string, extraEnv []string, workDir string, se
 	if sessionID == 0xffffffff {
 		return nil, errors.New("no active Windows session is available for remote desktop")
 	}
-	// Launch with a SYSTEM token from the active session's winlogon.exe so the
-	// server can capture and inject input on both the user's desktop and the
-	// Winlogon/UAC secure desktop (lock screen and sign-in).
-	primary, err := findSystemTokenInSession(sessionID)
+	// Launch with a duplicate of the LocalSystem service token assigned to the
+	// active session. Running as SYSTEM in that session gives GoVNCServer access
+	// to both the user's Default desktop and the Winlogon/UAC secure desktop, so
+	// remote access works at the lock screen and sign-in screen too. This works
+	// even when no user is logged on (unlike WTSQueryUserToken).
+	primary, err := systemTokenForSession(sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +191,7 @@ func launchInActiveSession(exePath string, extraEnv []string, workDir string, se
 		&startup,
 		&info,
 	); err != nil {
-		return nil, fmt.Errorf("launch GoVNCServer in active user session: %w", err)
+		return nil, fmt.Errorf("launch GoVNCServer in active session: %w", err)
 	}
 	_ = windows.CloseHandle(info.Thread)
 
@@ -202,6 +204,12 @@ func launchInActiveSession(exePath string, extraEnv []string, workDir string, se
 		event, err := windows.WaitForSingleObject(info.Process, 0xffffffff)
 		if err == nil && event != 0 {
 			err = errors.New("wait for GoVNCServer failed")
+		}
+		if err == nil {
+			var exitCode uint32
+			if codeErr := windows.GetExitCodeProcess(info.Process, &exitCode); codeErr == nil && exitCode != 0 {
+				err = fmt.Errorf("exit status %d", exitCode)
+			}
 		}
 		closeProc()
 		handle.waitErr = err
@@ -239,64 +247,50 @@ func enablePrivilege(name string) {
 	_ = windows.AdjustTokenPrivileges(token, false, &privileges, uint32(unsafe.Sizeof(privileges)), nil, nil)
 }
 
-// findSystemTokenInSession duplicates a primary token from the winlogon.exe
-// process running in the active console session. LocalSystem services can use
-// this to start a process in that session with secure-desktop access.
-func findSystemTokenInSession(sessionID uint32) (windows.Token, error) {
-	enablePrivilege("SeDebugPrivilege")
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return 0, fmt.Errorf("enumerate processes: %w", err)
-	}
-	defer windows.CloseHandle(snapshot)
+// systemTokenForSession duplicates the agent's own LocalSystem token into a
+// primary token whose session id is sessionID. LocalSystem services hold the
+// privileges needed for this (SeTcbPrivilege, SeAssignPrimaryTokenPrivilege,
+// SeIncreaseQuotaPrivilege). The resulting token can launch GoVNCServer
+// directly into the active console/RDP session with SYSTEM rights, which the
+// Winlogon/UAC secure desktop requires.
+func systemTokenForSession(sessionID uint32) (windows.Token, error) {
+	enablePrivilege("SeTcbPrivilege")
+	enablePrivilege("SeAssignPrimaryTokenPrivilege")
+	enablePrivilege("SeIncreaseQuotaPrivilege")
 
-	var entry windows.ProcessEntry32
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	var lastErr error
-	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		exe := windows.UTF16ToString(entry.ExeFile[:])
-		if !strings.EqualFold(exe, "winlogon.exe") {
-			continue
-		}
-		var processSession uint32
-		if windows.ProcessIdToSessionId(entry.ProcessID, &processSession) != nil || processSession != sessionID {
-			continue
-		}
-		var process windows.Handle
-		process, lastErr = windows.OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, entry.ProcessID)
-		if lastErr != nil {
-			process, lastErr = windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION, false, entry.ProcessID)
-		}
-		if lastErr != nil {
-			continue
-		}
-		var rawToken windows.Token
-		openErr := windows.OpenProcessToken(process, windows.TOKEN_DUPLICATE|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_QUERY, &rawToken)
-		_ = windows.CloseHandle(process)
-		if openErr != nil {
-			lastErr = openErr
-			continue
-		}
-		var primary windows.Token
-		dupErr := windows.DuplicateTokenEx(
-			rawToken,
-			windows.MAXIMUM_ALLOWED,
-			nil,
-			2, // SecurityImpersonation
-			1, // TokenPrimary
-			&primary,
-		)
-		rawToken.Close()
-		if dupErr != nil {
-			lastErr = dupErr
-			continue
-		}
-		return primary, nil
+	process, err := windows.GetCurrentProcess()
+	if err != nil {
+		return 0, fmt.Errorf("open current process: %w", err)
 	}
-	if lastErr != nil {
-		return 0, fmt.Errorf("open winlogon SYSTEM token in session %d: %w", sessionID, lastErr)
+	var current windows.Token
+	if err := windows.OpenProcessToken(process, windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY, &current); err != nil {
+		return 0, fmt.Errorf("open agent token: %w", err)
 	}
-	return 0, fmt.Errorf("no winlogon process found in active session %d", sessionID)
+	defer current.Close()
+
+	var primary windows.Token
+	if err := windows.DuplicateTokenEx(
+		current,
+		windows.MAXIMUM_ALLOWED,
+		nil,
+		2, // SecurityImpersonation
+		1, // TokenPrimary
+		&primary,
+	); err != nil {
+		return 0, fmt.Errorf("duplicate agent token: %w", err)
+	}
+
+	sid := sessionID
+	if err := windows.SetTokenInformation(
+		primary,
+		uint32(windows.TokenSessionId),
+		(*byte)(unsafe.Pointer(&sid)),
+		uint32(unsafe.Sizeof(sid)),
+	); err != nil {
+		primary.Close()
+		return 0, fmt.Errorf("assign agent token to session %d (run the agent as LocalSystem with SeTcbPrivilege): %w", sessionID, err)
+	}
+	return primary, nil
 }
 
 func readEnvBlock(block *uint16) []string {

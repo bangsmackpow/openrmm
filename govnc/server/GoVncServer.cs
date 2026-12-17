@@ -108,7 +108,8 @@ namespace GoVnc.Server
         private int requestWidth;
         private int requestHeight;
         private volatile bool stop;
-        private string lastClipboard;
+        private DateTime lastCaptureLog;
+        private DateTime lastClipboardLog;
 
         public RfbServer(Stream stream, int maxSeconds)
         {
@@ -190,15 +191,23 @@ namespace GoVnc.Server
 
             try
             {
-                if (minor >= 7)
-                {
-                    try { lastClipboard = Clipboard.GetText(); } catch (Exception) { lastClipboard = null; }
-                }
-
                 Thread reader = new Thread(ReadLoop);
                 reader.IsBackground = true;
                 reader.Name = "RfbServerReader";
                 reader.Start();
+
+                if (minor >= 7)
+                {
+                    // Clipboard lives on its own STA thread pinned to the Default
+                    // desktop. The capture thread switches desktops (Default /
+                    // Winlogon), and SetThreadDesktop fails on a thread that has
+                    // already created windows (Clipboard/WinForms does that).
+                    Thread clipboard = new Thread(ClipboardLoop);
+                    clipboard.IsBackground = true;
+                    clipboard.Name = "RfbServerClipboard";
+                    clipboard.SetApartmentState(ApartmentState.STA);
+                    clipboard.Start();
+                }
 
                 UpdateLoop();
             }
@@ -220,58 +229,6 @@ namespace GoVnc.Server
                 }
 
                 DesktopSwitcher.EnsureActiveDesktop();
-                bool secureDesktop = DesktopSwitcher.IsSecureDesktop();
-
-                // Clipboard is disabled while the Winlogon/UAC secure desktop is
-                // active so lock-screen credentials can never enter clipboard sync.
-                if (!secureDesktop)
-                {
-                    byte[] clipBytes;
-                    while (clientClipboard.TryDequeue(out clipBytes))
-                    {
-                        try
-                        {
-                            string text = Encoding.GetEncoding("ISO-8859-1").GetString(clipBytes);
-                            if (text.Length > 0)
-                            {
-                                Clipboard.SetText(text);
-                                lastClipboard = text;
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Write("clipboard set failed: " + ex.Message);
-                        }
-                    }
-
-                    try
-                    {
-                        string currentClip = Clipboard.ContainsText() ? Clipboard.GetText() : null;
-                        if (currentClip != null && currentClip.Length > 0 && currentClip != lastClipboard)
-                        {
-                            lastClipboard = currentClip;
-                            byte[] textBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(currentClip);
-                            int sendLength = Math.Min(textBytes.Length, 256 * 1024);
-                            byte[] header = new byte[8];
-                            header[0] = 3; // ServerCutText
-                            WriteU32(header, 4, (uint)sendLength);
-                            Write(header);
-                            if (sendLength > 0)
-                            {
-                                byte[] body = new byte[sendLength];
-                                Buffer.BlockCopy(textBytes, 0, body, 0, sendLength);
-                                Write(body);
-                            }
-                        }
-                    }
-                    catch (Exception) { }
-                }
-                else
-                {
-                    byte[] ignored;
-                    while (clientClipboard.TryDequeue(out ignored)) { }
-                    lastClipboard = null;
-                }
 
                 bool full;
                 int rx, ry, rw, rh;
@@ -316,6 +273,74 @@ namespace GoVnc.Server
             }
             stop = true;
             try { stream.Dispose(); } catch (Exception) { }
+        }
+
+        private void ClipboardLoop()
+        {
+            DesktopSwitcher.AttachThreadToDefault();
+            string lastClipboard = null;
+            try
+            {
+                if (!DesktopSwitcher.IsInputDesktopSecure()) lastClipboard = Clipboard.GetText();
+            }
+            catch (Exception) { }
+            while (!stop)
+            {
+                try
+                {
+                    // Clipboard is disabled while the Winlogon/UAC secure desktop
+                    // is active so lock-screen credentials can never enter sync.
+                    if (DesktopSwitcher.IsInputDesktopSecure())
+                    {
+                        byte[] ignored;
+                        while (clientClipboard.TryDequeue(out ignored)) { }
+                        lastClipboard = null;
+                    }
+                    else
+                    {
+                        byte[] clipBytes;
+                        while (clientClipboard.TryDequeue(out clipBytes))
+                        {
+                            string text = Encoding.GetEncoding("ISO-8859-1").GetString(clipBytes);
+                            if (text.Length > 0)
+                            {
+                                Clipboard.SetText(text);
+                                lastClipboard = text;
+                            }
+                        }
+
+                        string currentClip = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+                        if (currentClip != null && currentClip.Length > 0 && currentClip != lastClipboard)
+                        {
+                            lastClipboard = currentClip;
+                            byte[] textBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(currentClip);
+                            int sendLength = Math.Min(textBytes.Length, 256 * 1024);
+                            byte[] header = new byte[8];
+                            header[0] = 3; // ServerCutText
+                            WriteU32(header, 4, (uint)sendLength);
+                            lock (writeLock)
+                            {
+                                Write(header);
+                                if (sendLength > 0)
+                                {
+                                    byte[] body = new byte[sendLength];
+                                    Buffer.BlockCopy(textBytes, 0, body, 0, sendLength);
+                                    Write(body);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (lastClipboardLog == DateTime.MinValue || (DateTime.UtcNow - lastClipboardLog).TotalSeconds > 5)
+                    {
+                        lastClipboardLog = DateTime.UtcNow;
+                        Log.Write("clipboard sync failed: " + ex.Message);
+                    }
+                }
+                Thread.Sleep(300);
+            }
         }
 
         private void ReadLoop()
@@ -433,7 +458,11 @@ namespace GoVnc.Server
                 }
                 catch (Exception ex)
                 {
-                    Log.Write("capture attempt " + (attempt + 1) + " failed: " + ex.Message);
+                    if (lastCaptureLog == DateTime.MinValue || (DateTime.UtcNow - lastCaptureLog).TotalSeconds > 2)
+                    {
+                        lastCaptureLog = DateTime.UtcNow;
+                        Log.Write("capture attempt " + (attempt + 1) + " failed: " + ex.Message);
+                    }
                     if (attempt == 0)
                     {
                         DesktopSwitcher.EnsureActiveDesktop(true);
@@ -575,9 +604,17 @@ namespace GoVnc.Server
         private static string currentDesktopName;
         [ThreadStatic]
         private static DateTime lastCheck;
+        [ThreadStatic]
+        private static DateTime lastFailureLog;
+
+        // Latest input desktop observed by the capture/input threads. The
+        // clipboard thread reads this to stay quiet on the secure desktop.
+        private static volatile string activeDesktopName = "Default";
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint desiredAccess);
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr OpenDesktop(string lpszDesktop, uint dwFlags, bool fInherit, uint dwDesiredAccess);
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetThreadDesktop(IntPtr desktop);
         [DllImport("user32.dll", SetLastError = true)]
@@ -585,10 +622,44 @@ namespace GoVnc.Server
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool GetUserObjectInformation(IntPtr hObj, int nIndex, StringBuilder pvInfo, int nLength, out int lpnLengthNeeded);
 
-        public static bool IsSecureDesktop()
+        public static bool IsInputDesktopSecure()
         {
-            string name = currentDesktopName ?? "";
-            return name.Length > 0 && !string.Equals(name, "Default", StringComparison.OrdinalIgnoreCase);
+            string name = activeDesktopName ?? "Default";
+            return !string.Equals(name, "Default", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Pin the clipboard thread to the normal user desktop so WinForms
+        // clipboard windows never block SetThreadDesktop on other threads.
+        public static void AttachThreadToDefault()
+        {
+            try
+            {
+                IntPtr desktop = OpenDesktop("Default", 0, false, DESKTOP_ALL);
+                if (desktop == IntPtr.Zero)
+                {
+                    Log.Write("open Default desktop failed: " + Marshal.GetLastWin32Error());
+                    return;
+                }
+                try
+                {
+                    if (SetThreadDesktop(desktop))
+                    {
+                        currentDesktopName = "Default";
+                    }
+                    else
+                    {
+                        Log.Write("attach thread to Default desktop failed: " + Marshal.GetLastWin32Error());
+                    }
+                }
+                finally
+                {
+                    CloseDesktop(desktop);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("attach Default desktop failed: " + ex.Message);
+            }
         }
 
         public static void EnsureActiveDesktop(bool force = false)
@@ -599,22 +670,40 @@ namespace GoVnc.Server
                 if (!force && (now - lastCheck).TotalMilliseconds < 250) return;
                 lastCheck = now;
                 IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_ALL);
-                if (desktop == IntPtr.Zero) return;
-                string name = "";
+                if (desktop == IntPtr.Zero)
+                {
+                    if (force || lastFailureLog == DateTime.MinValue || (now - lastFailureLog).TotalSeconds > 2)
+                    {
+                        lastFailureLog = now;
+                        Log.Write("OpenInputDesktop failed: " + Marshal.GetLastWin32Error());
+                    }
+                    return;
+                }
                 try
                 {
                     StringBuilder builder = new StringBuilder(256);
                     int needed;
+                    string name = "";
                     if (GetUserObjectInformation(desktop, UOI_NAME, builder, builder.Capacity * 2, out needed))
                     {
                         name = builder.ToString();
                     }
-                    if (name.Length > 0 && !string.Equals(name, currentDesktopName ?? "", StringComparison.OrdinalIgnoreCase))
+                    if (name.Length > 0)
                     {
-                        if (SetThreadDesktop(desktop))
+                        activeDesktopName = name;
+                        string current = currentDesktopName ?? "Default";
+                        if (!string.Equals(name, current, StringComparison.OrdinalIgnoreCase))
                         {
-                            currentDesktopName = name;
-                            Log.Write("input desktop: " + name);
+                            if (SetThreadDesktop(desktop))
+                            {
+                                currentDesktopName = name;
+                                Log.Write("input desktop: " + name);
+                            }
+                            else if (force || lastFailureLog == DateTime.MinValue || (now - lastFailureLog).TotalSeconds > 2)
+                            {
+                                lastFailureLog = now;
+                                Log.Write("SetThreadDesktop(" + name + ") failed: " + Marshal.GetLastWin32Error());
+                            }
                         }
                     }
                 }

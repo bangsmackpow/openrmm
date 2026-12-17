@@ -164,13 +164,24 @@ export class Gateway extends DurableObject<Env> {
   private async handleRemoteSessionStatus(att: AgentAttachment, msg: RemoteSessionStatusMessage): Promise<void> {
     if (msg.status === "failed") {
       const now = isoNow();
+      const message = (msg.message ?? "Agent failed to start remote session.").slice(0, 300);
       try {
+        // The relay marks the session "ended" with "Server disconnected." as
+        // soon as GoVNCServer exits; let the agent's specific failure reason
+        // replace that generic reason so the portal can explain what happened.
         await this.env.DB.prepare(
           `UPDATE remote_sessions
-              SET status = 'failed', ended_at = COALESCE(ended_at, ?), ended_reason = COALESCE(ended_reason, ?)
-            WHERE id = ? AND tenant_id = ? AND status NOT IN ('ended', 'expired', 'failed')`,
+              SET status = 'failed',
+                  ended_at = COALESCE(ended_at, ?),
+                  ended_reason = CASE
+                    WHEN status = 'ended' AND (ended_reason IS NULL OR ended_reason = 'Server disconnected.') THEN ?
+                    ELSE COALESCE(ended_reason, ?)
+                  END
+            WHERE id = ? AND tenant_id = ?
+              AND (status NOT IN ('ended', 'expired', 'failed')
+                   OR (status = 'ended' AND (ended_reason IS NULL OR ended_reason = 'Server disconnected.')))`,
         )
-          .bind(now, (msg.message ?? "Agent failed to start remote session.").slice(0, 300), msg.sessionId, att.tenantId)
+          .bind(now, message, message, msg.sessionId, att.tenantId)
           .run();
       } catch (error) {
         console.warn("Gateway: failed to record remote session failure", error);
