@@ -21,6 +21,15 @@ function gatewayStub() {
   return env.GATEWAY.get(env.GATEWAY.idFromName("global"));
 }
 
+/**
+ * Origin used by machine clients (agent, installer, downloads, realtime WSS).
+ * In production this is the Worker's workers.dev origin so the branded zone's
+ * Bot Fight Mode does not challenge PowerShell or the Go agent.
+ */
+function agentOrigin(): string {
+  return (env.AGENT_ORIGIN ?? "").trim().replace(/\/+$/, "");
+}
+
 export interface DeviceView {
   id: string;
   name: string;
@@ -93,6 +102,7 @@ export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () 
   return {
     devices: rows.map((row) => toDeviceView(row, online.has(row.id))),
     fetchedAt: isoNow(),
+    agentOrigin: agentOrigin(),
   };
 });
 
@@ -157,7 +167,7 @@ export const createEnrollmentTokenFn = createServerFn({ method: "POST" })
       metadata: { label: data.label || null, expiresAt },
     });
 
-    return { id, token, expiresAt };
+    return { id, token, expiresAt, agentOrigin: agentOrigin() };
   });
 
 export const getDeviceDetailFn = createServerFn({ method: "GET" })
@@ -300,5 +310,5 @@ export const mintRealtimeTicketFn = createServerFn({ method: "POST" }).handler(a
     { tenantId: ctx.tenant.id, userId: ctx.user.id },
     REALTIME_TICKET_TTL_SECONDS,
   );
-  return { ticket, expiresInSeconds: REALTIME_TICKET_TTL_SECONDS };
+  return { ticket, expiresInSeconds: REALTIME_TICKET_TTL_SECONDS, realtimeOrigin: agentOrigin() };
 });

@@ -4,7 +4,7 @@
   "compatibility_date": "2026-12-10",
   "compatibility_flags": ["nodejs_compat"],
   "main": "src/server.ts",
-  "workers_dev": false,
+  "workers_dev": true,
   "preview_urls": false,
   "routes": [
     {
@@ -12,6 +12,9 @@
       "custom_domain": true
     }
   ],
+  "vars": {
+    "AGENT_ORIGIN": "https://openrmm.curtislamasters.workers.dev"
+  },
   "observability": {
     "enabled": true
   },

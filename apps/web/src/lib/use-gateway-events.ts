@@ -27,11 +27,14 @@ export function useGatewayEvents(onEvent: (event: GatewayEvent) => void): { conn
     async function connect(): Promise<void> {
       if (stopped) return;
       try {
-        const { ticket } = await mintRealtimeTicketFn();
+        const { ticket, realtimeOrigin } = await mintRealtimeTicketFn();
         if (stopped) return;
 
-        const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-        const ws = new WebSocket(`${scheme}://${window.location.host}/realtime/connect?ticket=${encodeURIComponent(ticket)}`);
+        // Realtime WebSocket uses the machine/realtime origin (workers.dev in
+        // production, localhost in dev) so zone security rules cannot interrupt it.
+        const base = new URL(realtimeOrigin || window.location.origin, window.location.origin);
+        const scheme = base.protocol === "https:" ? "wss" : "ws";
+        const ws = new WebSocket(`${scheme}://${base.host}/realtime/connect?ticket=${encodeURIComponent(ticket)}`);
         socket = ws;
 
         ws.onopen = () => {

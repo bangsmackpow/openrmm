@@ -157,6 +157,9 @@ async function main() {
     await tokenLocator.waitFor({ timeout: 15_000 });
     const token = (await tokenLocator.innerText()).trim();
     assert.match(token, /^rmm_enr_[A-Za-z0-9_-]+$/, "expected an enrollment token");
+    const panelText = await page.locator("section").filter({ hasText: "Enroll a Windows endpoint" }).innerText();
+    assert.ok(panelText.includes(`${BASE}/install.ps1`), "enroll panel should use the configured agent origin for install.ps1");
+    assert.ok(panelText.includes(`${BASE}/download/rmm-agent.exe`), "enroll panel should reference the hosted agent download");
     console.log("   Token issued:", `${token.slice(0, 14)}…`);
 
     console.log("4. Bootstrapping the Go agent from installer-written config:", deviceName);

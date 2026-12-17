@@ -159,3 +159,10 @@ Integration direction: keep the screen-sharing data plane separate from the comm
 ## Future split (own infrastructure / microservices)
 
 When the product outgrows one Worker, natural boundaries are: auth/tenancy, devices/presence, command gateway, scripts/schedules, software catalog/reconciler, telemetry/alerting, notifications, audit. The Go agent speaks a versioned JSON WebSocket protocol independent of Cloudflare, so the gateway can be replaced by a self-hosted Go/container service; D1 can move to Postgres behind repositories; R2 is S3-compatible. Do not split until scaling or compliance forces it.
+
+## Hosting origins (production)
+
+- **Console / auth:** `https://rmm.builtnetworks.com` (custom domain on zone `builtnetworks.com`).
+- **Installer, downloads, agent API, realtime WebSocket:** `https://openrmm.curtislamasters.workers.dev`, exposed to the client through the `AGENT_ORIGIN` variable / server functions.
+
+The zone has Bot Fight Mode enabled (`botManagement_get`: `fight_mode: true`), which issues managed challenges to PowerShell, Go, and other non-browser clients. A WAF skip rule cannot reliably bypass Bot Fight Mode, so machine traffic uses the Worker's workers.dev hostname while the browser console remains on the branded domain. If the zone later moves to a plan/configuration that allows skip rules for bot management (or the app gets its own zone), `AGENT_ORIGIN` can point at a branded hostname; install commands and the realtime hook read it from the server, so no agent code changes are needed.

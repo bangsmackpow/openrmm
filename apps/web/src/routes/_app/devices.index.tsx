@@ -31,18 +31,18 @@ function DevicesPage() {
   const [token, setToken] = useState<{ token: string; expiresAt: string } | null>(null);
   const [enrolling, setEnrolling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [origin, setOrigin] = useState("http://localhost:3000");
+  const [origin, setOrigin] = useState(initial.agentOrigin || "");
   const [copied, setCopied] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const copyTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    setOrigin(window.location.origin);
+    if (!initial.agentOrigin) setOrigin(window.location.origin);
     setHydrated(true);
     return () => {
       if (copyTimer.current) window.clearTimeout(copyTimer.current);
     };
-  }, []);
+  }, [initial.agentOrigin]);
 
   async function refresh(showSpinner = false) {
     if (showSpinner) setRefreshing(true);
@@ -77,6 +77,7 @@ function DevicesPage() {
     try {
       const created = await createEnrollmentTokenFn({ data: { label: label.trim() || undefined } });
       setToken({ token: created.token, expiresAt: created.expiresAt });
+      if (created.agentOrigin) setOrigin(created.agentOrigin);
       setCopied(null);
     } catch (cause) {
       setError(friendlyError(cause));
@@ -240,7 +241,7 @@ function DevicesPage() {
                       </span>
                     </div>
                     <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-mist-300">
-                      <li>PowerShell downloads and SHA-256-verifies <span className="font-mono text-mist-300">rmm-agent.exe</span> over HTTPS.</li>
+                      <li>PowerShell downloads and SHA-256-verifies <span className="break-all font-mono text-mist-300">{origin}/download/rmm-agent.exe</span> over HTTPS.</li>
                       <li>It installs the <span className="font-mono text-mist-300">OpenRMMAgent</span> service under LocalSystem with automatic startup.</li>
                       <li>The service enrolls this endpoint with the one-time token, then deletes the bootstrap file.</li>
                       <li>You can close PowerShell. The device appears <strong className="font-semibold text-mist-200">Online</strong> in Devices, and reconnects automatically after reboots.</li>

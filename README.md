@@ -49,10 +49,12 @@ The production console follows the same flow at <https://rmm.builtnetworks.com>;
 **Production / normal use:** Devices → Enroll device → Generate enrollment token. Copy the generated command and run it in an **elevated PowerShell** on the endpoint:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://rmm.builtnetworks.com/install.ps1'))) -Server 'https://rmm.builtnetworks.com' -Token 'rmm_enr_...'"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://openrmm.curtislamasters.workers.dev/install.ps1'))) -Server 'https://openrmm.curtislamasters.workers.dev' -Token 'rmm_enr_...'"
 ```
 
-The endpoint needs outbound HTTPS (443) to the console origin. The device appears **Online** in Devices within a few seconds and reconnects automatically after reboots.
+The endpoint needs outbound HTTPS (443) to the agent origin above. The device appears **Online** in Devices within a few seconds and reconnects automatically after reboots.
+
+The console stays at `https://rmm.builtnetworks.com`, but installers, downloads, agent enrollment/WebSockets, and the console's realtime WebSocket use `https://openrmm.curtislamasters.workers.dev`. The `builtnetworks.com` zone has **Bot Fight Mode** enabled, which issues managed challenges to PowerShell and other non-browser clients; the workers.dev origin is not subject to that zone rule. The console generates the correct one-line command automatically.
 
 **Manual / development enrollment** (no service install):
 
@@ -73,7 +75,7 @@ Get-Service OpenRMMAgent
 Get-Content C:\ProgramData\OpenRMM\agent.log -Tail 30
 
 # Uninstall the service and program; add -Purge to also delete identity and logs
-powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://rmm.builtnetworks.com/install.ps1'))) -Uninstall"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm 'https://openrmm.curtislamasters.workers.dev/install.ps1'))) -Uninstall"
 ```
 
 ### Hosted downloads
@@ -152,7 +154,8 @@ See [docs/architecture.md](docs/architecture.md) for the software lifecycle desi
 
 - Worker: `openrmm` (TanStack Start, Better Auth, agent API, gateway DO, and static downloads).
 - Database: D1 `openrmm-db` (`afa61831-aafc-4a06-95e0-86499cdc21b7`, ENAM), migrated with `pnpm db:migrate:remote`.
-- Custom domain: `rmm.builtnetworks.com` in zone `builtnetworks.com`. workers.dev and preview URLs are disabled, so this is the single canonical origin.
+- Custom domain (console): `rmm.builtnetworks.com` in zone `builtnetworks.com`. Preview URLs are disabled.
+- Agent/install/realtime origin: `https://openrmm.curtislamasters.workers.dev`, set via Worker var `AGENT_ORIGIN`. The zone's Bot Fight Mode challenges PowerShell/non-browser clients on the custom domain, so machine traffic uses workers.dev; the console stays branded.
 - Secrets set in Cloudflare (never in the repo): `BETTER_AUTH_SECRET`, `REALTIME_TICKET_SECRET`, `BETTER_AUTH_URL=https://rmm.builtnetworks.com`.
 
 To ship an update:

@@ -7,6 +7,11 @@ REALTIME_TICKET_SECRET=replace-with-a-different-32-byte-secret
 # Use your deployed HTTPS origin in production.
 BETTER_AUTH_URL=http://localhost:3000
 
+# Origin that agents, install.ps1, downloads, and the realtime WebSocket use.
+# Local dev points at the dev server; production uses the workers.dev origin
+# because the branded zone has Bot Fight Mode enabled for non-browser clients.
+AGENT_ORIGIN=http://localhost:3000
+
 # Optional: email delivery for alerts (not wired yet)
 # RESEND_API_KEY=
 # ALERT_EMAIL_FROM=alerts@builtnetwork.com

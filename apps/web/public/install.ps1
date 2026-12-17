@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Server = 'https://rmm.builtnetworks.com',
+    [string]$Server = 'https://openrmm.curtislamasters.workers.dev',
     [string]$Token = '',
     [string]$Name = $env:COMPUTERNAME,
     [switch]$Uninstall,
