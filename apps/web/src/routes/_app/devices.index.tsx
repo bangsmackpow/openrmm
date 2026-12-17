@@ -630,7 +630,7 @@ function DevicesPage() {
               </span>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1080px] border-collapse text-left">
+              <table className="w-full min-w-[1220px] border-collapse text-left">
                 <thead>
                   <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
                     <th className="w-10 px-4 py-2.5 font-bold">
@@ -703,6 +703,16 @@ function DevicesPage() {
                             >
                               <SquareTerminal className="h-3.5 w-3.5" />
                               Run script
+                            </Link>
+                            <Link
+                              to="/devices/$deviceId"
+                              params={{ deviceId: device.id }}
+                              search={{ terminal: 1 }}
+                              className="btn btn-sm no-underline"
+                              title={`Open interactive PowerShell on ${device.name}`}
+                            >
+                              <Terminal className="h-3.5 w-3.5" />
+                              Terminal
                             </Link>
                             <button
                               type="button"

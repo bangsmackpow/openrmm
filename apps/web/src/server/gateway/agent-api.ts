@@ -10,6 +10,7 @@ import {
   timingSafeEqualText,
   verifyRealtimeTicket,
   verifyRemoteTicket,
+  verifyTerminalTicket,
 } from "./crypto";
 import { isoNow } from "./shared";
 
@@ -255,6 +256,32 @@ export async function handleRemoteViewerConnect(request: Request, env: Env): Pro
   return env.REMOTE_SESSION.get(env.REMOTE_SESSION.idFromName(row.id)).fetch(
     new Request(target.toString(), { method: "GET", headers }),
   );
+}
+
+/** Handles /terminal/connect?ticket=... for an authenticated interactive terminal socket. */
+export async function handleTerminalConnect(request: Request, env: Env): Promise<Response> {
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
+  const url = new URL(request.url);
+  const ticket = url.searchParams.get("ticket");
+  if (!ticket) return errorJson("ticket_required", 401);
+  const claims = await verifyTerminalTicket(env.REALTIME_TICKET_SECRET, ticket);
+  if (!claims) return errorJson("invalid_ticket", 401);
+
+  const headers = new Headers(request.headers);
+  headers.delete("x-rmm-terminal-id");
+  headers.delete("x-rmm-terminal-engine");
+  headers.delete("x-rmm-device-id");
+  headers.delete("x-rmm-tenant-id");
+  headers.delete("x-rmm-user-id");
+  headers.set("x-rmm-terminal-id", claims.terminalId);
+  headers.set("x-rmm-terminal-engine", claims.engine);
+  headers.set("x-rmm-device-id", claims.deviceId);
+  headers.set("x-rmm-tenant-id", claims.tenantId);
+  headers.set("x-rmm-user-id", claims.userId);
+  const target = new URL(request.url);
+  target.pathname = "/terminal/connect";
+  target.search = "";
+  return gatewayStub(env).fetch(new Request(target.toString(), { method: "GET", headers }));
 }
 
 /** Handles /realtime/connect?ticket=... for authenticated console subscribers. */

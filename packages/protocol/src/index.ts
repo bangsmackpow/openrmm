@@ -166,6 +166,75 @@ export const remoteSessionStatusMessageSchema = z.object({
 });
 export type RemoteSessionStatusMessage = z.infer<typeof remoteSessionStatusMessageSchema>;
 
+/** Interactive PowerShell/terminal session relayed over the agent control socket. */
+export const terminalOpenMessageSchema = z.object({
+  type: z.literal("terminal_open"),
+  terminalId: z.string().min(1).max(128),
+  engine: scriptEngineSchema.default("auto"),
+});
+export type TerminalOpenMessage = z.infer<typeof terminalOpenMessageSchema>;
+
+export const terminalInputMessageSchema = z.object({
+  type: z.literal("terminal_input"),
+  terminalId: z.string().min(1).max(128),
+  data: z.string().min(1).max(64 * 1024),
+});
+export type TerminalInputMessage = z.infer<typeof terminalInputMessageSchema>;
+
+export const terminalInterruptMessageSchema = z.object({
+  type: z.literal("terminal_interrupt"),
+  terminalId: z.string().min(1).max(128),
+});
+export type TerminalInterruptMessage = z.infer<typeof terminalInterruptMessageSchema>;
+
+export const terminalCloseMessageSchema = z.object({
+  type: z.literal("terminal_close"),
+  terminalId: z.string().min(1).max(128),
+});
+export type TerminalCloseMessage = z.infer<typeof terminalCloseMessageSchema>;
+
+/** Browser terminal socket frames (server-to-browser). */
+export const terminalOpenedMessageSchema = z.object({
+  type: z.literal("terminal_opened"),
+  terminalId: z.string().min(1),
+  engine: z.string().min(1),
+  version: z.string().optional(),
+  pid: z.number().int().positive().optional(),
+});
+export type TerminalOpenedMessage = z.infer<typeof terminalOpenedMessageSchema>;
+
+export const terminalOutputMessageSchema = z.object({
+  type: z.literal("terminal_output"),
+  terminalId: z.string().min(1),
+  seq: z.number().int().nonnegative(),
+  stream: z.enum(["stdout", "stderr"]),
+  data: z.string(),
+});
+export type TerminalOutputMessage = z.infer<typeof terminalOutputMessageSchema>;
+
+export const terminalExitMessageSchema = z.object({
+  type: z.literal("terminal_exit"),
+  terminalId: z.string().min(1),
+  exitCode: z.number().int(),
+  error: z.string().optional(),
+});
+export type TerminalExitMessage = z.infer<typeof terminalExitMessageSchema>;
+
+export const terminalServerMessageSchema = z.discriminatedUnion("type", [
+  terminalOpenedMessageSchema,
+  terminalOutputMessageSchema,
+  terminalExitMessageSchema,
+]);
+export type TerminalServerMessage = z.infer<typeof terminalServerMessageSchema>;
+
+/** Browser terminal socket frames (browser-to-server). */
+export const terminalClientMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("input"), data: z.string().min(1).max(64 * 1024) }),
+  z.object({ type: z.literal("interrupt") }),
+  z.object({ type: z.literal("close") }),
+]);
+export type TerminalClientMessage = z.infer<typeof terminalClientMessageSchema>;
+
 export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("job"),
@@ -180,6 +249,10 @@ export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   softwareMessageSchema,
   monitoringPolicyMessageSchema,
   remoteSessionMessageSchema,
+  terminalOpenMessageSchema,
+  terminalInputMessageSchema,
+  terminalInterruptMessageSchema,
+  terminalCloseMessageSchema,
 ]);
 export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
 
@@ -240,6 +313,9 @@ export const agentToServerMessageSchema = z.discriminatedUnion("type", [
   agentExitMessageSchema,
   softwareStatusMessageSchema,
   remoteSessionStatusMessageSchema,
+  terminalOpenedMessageSchema,
+  terminalOutputMessageSchema,
+  terminalExitMessageSchema,
 ]);
 export type AgentToServerMessage = z.infer<typeof agentToServerMessageSchema>;
 
@@ -413,3 +489,4 @@ export type RunCommandInput = z.infer<typeof runCommandInputSchema>;
 
 export const DEVICE_AUTH_HEADER = "authorization";
 export const REALTIME_TICKET_TTL_SECONDS = 300;
+export const TERMINAL_TICKET_TTL_SECONDS = 300;

@@ -141,6 +141,75 @@ export async function verifyRemoteTicket(
   }
 }
 
+export interface TerminalTicketClaims {
+  scope: "terminal";
+  terminalId: string;
+  deviceId: string;
+  tenantId: string;
+  userId: string;
+  engine: "auto" | "powershell" | "bash";
+  exp: number;
+}
+
+export async function mintTerminalTicket(
+  secret: string,
+  claims: Omit<TerminalTicketClaims, "exp" | "scope">,
+  ttlSeconds = 300,
+): Promise<string> {
+  const body: TerminalTicketClaims = {
+    ...claims,
+    scope: "terminal",
+    exp: Math.floor(Date.now() / 1000) + Math.max(1, ttlSeconds),
+  };
+  const payload = bytesToBase64Url(encoder.encode(JSON.stringify(body)));
+  const key = await importHmacKey(secret);
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(payload)));
+  return `${payload}.${bytesToBase64Url(signature)}`;
+}
+
+export async function verifyTerminalTicket(
+  secret: string,
+  token: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<TerminalTicketClaims | null> {
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra) return null;
+  try {
+    const key = await importHmacKey(secret);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      base64UrlToBytes(signature) as unknown as BufferSource,
+      encoder.encode(payload),
+    );
+    if (!valid) return null;
+    const parsed = JSON.parse(decoder.decode(base64UrlToBytes(payload))) as Partial<TerminalTicketClaims>;
+    if (
+      parsed.scope !== "terminal" ||
+      typeof parsed.terminalId !== "string" ||
+      typeof parsed.deviceId !== "string" ||
+      typeof parsed.tenantId !== "string" ||
+      typeof parsed.userId !== "string" ||
+      (parsed.engine !== "auto" && parsed.engine !== "powershell" && parsed.engine !== "bash") ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= nowSeconds
+    ) {
+      return null;
+    }
+    return {
+      scope: "terminal",
+      terminalId: parsed.terminalId,
+      deviceId: parsed.deviceId,
+      tenantId: parsed.tenantId,
+      userId: parsed.userId,
+      engine: parsed.engine,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function bytesToHex(bytes: Uint8Array): string {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

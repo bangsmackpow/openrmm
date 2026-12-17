@@ -117,6 +117,47 @@ describe("protocol schemas", () => {
     expect(status.type).toBe("remote_session_status");
   });
 
+  it("validates interactive terminal frames", () => {
+    const open = serverToAgentMessageSchema.parse({
+      type: "terminal_open",
+      terminalId: "trm_1",
+      engine: "auto",
+    });
+    expect(open.type).toBe("terminal_open");
+
+    const input = serverToAgentMessageSchema.parse({
+      type: "terminal_input",
+      terminalId: "trm_1",
+      data: "Get-Date\r\n",
+    });
+    expect(input.type).toBe("terminal_input");
+
+    const opened = agentToServerMessageSchema.parse({
+      type: "terminal_opened",
+      terminalId: "trm_1",
+      engine: "pwsh",
+      version: "7.4.0",
+      pid: 1234,
+    });
+    expect(opened.type).toBe("terminal_opened");
+
+    const output = agentToServerMessageSchema.parse({
+      type: "terminal_output",
+      terminalId: "trm_1",
+      seq: 1,
+      stream: "stdout",
+      data: "hello\r\n",
+    });
+    expect(output.type).toBe("terminal_output");
+
+    const exit = agentToServerMessageSchema.parse({
+      type: "terminal_exit",
+      terminalId: "trm_1",
+      exitCode: 0,
+    });
+    expect(exit.type).toBe("terminal_exit");
+  });
+
   it("validates console events", () => {
     const event = gatewayEventSchema.parse({
       type: "job.output",

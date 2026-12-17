@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   mintRealtimeTicket,
   mintRemoteTicket,
+  mintTerminalTicket,
   randomToken,
   sha256Hex,
   timingSafeEqualText,
   verifyRealtimeTicket,
   verifyRemoteTicket,
+  verifyTerminalTicket,
 } from "./crypto";
 
 describe("realtime tickets", () => {
@@ -59,6 +61,38 @@ describe("remote session tickets", () => {
     const realtime = await mintRealtimeTicket(secret, { tenantId: "tenant_1", userId: "user_1" });
     expect(await verifyRemoteTicket(secret, realtime)).toBeNull();
     expect(await verifyRealtimeTicket(secret, ticket)).toBeNull();
+  });
+});
+
+describe("terminal session tickets", () => {
+  const secret = "test-secret-that-is-long-enough-for-hmac";
+
+  it("round-trips terminal claims and rejects other ticket scopes", async () => {
+    const ticket = await mintTerminalTicket(
+      secret,
+      {
+        terminalId: "trm_1",
+        deviceId: "device_1",
+        tenantId: "tenant_1",
+        userId: "user_1",
+        engine: "powershell",
+      },
+      300,
+    );
+    const claims = await verifyTerminalTicket(secret, ticket);
+    expect(claims?.terminalId).toBe("trm_1");
+    expect(claims?.deviceId).toBe("device_1");
+    expect(claims?.tenantId).toBe("tenant_1");
+    expect(claims?.userId).toBe("user_1");
+    expect(claims?.engine).toBe("powershell");
+
+    const remote = await mintRemoteTicket(
+      secret,
+      { sessionId: "rem_1", tenantId: "tenant_1", userId: "user_1" },
+      300,
+    );
+    expect(await verifyTerminalTicket(secret, remote)).toBeNull();
+    expect(await verifyRemoteTicket(secret, ticket)).toBeNull();
   });
 });
 

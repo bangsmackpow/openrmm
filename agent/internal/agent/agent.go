@@ -22,9 +22,10 @@ import (
 	"builtnetwork.com/rmm/agent/internal/software"
 	"builtnetwork.com/rmm/agent/internal/state"
 	"builtnetwork.com/rmm/agent/internal/telemetry"
+	"builtnetwork.com/rmm/agent/internal/terminal"
 )
 
-const AgentVersion = "0.7.2"
+const AgentVersion = "0.8.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -57,6 +58,7 @@ type Client struct {
 	software  *software.Manager
 	telemetry *telemetry.Sender
 	remote    *remote.Manager
+	terminal  *terminal.Manager
 }
 
 func NewClient(identity state.Identity, stateDir string, serviceMode bool, logger *slog.Logger) *Client {
@@ -82,6 +84,34 @@ func NewClient(identity state.Identity, stateDir string, serviceMode bool, logge
 				Message:   message,
 			}, false)
 		})
+	client.terminal = terminal.New(logger.With("component", "terminal"), terminal.Hooks{
+		OnOpened: func(terminalID, engine, version string, pid int) {
+			client.send(protocol.TerminalOpenedMessage{
+				Type:       "terminal_opened",
+				TerminalID: terminalID,
+				Engine:     engine,
+				Version:    version,
+				PID:        pid,
+			}, false)
+		},
+		OnOutput: func(terminalID string, seq int, stream, data string) {
+			client.send(protocol.TerminalOutputMessage{
+				Type:       "terminal_output",
+				TerminalID: terminalID,
+				Seq:        seq,
+				Stream:     stream,
+				Data:       data,
+			}, false)
+		},
+		OnExit: func(terminalID string, exitCode int, errMsg string) {
+			client.send(protocol.TerminalExitMessage{
+				Type:       "terminal_exit",
+				TerminalID: terminalID,
+				ExitCode:   exitCode,
+				Error:      errMsg,
+			}, false)
+		},
+	})
 	return client
 }
 
@@ -240,6 +270,34 @@ func (c *Client) runConnection(ctx context.Context) error {
 				continue
 			}
 			c.remote.Start(sessionCtx, msg.Session)
+		case "terminal_open":
+			var msg protocol.TerminalOpenMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed terminal open request", "error", err)
+				continue
+			}
+			c.terminal.Open(sessionCtx, msg.TerminalID, msg.Engine)
+		case "terminal_input":
+			var msg protocol.TerminalInputMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed terminal input", "error", err)
+				continue
+			}
+			c.terminal.Input(msg.TerminalID, msg.Data)
+		case "terminal_interrupt":
+			var msg protocol.TerminalInterruptMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed terminal interrupt", "error", err)
+				continue
+			}
+			c.terminal.Interrupt(msg.TerminalID)
+		case "terminal_close":
+			var msg protocol.TerminalCloseMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed terminal close", "error", err)
+				continue
+			}
+			c.terminal.Close(msg.TerminalID)
 		case "cancel":
 			var msg protocol.CancelMessage
 			if err := json.Unmarshal(data, &msg); err != nil {

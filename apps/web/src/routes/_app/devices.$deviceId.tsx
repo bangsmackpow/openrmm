@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { InteractiveTerminal } from "#/components/InteractiveTerminal";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
 import {
   firstLine,
@@ -43,6 +44,10 @@ const SAMPLE_BASH_SCRIPT = `uname -a && uptime && df -h /`;
 const TIMEOUT_OPTIONS = [30, 60, 120, 300, 600];
 
 export const Route = createFileRoute("/_app/devices/$deviceId")({
+  validateSearch: (search: Record<string, unknown>): { terminal?: number } => {
+    if (search.terminal === true || search.terminal === 1 || search.terminal === "1") return { terminal: 1 };
+    return {};
+  },
   loader: async ({ params }) => {
     const [result, software] = await Promise.all([
       getDeviceDetailFn({ data: { deviceId: params.deviceId } }),
@@ -71,6 +76,7 @@ function sortJobs(list: JobView[]): JobView[] {
 function DeviceDetailPage() {
   const initial = Route.useLoaderData();
   const { deviceId } = Route.useParams();
+  const search = Route.useSearch();
 
   const [device, setDevice] = useState(initial.device);
   const [softwareData, setSoftwareData] = useState(initial.software);
@@ -356,6 +362,15 @@ function DeviceDetailPage() {
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-5">
+          <InteractiveTerminal
+            key={deviceId}
+            deviceId={deviceId}
+            deviceName={device.name}
+            online={device.online}
+            isWindows={isWindows}
+            autoStart={search.terminal === 1}
+          />
+
           <section className="panel overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
               <div className="flex items-center gap-2.5">

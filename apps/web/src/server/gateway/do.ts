@@ -2,6 +2,7 @@ import {
   agentToServerMessageSchema,
   MAX_OUTPUT_BYTES,
   PROTOCOL_VERSION,
+  terminalClientMessageSchema,
   type AgentExitMessage,
   type AgentHelloMessage,
   type GatewayEvent,
@@ -12,6 +13,9 @@ import {
   type SoftwareApp,
   type SoftwareStatusMessage,
   type SoftwareView,
+  type TerminalExitMessage,
+  type TerminalOpenedMessage,
+  type TerminalOutputMessage,
 } from "@rmm/protocol";
 import { DurableObject } from "cloudflare:workers";
 import { getMonitoringPolicy } from "#/server/monitoring/policy";
@@ -32,7 +36,16 @@ type ConsoleAttachment = {
   connectedAt: string;
 };
 
-type Attachment = AgentAttachment | ConsoleAttachment;
+type TerminalAttachment = {
+  kind: "terminal";
+  terminalId: string;
+  deviceId: string;
+  tenantId: string;
+  userId: string;
+  connectedAt: string;
+};
+
+type Attachment = AgentAttachment | ConsoleAttachment | TerminalAttachment;
 
 interface SoftwareReleaseRow {
   app_id: string;
@@ -89,6 +102,7 @@ export class Gateway extends DurableObject<Env> {
 
     if (url.pathname === "/agent/connect") return this.acceptAgent(request);
     if (url.pathname === "/console/connect") return this.acceptConsole(request);
+    if (url.pathname === "/terminal/connect") return this.acceptTerminal(request);
     return new Response("Not found", { status: 404 });
   }
 
@@ -137,6 +151,150 @@ export class Gateway extends DurableObject<Env> {
     server.serializeAttachment(attachment);
     this.ctx.acceptWebSocket(server);
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private acceptTerminal(request: Request): Response {
+    const terminalId = request.headers.get("x-rmm-terminal-id");
+    const deviceId = request.headers.get("x-rmm-device-id");
+    const tenantId = request.headers.get("x-rmm-tenant-id");
+    const userId = request.headers.get("x-rmm-user-id");
+    if (!terminalId || !deviceId || !tenantId || !userId) {
+      return new Response("Missing terminal context", { status: 400 });
+    }
+    const engineHeader = request.headers.get("x-rmm-terminal-engine");
+    const engine = engineHeader === "powershell" || engineHeader === "bash" ? engineHeader : "auto";
+
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (att?.kind === "terminal" && att.terminalId === terminalId) {
+        try {
+          ws.close(4001, "replaced by a newer terminal socket");
+        } catch {
+          // already closed
+        }
+      }
+    }
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    const attachment: TerminalAttachment = {
+      kind: "terminal",
+      terminalId,
+      deviceId,
+      tenantId,
+      userId,
+      connectedAt: isoNow(),
+    };
+    server.serializeAttachment(attachment);
+    this.ctx.acceptWebSocket(server);
+
+    const agent = this.findAgentSocket(deviceId, tenantId);
+    if (!agent) {
+      this.sendTerminalExit(server, terminalId, "Device is offline; interactive terminal requires a live agent connection.");
+    } else {
+      try {
+        agent.send(JSON.stringify({ type: "terminal_open", terminalId, engine }));
+      } catch {
+        this.sendTerminalExit(server, terminalId, "Could not reach the agent control connection.");
+      }
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private sendTerminalExit(ws: WebSocket, terminalId: string, error: string, exitCode = -1): void {
+    try {
+      if (ws.readyState === 1) {
+        ws.send(JSON.stringify({ type: "terminal_exit", terminalId, exitCode, error }));
+      }
+    } catch {
+      // Socket already gone.
+    }
+  }
+
+  private handleTerminalClientFrame(att: TerminalAttachment, ws: WebSocket, data: unknown): void {
+    const parsed = terminalClientMessageSchema.safeParse(data);
+    if (!parsed.success) return;
+    const frame = parsed.data;
+    const agent = this.findAgentSocket(att.deviceId, att.tenantId);
+
+    if (frame.type === "close") {
+      if (agent) {
+        try {
+          agent.send(JSON.stringify({ type: "terminal_close", terminalId: att.terminalId }));
+        } catch {
+          // Agent socket closed meanwhile.
+        }
+      }
+      try {
+        ws.close(1000, "client closed terminal");
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    if (!agent) {
+      this.sendTerminalExit(ws, att.terminalId, "Device connection lost.");
+      return;
+    }
+    try {
+      if (frame.type === "input") {
+        agent.send(JSON.stringify({ type: "terminal_input", terminalId: att.terminalId, data: frame.data }));
+      } else if (frame.type === "interrupt") {
+        agent.send(JSON.stringify({ type: "terminal_interrupt", terminalId: att.terminalId }));
+      }
+    } catch {
+      this.sendTerminalExit(ws, att.terminalId, "Device connection lost.");
+    }
+  }
+
+  private routeTerminalFromAgent(
+    att: AgentAttachment,
+    msg: TerminalOpenedMessage | TerminalOutputMessage | TerminalExitMessage,
+  ): void {
+    const target = this.ctx.getWebSockets().find((ws) => {
+      const terminal = this.attachment(ws);
+      return (
+        terminal?.kind === "terminal" &&
+        terminal.terminalId === msg.terminalId &&
+        terminal.tenantId === att.tenantId &&
+        terminal.deviceId === att.deviceId &&
+        ws.readyState === 1
+      );
+    });
+    if (!target) {
+      if (msg.type === "terminal_opened") {
+        const agent = this.findAgentSocket(att.deviceId, att.tenantId);
+        try {
+          agent?.send(JSON.stringify({ type: "terminal_close", terminalId: msg.terminalId }));
+        } catch {
+          // Agent socket gone.
+        }
+      }
+      return;
+    }
+    try {
+      target.send(
+        JSON.stringify(msg.type === "terminal_output" ? { ...msg, data: stripAnsi(msg.data) } : msg),
+      );
+    } catch {
+      // Terminal socket closed; its close handler stops the agent shell.
+    }
+  }
+
+  private notifyTerminalsDisconnected(att: AgentAttachment): void {
+    for (const ws of this.ctx.getWebSockets()) {
+      const terminal = this.attachment(ws);
+      if (
+        terminal?.kind !== "terminal" ||
+        terminal.tenantId !== att.tenantId ||
+        terminal.deviceId !== att.deviceId
+      ) {
+        continue;
+      }
+      this.sendTerminalExit(ws, terminal.terminalId, "Device connection lost.");
+    }
   }
 
   /** RPC: ask an online agent to start an on-demand remote VNC session. */
@@ -336,6 +494,10 @@ export class Gateway extends DurableObject<Env> {
     }
 
     if (att.kind === "console") return;
+    if (att.kind === "terminal") {
+      this.handleTerminalClientFrame(att, ws, data);
+      return;
+    }
 
     const parsed = agentToServerMessageSchema.safeParse(data);
     if (!parsed.success) {
@@ -354,6 +516,10 @@ export class Gateway extends DurableObject<Env> {
     }
     if (msg.type === "remote_session_status") {
       await this.handleRemoteSessionStatus(att, msg);
+      return;
+    }
+    if (msg.type === "terminal_opened" || msg.type === "terminal_output" || msg.type === "terminal_exit") {
+      this.routeTerminalFromAgent(att, msg);
       return;
     }
 
@@ -382,7 +548,21 @@ export class Gateway extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket, _code: number, _reason: string, _wasClean: boolean): Promise<void> {
     const att = this.attachment(ws);
-    if (!att || att.kind !== "agent") return;
+    if (!att) return;
+    if (att.kind === "terminal") {
+      const agent = this.findAgentSocket(att.deviceId, att.tenantId);
+      if (agent) {
+        try {
+          agent.send(JSON.stringify({ type: "terminal_close", terminalId: att.terminalId }));
+        } catch {
+          // Agent socket already gone.
+        }
+      }
+      return;
+    }
+    if (att.kind !== "agent") return;
+
+    this.notifyTerminalsDisconnected(att);
 
     const hasReplacement = this.ctx
       .getWebSockets()

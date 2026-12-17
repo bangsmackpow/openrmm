@@ -343,7 +343,56 @@ async function main() {
     console.log("   Monitoring shows the endpoint's latest health sample; email configuration notice visible.");
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-monitoring.png"), fullPage: true });
 
-    console.log("12. Checking on-demand remote VNC session and relay");
+    console.log("12. Checking interactive PowerShell terminal");
+    await page.getByRole("link", { name: "Devices", exact: true }).first().click();
+    await waitForPath(page, (url) => url.pathname === "/devices", { label: "devices page for terminal" });
+    await page.locator('[data-hydrated="true"]').waitFor({ timeout: 20_000 });
+    const terminalRow = page.locator("tbody tr").filter({ hasText: deviceName }).first();
+    await terminalRow.getByRole("link", { name: "Terminal" }).click();
+    await waitForPath(page, (url) => url.pathname.startsWith("/devices/dev_") && url.searchParams.get("terminal") === "1", {
+      label: "device terminal page",
+    });
+    const terminalPanel = page.getByTestId("terminal-panel");
+    await terminalPanel.waitFor({ timeout: 20_000 });
+    await page.getByTestId("terminal-status").filter({ hasText: "Connected" }).waitFor({ timeout: 25_000 });
+    const terminalInput = page.getByTestId("terminal-input");
+    const terminalOutput = page.getByTestId("terminal-output");
+    await terminalInput.fill(`$rmm_e2e = 40 + 2; Write-Output "TERM-$rmm_e2e-${suffix}"`);
+    await terminalInput.press("Enter");
+    await waitUntil(async () => (await terminalOutput.innerText()).includes(`TERM-42-${suffix}`), {
+      timeout: 20_000,
+      label: "interactive terminal command output",
+    });
+    await terminalInput.fill(`Write-Output "NEXT-$($rmm_e2e + 1)"`);
+    await terminalInput.press("Enter");
+    await waitUntil(async () => (await terminalOutput.innerText()).includes("NEXT-43"), {
+      timeout: 20_000,
+      label: "interactive terminal state persistence",
+    });
+    await terminalInput.fill("Start-Sleep -Seconds 30");
+    await terminalInput.press("Enter");
+    await waitUntil(async () => (await terminalOutput.innerText()).includes("Start-Sleep -Seconds 30"), {
+      timeout: 15_000,
+      label: "terminal to echo the long-running command",
+    });
+    await page.getByTestId("terminal-interrupt").click();
+    await waitUntil(async () => (await terminalOutput.innerText()).includes("Restarting shell"), {
+      timeout: 15_000,
+      label: "terminal interrupt to restart the shell",
+    });
+    await page.getByTestId("terminal-status").filter({ hasText: "Connected" }).waitFor({ timeout: 20_000 });
+    await terminalInput.fill(`Write-Output "AFTER-INTERRUPT-${suffix}"`);
+    await terminalInput.press("Enter");
+    await waitUntil(async () => (await terminalOutput.innerText()).includes(`AFTER-INTERRUPT-${suffix}`), {
+      timeout: 20_000,
+      label: "restarted terminal to run a command",
+    });
+    await page.getByTestId("terminal-disconnect").click();
+    await page.getByTestId("terminal-open").waitFor({ timeout: 10_000 });
+    console.log("   Interactive PowerShell ran stateful commands, restarted on interrupt, and disconnected cleanly.");
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-terminal.png"), fullPage: true });
+
+    console.log("13. Checking on-demand remote VNC session and relay");
     await page.getByRole("link", { name: "Devices", exact: true }).first().click();
     await waitForPath(page, (url) => url.pathname === "/devices", { label: "devices page for remote" });
     await page.locator('[data-hydrated="true"]').waitFor({ timeout: 20_000 });

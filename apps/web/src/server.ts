@@ -4,6 +4,7 @@ import {
   handleAgentRemoteConnect,
   handleRealtimeConnect,
   handleRemoteViewerConnect,
+  handleTerminalConnect,
 } from "#/server/gateway/agent-api";
 import { runMonitoringTick } from "#/server/monitoring/tick";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
@@ -31,6 +32,10 @@ export default {
     if (url.pathname === "/remote/connect") {
       const env = (await import("cloudflare:workers")).env;
       return handleRemoteViewerConnect(request, env);
+    }
+    if (url.pathname === "/terminal/connect") {
+      const env = (await import("cloudflare:workers")).env;
+      return handleTerminalConnect(request, env);
     }
 
     // TanStack Start reads its own bindings from cloudflare:workers.

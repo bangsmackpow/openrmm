@@ -186,6 +186,52 @@ type RemoteSessionStatusMessage struct {
 	Message   string `json:"message,omitempty"`
 }
 
+// Terminal frames drive an interactive PowerShell/Bash shell over the control socket.
+type TerminalOpenMessage struct {
+	Type       string `json:"type"`
+	TerminalID string `json:"terminalId"`
+	Engine     string `json:"engine,omitempty"`
+}
+
+type TerminalInputMessage struct {
+	Type       string `json:"type"`
+	TerminalID string `json:"terminalId"`
+	Data       string `json:"data"`
+}
+
+type TerminalInterruptMessage struct {
+	Type       string `json:"type"`
+	TerminalID string `json:"terminalId"`
+}
+
+type TerminalCloseMessage struct {
+	Type       string `json:"type"`
+	TerminalID string `json:"terminalId"`
+}
+
+type TerminalOpenedMessage struct {
+	Type       string `json:"type"`
+	TerminalID string `json:"terminalId"`
+	Engine     string `json:"engine"`
+	Version    string `json:"version,omitempty"`
+	PID        int    `json:"pid,omitempty"`
+}
+
+type TerminalOutputMessage struct {
+	Type       string `json:"type"`
+	TerminalID string `json:"terminalId"`
+	Seq        int    `json:"seq"`
+	Stream     string `json:"stream"`
+	Data       string `json:"data"`
+}
+
+type TerminalExitMessage struct {
+	Type       string `json:"type"`
+	TerminalID string `json:"terminalId"`
+	ExitCode   int    `json:"exitCode"`
+	Error      string `json:"error,omitempty"`
+}
+
 type AckMessage struct {
 	Type   string `json:"type"`
 	JobID  string `json:"jobId"`

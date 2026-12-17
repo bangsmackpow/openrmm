@@ -1,5 +1,16 @@
 package executor
 
+// StreamCleaner strips ANSI/VT escape sequences from streamed chunks while
+// preserving sequences split across chunk boundaries. It is not safe for
+// concurrent use; give each output stream its own cleaner.
+type StreamCleaner struct {
+	stripper ansiStripper
+}
+
+func (c *StreamCleaner) Strip(input []byte) []byte {
+	return c.stripper.strip(input)
+}
+
 // ansiStripper removes ANSI/VT escape sequences from streamed command output
 // (PowerShell 7 table headers, coloured Write-Host output, progress spinners,
 // etc.) while handling sequences split across read chunks.
