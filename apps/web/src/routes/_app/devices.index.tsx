@@ -11,6 +11,7 @@ import {
   RefreshCw,
   SquareTerminal,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -19,7 +20,9 @@ import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
   createEnrollmentTokenFn,
   listDevicesFn,
+  revokeEnrollmentTokenFn,
   type DeviceListView,
+  type EnrollmentTokenView,
 } from "#/server/functions/devices";
 
 export const Route = createFileRoute("/_app/devices/")({
@@ -99,6 +102,7 @@ function HealthSnapshot({ device }: { device: DeviceListView }) {
   return (
     <span
       className={`font-mono text-[11.5px] ${stale ? "text-mist-500" : "text-mist-200"}`}
+      suppressHydrationWarning
       title={`Snapshot ${formatRelativeTime(device.health.ts)}${
         disk ? ` · ${disk.mount} has ${formatBytesCompact(disk.freeBytes)} free of ${formatBytesCompact(disk.totalBytes)}` : ""
       }`}
@@ -123,11 +127,15 @@ function HealthSnapshot({ device }: { device: DeviceListView }) {
 function DevicesPage() {
   const initial = Route.useLoaderData();
   const [devices, setDevices] = useState(initial.devices);
+  const [tokens, setTokens] = useState<EnrollmentTokenView[]>(initial.enrollmentTokens);
   const [fetchedAt, setFetchedAt] = useState(initial.fetchedAt);
   const [refreshing, setRefreshing] = useState(false);
   const [enrollOpen, setEnrollOpen] = useState(false);
   const [label, setLabel] = useState("");
-  const [token, setToken] = useState<{ token: string; expiresAt: string } | null>(null);
+  const [tokenMode, setTokenMode] = useState<"single" | "multiple">("single");
+  const [maxDevices, setMaxDevices] = useState("");
+  const [token, setToken] = useState<{ id: string; token: string; expiresAt: string; maxUses: number } | null>(null);
+  const [revokingTokenId, setRevokingTokenId] = useState<string | null>(null);
   const [enrolling, setEnrolling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [origin, setOrigin] = useState(initial.agentOrigin || "");
@@ -148,6 +156,7 @@ function DevicesPage() {
     try {
       const next = await listDevicesFn();
       setDevices(next.devices);
+      setTokens(next.enrollmentTokens);
       setFetchedAt(next.fetchedAt);
     } catch {
       // Keep the last known list; polling will retry.
@@ -174,17 +183,53 @@ function DevicesPage() {
 
   async function handleGenerateToken() {
     setError(null);
+    let maxUses = 1;
+    if (tokenMode === "multiple") {
+      if (maxDevices.trim()) {
+        const parsed = Number(maxDevices);
+        if (!Number.isInteger(parsed) || parsed < 2 || parsed > 1000) {
+          setError("Max devices must be a whole number between 2 and 1000, or left blank for unlimited.");
+          return;
+        }
+        maxUses = parsed;
+      } else {
+        maxUses = 0;
+      }
+    }
     setEnrolling(true);
     try {
-      const created = await createEnrollmentTokenFn({ data: { label: label.trim() || undefined } });
-      setToken({ token: created.token, expiresAt: created.expiresAt });
+      const created = await createEnrollmentTokenFn({
+        data: { label: label.trim() || undefined, maxUses },
+      });
+      setToken({ id: created.id, token: created.token, expiresAt: created.expiresAt, maxUses: created.maxUses });
       if (created.agentOrigin) setOrigin(created.agentOrigin);
       setCopied(null);
+      await refresh();
     } catch (cause) {
       setError(friendlyError(cause));
     } finally {
       setEnrolling(false);
     }
+  }
+
+  async function handleRevokeToken(tokenId: string) {
+    setRevokingTokenId(tokenId);
+    setError(null);
+    try {
+      await revokeEnrollmentTokenFn({ data: { id: tokenId } });
+      setTokens((previous) => previous.filter((entry) => entry.id !== tokenId));
+      setToken((current) => (current?.id === tokenId ? null : current));
+    } catch (cause) {
+      setError(friendlyError(cause));
+    } finally {
+      setRevokingTokenId(null);
+    }
+  }
+
+  function tokenModeLabel(maxUses: number): string {
+    if (maxUses === 1) return "Single-use";
+    if (maxUses === 0) return "Reusable · unlimited";
+    return `Reusable · up to ${maxUses}`;
   }
 
   async function copyText(text: string, key: string) {
@@ -244,9 +289,11 @@ function DevicesPage() {
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Enroll a Windows endpoint</h2>
               <p className="mt-0.5 text-xs leading-relaxed text-mist-500">
-                Generate a one-time token, then run the install command in an elevated PowerShell on the endpoint. It
-                installs the OpenRMMAgent Windows service, enrolls this device, and starts automatically at boot. The
-                token is shown only now and expires after 24 hours.
+                Generate a token, then run the install command in an elevated PowerShell on the endpoint. Single-use
+                tokens enroll one device; reusable tokens work on multiple endpoints until they expire, reach their
+                limit, or are revoked — treat them like a password. It installs the OpenRMMAgent Windows service,
+                enrolls the device, and starts automatically at boot. The token is shown only now and expires after 24
+                hours.
               </p>
             </div>
           </div>
@@ -264,6 +311,40 @@ function DevicesPage() {
                 onChange={(event) => setLabel(event.target.value)}
                 placeholder="e.g. Front desk PCs"
               />
+              <label htmlFor="enroll-token-mode" className="label mt-4">
+                Token mode
+              </label>
+              <select
+                id="enroll-token-mode"
+                className="input mt-1"
+                value={tokenMode}
+                onChange={(event) => setTokenMode(event.target.value as "single" | "multiple")}
+              >
+                <option value="single">Single device (one-time token)</option>
+                <option value="multiple">Multiple devices (reusable token)</option>
+              </select>
+              {tokenMode === "multiple" && (
+                <>
+                  <label htmlFor="enroll-max-devices" className="label mt-3">
+                    Max devices{" "}
+                    <span className="font-normal normal-case tracking-normal text-mist-500">(blank = unlimited)</span>
+                  </label>
+                  <input
+                    id="enroll-max-devices"
+                    className="input mt-1"
+                    type="number"
+                    min={2}
+                    max={1000}
+                    value={maxDevices}
+                    onChange={(event) => setMaxDevices(event.target.value)}
+                    placeholder="Unlimited"
+                  />
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-mist-500">
+                    The same install command can be run on each endpoint until it reaches this limit, expires, or is
+                    revoked.
+                  </p>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => void handleGenerateToken()}
@@ -300,7 +381,7 @@ function DevicesPage() {
                   <div className="rounded-xl border border-white/[0.08] bg-black/25 p-3.5">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
-                        Enrollment token · expires {formatDateTime(token.expiresAt)}
+                        Enrollment token · {tokenModeLabel(token.maxUses)} · expires {formatDateTime(token.expiresAt)}
                       </span>
                       <button
                         type="button"
@@ -344,7 +425,7 @@ function DevicesPage() {
                     <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-mist-300">
                       <li>PowerShell downloads and SHA-256-verifies <span className="break-all font-mono text-mist-300">{origin}/download/rmm-agent.exe</span> over HTTPS.</li>
                       <li>It installs the <span className="font-mono text-mist-300">OpenRMMAgent</span> service under LocalSystem with automatic startup.</li>
-                      <li>The service enrolls this endpoint with the one-time token, then deletes the bootstrap file.</li>
+                      <li>The service enrolls this endpoint with the token, then deletes the bootstrap file. For a reusable token, run the same command on each endpoint until it reaches its limit, expires, or is revoked.</li>
                       <li>You can close PowerShell. The device appears <strong className="font-semibold text-mist-200">Online</strong> in Devices, and reconnects automatically after reboots.</li>
                     </ol>
                     <p className="mt-2.5 text-[11px] leading-relaxed text-mist-500">
@@ -356,6 +437,48 @@ function DevicesPage() {
               )}
             </div>
           </div>
+
+          {tokens.length > 0 && (
+            <div className="border-t border-white/[0.06] px-5 py-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-mist-200">Active enrollment tokens</h3>
+                <span className="text-[11px] text-mist-500">{tokens.length} usable</span>
+              </div>
+              <ul className="mt-2 divide-y divide-white/[0.05]">
+                {tokens.map((entry) => (
+                  <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                    <div className="min-w-0">
+                      <p className="flex flex-wrap items-center gap-2 text-[12.5px] text-mist-100">
+                        <span className="truncate">{entry.label || "Untitled token"}</span>
+                        <span className={`badge ${entry.maxUses === 1 ? "badge-muted" : "badge-warn"}`}>
+                          {tokenModeLabel(entry.maxUses)}
+                        </span>
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-mist-500">
+                        Used {entry.useCount}
+                        {entry.maxUses > 0 ? ` / ${entry.maxUses}` : " (unlimited)"} · expires{" "}
+                        {formatDateTime(entry.expiresAt)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm text-red-200"
+                      onClick={() => void handleRevokeToken(entry.id)}
+                      disabled={revokingTokenId === entry.id}
+                      title="Revoke this enrollment token"
+                    >
+                      {revokingTokenId === entry.id ? (
+                        <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      Revoke
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
       )}
 
@@ -412,6 +535,7 @@ function DevicesPage() {
                         <td className="px-4 py-2.5">
                           <span
                             className={`relative inline-flex h-5 w-5 items-center justify-center rounded-full ring-4 ${styles.ring}`}
+                            suppressHydrationWarning
                             title={status.label}
                             aria-label={status.label}
                           >

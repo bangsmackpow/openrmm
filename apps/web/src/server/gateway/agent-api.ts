@@ -61,29 +61,40 @@ async function handleEnroll(request: Request, env: Env): Promise<Response> {
 
   const now = new Date().toISOString();
   const tokenHash = await sha256Hex(input.token);
-  const token = await env.DB.prepare("SELECT id, tenant_id, expires_at, used_at FROM enrollment_tokens WHERE token_hash = ?")
-    .bind(tokenHash)
-    .first<{ id: string; tenant_id: string; expires_at: string; used_at: string | null }>();
-  if (!token || token.used_at || token.expires_at <= now) return errorJson("invalid_token", 401);
-
   const deviceId = `dev_${crypto.randomUUID()}`;
   const deviceSecret = randomToken(32);
   const secretHash = await sha256Hex(deviceSecret);
   const lanIp = input.capabilities.lanIp?.trim() || null;
   const wanIp = request.headers.get("cf-connecting-ip")?.trim() || null;
 
-  const [claim] = await env.DB.batch([
-    env.DB.prepare(
-      "UPDATE enrollment_tokens SET used_at = ?, used_by_device_id = ? WHERE id = ? AND tenant_id = ? AND used_at IS NULL",
-    ).bind(now, deviceId, token.id, token.tenant_id),
-    env.DB.prepare(
-      `INSERT INTO devices
-         (id, tenant_id, name, hostname, os, os_version, arch, agent_version, protocol_version, capabilities, secret_hash,
-          lan_ip, wan_ip, wan_ip_updated_at, created_at, updated_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-    ).bind(
+  // Atomically claim one use. Single-use tokens (max_uses=1) require used_at
+  // to be null; reusable tokens (0 = unlimited, >1 = limited) may be claimed
+  // until they expire, are revoked, or reach their limit.
+  const claim = await env.DB.prepare(
+    `UPDATE enrollment_tokens
+        SET use_count = use_count + 1,
+            used_at = COALESCE(used_at, ?),
+            used_by_device_id = COALESCE(used_by_device_id, ?)
+      WHERE token_hash = ?
+        AND revoked_at IS NULL
+        AND expires_at > ?
+        AND (max_uses = 0 OR use_count < max_uses)
+        AND (max_uses <> 1 OR used_at IS NULL)
+      RETURNING id, tenant_id`,
+  )
+    .bind(now, deviceId, tokenHash, now)
+    .first<{ id: string; tenant_id: string }>();
+  if (!claim) return errorJson("invalid_token", 401);
+
+  await env.DB.prepare(
+    `INSERT INTO devices
+       (id, tenant_id, name, hostname, os, os_version, arch, agent_version, protocol_version, capabilities, secret_hash,
+        lan_ip, wan_ip, wan_ip_updated_at, created_at, updated_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+  )
+    .bind(
       deviceId,
-      token.tenant_id,
+      claim.tenant_id,
       input.name.trim() || input.hostname,
       input.hostname,
       input.os,
@@ -97,18 +108,13 @@ async function handleEnroll(request: Request, env: Env): Promise<Response> {
       wanIp ? now : null,
       now,
       now,
-    ),
-  ]);
-
-  if ((claim.meta.changes ?? 0) === 0) {
-    // A concurrent enrollment consumed the token first; the batch rolled back the insert.
-    return errorJson("token_already_used", 409);
-  }
+    )
+    .run();
 
   const response: EnrollResponse = {
     deviceId,
     deviceSecret,
-    tenantId: token.tenant_id,
+    tenantId: claim.tenant_id,
     serverTime: now,
   };
   return json(enrollResponseSchema.parse(response), 201);

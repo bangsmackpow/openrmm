@@ -20,6 +20,10 @@ export const enrollmentTokens = sqliteTable(
     expiresAt: text("expires_at").notNull(),
     usedAt: text("used_at"),
     usedByDeviceId: text("used_by_device_id"),
+    /** 1 = single-use (default); 0 = unlimited reusable; >1 = limited reusable. */
+    maxUses: integer("max_uses").notNull().default(1),
+    useCount: integer("use_count").notNull().default(0),
+    revokedAt: text("revoked_at"),
   },
   (table) => [
     uniqueIndex("enrollment_tokens_token_hash_uq").on(table.tokenHash),

@@ -175,7 +175,8 @@ const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await requireAdmin();
-  const [rows, onlineIds, healthResult, alertResult] = await Promise.all([
+  const now = isoNow();
+  const [rows, onlineIds, healthResult, alertResult, tokenResult] = await Promise.all([
     listDeviceRows(ctx.tenant.id),
     gatewayStub(env).getOnlineDeviceIds(),
     env.DB.prepare(
@@ -194,6 +195,19 @@ export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () 
     )
       .bind(ctx.tenant.id)
       .all<OpenAlertRow>(),
+    env.DB.prepare(
+      `SELECT id, label, max_uses, use_count, expires_at, created_at, used_at
+         FROM enrollment_tokens
+        WHERE tenant_id = ?
+          AND revoked_at IS NULL
+          AND expires_at > ?
+          AND (max_uses = 0 OR use_count < max_uses)
+          AND (max_uses <> 1 OR used_at IS NULL)
+        ORDER BY created_at DESC
+        LIMIT 25`,
+    )
+      .bind(ctx.tenant.id, now)
+      .all<EnrollmentTokenRow>(),
   ]);
   const online = new Set(onlineIds);
   const healthByDevice = new Map((healthResult.results ?? []).map((row) => [row.device_id, parseHealth(row)]));
@@ -219,9 +233,18 @@ export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () 
       alerts: alertsByDevice.get(row.id) ?? { openCount: 0, criticalCount: 0, warningCount: 0, titles: [] },
     };
   });
+  const enrollmentTokens: EnrollmentTokenView[] = (tokenResult.results ?? []).map((row) => ({
+    id: row.id,
+    label: row.label,
+    maxUses: row.max_uses,
+    useCount: row.use_count,
+    expiresAt: row.expires_at,
+    createdAt: row.created_at,
+  }));
   return {
     devices,
-    fetchedAt: isoNow(),
+    enrollmentTokens,
+    fetchedAt: now,
     agentOrigin: agentOrigin(),
   };
 });
@@ -251,16 +274,40 @@ export const getDashboardFn = createServerFn({ method: "GET" }).handler(async ()
   };
 });
 
+export interface EnrollmentTokenView {
+  id: string;
+  label: string | null;
+  maxUses: number;
+  useCount: number;
+  expiresAt: string;
+  createdAt: string;
+}
+
+interface EnrollmentTokenRow {
+  id: string;
+  label: string | null;
+  max_uses: number;
+  use_count: number;
+  expires_at: string;
+  created_at: string;
+  used_at: string | null;
+}
+
 export const createEnrollmentTokenFn = createServerFn({ method: "POST" })
   .validator((data: unknown) =>
     z
-      .object({ label: z.string().trim().max(80).optional() })
+      .object({
+        label: z.string().trim().max(80).optional(),
+        // 1 = single-use, 0 = unlimited reusable, >1 = limited reusable.
+        maxUses: z.number().int().min(0).max(1000).optional(),
+      })
       .parse(data ?? {}),
   )
   .handler(async ({ data }) => {
     const ctx = await requireAdmin();
     const token = `${ENROLLMENT_TOKEN_PREFIX}${randomToken(32)}`;
     const tokenHash = await sha256Hex(token);
+    const maxUses = data.maxUses ?? 1;
     const now = Date.now();
     const createdAt = new Date(now).toISOString();
     const expiresAt = new Date(now + TOKEN_TTL_MS).toISOString();
@@ -276,6 +323,9 @@ export const createEnrollmentTokenFn = createServerFn({ method: "POST" })
         createdBy: ctx.user.id,
         createdAt,
         expiresAt,
+        maxUses,
+        useCount: 0,
+        revokedAt: null,
       });
 
     await writeAudit({
@@ -284,10 +334,32 @@ export const createEnrollmentTokenFn = createServerFn({ method: "POST" })
       action: "enrollment_token.created",
       targetType: "enrollment_token",
       targetId: id,
-      metadata: { label: data.label || null, expiresAt },
+      metadata: { label: data.label || null, expiresAt, maxUses },
     });
 
-    return { id, token, expiresAt, agentOrigin: agentOrigin() };
+    return { id, token, expiresAt, maxUses, label: data.label || null, agentOrigin: agentOrigin() };
+  });
+
+export const revokeEnrollmentTokenFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ id: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const now = isoNow();
+    const result = await env.DB.prepare(
+      "UPDATE enrollment_tokens SET revoked_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL",
+    )
+      .bind(now, data.id, ctx.tenant.id)
+      .run();
+    if ((result.meta.changes ?? 0) > 0) {
+      await writeAudit({
+        tenantId: ctx.tenant.id,
+        actorUserId: ctx.user.id,
+        action: "enrollment_token.revoked",
+        targetType: "enrollment_token",
+        targetId: data.id,
+      });
+    }
+    return { revoked: (result.meta.changes ?? 0) > 0 };
   });
 
 export const getDeviceDetailFn = createServerFn({ method: "GET" })
