@@ -176,6 +176,7 @@ export const jobViewSchema = z.object({
   timeoutSeconds: z.number().int(),
   exitCode: z.number().int().nullable(),
   output: z.string().nullable(),
+  outputTruncated: z.boolean().default(false),
   error: z.string().nullable(),
   engineUsed: z.string().nullable(),
   createdBy: z.string().nullable(),

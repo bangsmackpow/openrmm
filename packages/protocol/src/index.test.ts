@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   agentToServerMessageSchema,
   gatewayEventSchema,
+  jobViewSchema,
   PROTOCOL_VERSION,
   runCommandInputSchema,
   serverToAgentMessageSchema,
@@ -46,6 +47,31 @@ describe("protocol schemas", () => {
         at: new Date().toISOString(),
       }),
     ).toThrow();
+  });
+
+  it("defaults job outputTruncated to false for older payloads", () => {
+    const job = jobViewSchema.parse({
+      id: "job_1",
+      tenantId: "tenant_1",
+      deviceId: "device_1",
+      kind: "command",
+      engine: "auto",
+      script: "Get-Date",
+      status: "succeeded",
+      timeoutSeconds: 120,
+      exitCode: 0,
+      output: "ok",
+      error: null,
+      engineUsed: "pwsh",
+      createdBy: "user_1",
+      createdAt: new Date().toISOString(),
+      dispatchedAt: null,
+      ackedAt: null,
+      startedAt: null,
+      completedAt: null,
+      durationMs: 10,
+    });
+    expect(job.outputTruncated).toBe(false);
   });
 
   it("validates console events", () => {

@@ -30,6 +30,12 @@
       "migrations_dir": "migrations"
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "OUTPUTS",
+      "bucket_name": "openrmm-output"
+    }
+  ],
   "durable_objects": {
     "bindings": [
       {

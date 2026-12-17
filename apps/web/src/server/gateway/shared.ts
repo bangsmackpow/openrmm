@@ -2,6 +2,9 @@ import type { JobView, ScriptEngine } from "@rmm/protocol";
 
 export const GATEWAY_INSTANCE_NAME = "global";
 
+/** Preview kept on the job row; larger outputs are stored in full in R2. */
+export const JOB_OUTPUT_PREVIEW_BYTES = 16 * 1024;
+
 export interface JobRow {
   id: string;
   tenant_id: string;
@@ -13,6 +16,7 @@ export interface JobRow {
   status: string;
   exit_code: number | null;
   output: string | null;
+  output_r2_key: string | null;
   error: string | null;
   engine_used: string | null;
   created_by: string | null;
@@ -36,6 +40,7 @@ export function rowToJobView(row: JobRow): JobView {
     timeoutSeconds: row.timeout_seconds,
     exitCode: row.exit_code,
     output: row.output,
+    outputTruncated: Boolean(row.output_r2_key),
     error: row.error,
     engineUsed: row.engine_used,
     createdBy: row.created_by,

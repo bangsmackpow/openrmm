@@ -60,7 +60,10 @@ export const jobs = sqliteTable(
     timeoutSeconds: integer("timeout_seconds").notNull().default(120),
     status: text("status").notNull().default("queued"),
     exitCode: integer("exit_code"),
+    // Preview of command output (bounded). Full output lives in R2 when
+    // output_r2_key is set; see server/gateway/do.ts handleExit.
     output: text("output"),
+    outputR2Key: text("output_r2_key"),
     error: text("error"),
     engineUsed: text("engine_used"),
     createdBy: text("created_by"),
@@ -112,7 +115,13 @@ export const deviceSoftware = sqliteTable(
   ],
 );
 
-/** One-minute endpoint health sample. Raw retention is 7 days (cleaned by cron). */
+/**
+ * One-minute endpoint health sample. Raw retention is 7 days (cleaned by cron).
+ * Samples are read via the primary key (device_id, ts): the Monitoring page
+ * asks for one latest row per device, and retention deletes per device.
+ * Secondary tenant/time indexes only added write amplification, so they were
+ * dropped in migration 0003.
+ */
 export const metricSamples = sqliteTable(
   "metric_samples",
   {
@@ -125,11 +134,7 @@ export const metricSamples = sqliteTable(
     disksJson: text("disks_json").notNull().default("[]"),
     createdAt: text("created_at").notNull(),
   },
-  (table) => [
-    primaryKey({ columns: [table.deviceId, table.ts] }),
-    index("metric_samples_tenant_ts_idx").on(table.tenantId, table.ts),
-    index("metric_samples_ts_idx").on(table.ts),
-  ],
+  (table) => [primaryKey({ columns: [table.deviceId, table.ts] })],
 );
 
 /** Curated major Windows events. Deduplicated by device/channel/record id. */

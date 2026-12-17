@@ -62,12 +62,19 @@ export async function runMonitoringTick(env: Env): Promise<MonitoringTickResult>
   const eventsCutoff = new Date(now - EVENTS_RETENTION_MS).toISOString();
   const countersCutoff = new Date(now - COUNTER_RETENTION_MS).toISOString();
   const alertCutoff = new Date(now - RESOLVED_ALERT_RETENTION_MS).toISOString();
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM metric_samples WHERE ts < ?").bind(metricsCutoff),
+  // Delete raw metrics per device using the (device_id, ts) primary key instead
+  // of a global timestamp scan (the secondary time indexes were removed).
+  const cleanupStatements = [
     env.DB.prepare("DELETE FROM events WHERE ts < ?").bind(eventsCutoff),
     env.DB.prepare("DELETE FROM alert_counters WHERE updated_at < ?").bind(countersCutoff),
     env.DB.prepare("DELETE FROM alerts WHERE status = 'resolved' AND resolved_at IS NOT NULL AND resolved_at < ?").bind(alertCutoff),
-  ]);
+    ...devices.map((device) =>
+      env.DB.prepare("DELETE FROM metric_samples WHERE device_id = ? AND ts < ?").bind(device.id, metricsCutoff),
+    ),
+  ];
+  for (let offset = 0; offset < cleanupStatements.length; offset += 50) {
+    await env.DB.batch(cleanupStatements.slice(offset, offset + 50));
+  }
 
   return {
     checkedAt,

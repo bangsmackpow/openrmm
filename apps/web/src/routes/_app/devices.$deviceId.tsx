@@ -28,7 +28,7 @@ import {
   stageMs,
 } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
-import { getDeviceDetailFn, runCommandFn } from "#/server/functions/devices";
+import { getDeviceDetailFn, getJobOutputFn, runCommandFn } from "#/server/functions/devices";
 
 const SAMPLE_WINDOWS_SCRIPT = `Get-Process
   | Sort-Object CPU -Descending
@@ -71,6 +71,8 @@ function DeviceDetailPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [copiedOutput, setCopiedOutput] = useState(false);
+  const [fullOutput, setFullOutput] = useState<{ jobId: string; text: string } | null>(null);
+  const [loadingFullOutput, setLoadingFullOutput] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
@@ -197,6 +199,23 @@ function DeviceDetailPage() {
     }
   }
 
+  async function loadFullOutput() {
+    if (!selectedJob) return;
+    setLoadingFullOutput(true);
+    setSubmitError(null);
+    try {
+      const result = await getJobOutputFn({ data: { jobId: selectedJob.id } });
+      if (result.unavailable) {
+        setSubmitError("Full output is no longer available in storage; showing the saved preview.");
+      }
+      setFullOutput({ jobId: selectedJob.id, text: result.output });
+    } catch (cause) {
+      setSubmitError(friendlyError(cause));
+    } finally {
+      setLoadingFullOutput(false);
+    }
+  }
+
   async function copyOutput() {
     if (!outputText) return;
     try {
@@ -210,12 +229,13 @@ function DeviceDetailPage() {
   }
 
   const selectedActive = selectedJob ? !isTerminal(selectedJob.status) : false;
+  const loadedFullOutput = selectedJob && fullOutput?.jobId === selectedJob.id ? fullOutput.text : null;
   const outputText = selectedJob
     ? selectedJob.status === "delivery_failed"
       ? ""
       : selectedActive
         ? liveOutput
-        : (liveOutput || selectedJob.output || "")
+        : (loadedFullOutput ?? (liveOutput || selectedJob.output || ""))
     : "";
 
   return (
@@ -379,6 +399,22 @@ function DeviceDetailPage() {
                 </p>
               </div>
               <div className="flex items-center gap-2">
+                {selectedJob?.outputTruncated && loadedFullOutput === null && (
+                  <button
+                    type="button"
+                    onClick={() => void loadFullOutput()}
+                    disabled={loadingFullOutput}
+                    className="btn btn-sm"
+                    title="Load the complete output from storage"
+                  >
+                    {loadingFullOutput ? (
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Terminal className="h-3.5 w-3.5" />
+                    )}
+                    {loadingFullOutput ? "Loading…" : "Load full output"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void copyOutput()}

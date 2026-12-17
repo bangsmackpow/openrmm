@@ -71,7 +71,11 @@ function MonitoringPage() {
 
   useEffect(() => {
     setHydrated(true);
-    const timer = window.setInterval(() => void refresh(), 5000);
+    // Telemetry arrives once a minute; poll modestly and skip hidden tabs so
+    // an idle console does not generate needless Worker/D1/DO work.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, 30_000);
     return () => window.clearInterval(timer);
   }, []);
 

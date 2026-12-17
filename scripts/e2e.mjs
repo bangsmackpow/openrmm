@@ -236,6 +236,27 @@ async function main() {
     await page.getByText("Failed", { exact: true }).first().waitFor({ timeout: 10_000 });
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-device-command.png"), fullPage: true });
 
+    console.log("8b. Checking large output is offloaded to R2 with a D1 preview");
+    const longMarker = `end-of-long-output-${suffix}`;
+    const largeScript = `1..2000 | ForEach-Object { "line-$_-abcdefghijklmnopqrstuvwxyz0123456789" }; Write-Output "${longMarker}"`;
+    await page.getByLabel("Script", { exact: true }).fill(largeScript);
+    await page.getByRole("button", { name: "Run command" }).click();
+    await waitUntil(async () => (await exitCode.innerText()).trim().endsWith("0"), {
+      timeout: 30_000,
+      label: "large output job exit code 0",
+    });
+    const loadFullButton = page.getByRole("button", { name: "Load full output" });
+    await loadFullButton.waitFor({ timeout: 10_000 });
+    await loadFullButton.click();
+    await waitUntil(async () => (await loadFullButton.count()) === 0, {
+      timeout: 20_000,
+      label: "full output loaded from R2",
+    });
+    const fullOutputText = await output.innerText();
+    assert.ok(fullOutputText.length > 50_000, `expected full output > 50KB, got ${fullOutputText.length}`);
+    assert.ok(fullOutputText.includes(longMarker), "expected the final marker in the full output");
+    console.log("   Full output loaded from R2:", fullOutputText.length, "characters");
+
     console.log("9. Checking the Software page and automatic PowerShell 7 desired state");
     await page.getByRole("link", { name: "Software", exact: true }).first().click();
     await waitForPath(page, (url) => url.pathname === "/software", { label: "software page" });

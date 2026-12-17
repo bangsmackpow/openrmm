@@ -276,6 +276,7 @@ export const runCommandFn = createServerFn({ method: "POST" })
           timeoutSeconds,
           exitCode: null,
           output: null,
+          outputTruncated: false,
           error: null,
           engineUsed: null,
           createdBy: ctx.user.id,
@@ -298,6 +299,26 @@ export const getJobFn = createServerFn({ method: "GET" })
       .bind(data.jobId, ctx.tenant.id)
       .first<JobRow>();
     return row ? rowToJobView(row) : null;
+  });
+
+/** Loads the complete output for a job, falling back to the D1 preview when
+ * the output was small enough to live entirely on the job row. */
+export const getJobOutputFn = createServerFn({ method: "GET" })
+  .validator((data: unknown) => z.object({ jobId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const row = await env.DB.prepare("SELECT output, output_r2_key FROM jobs WHERE id = ? AND tenant_id = ?")
+      .bind(data.jobId, ctx.tenant.id)
+      .first<{ output: string | null; output_r2_key: string | null }>();
+    if (!row) throw new Error("Job not found.");
+    if (row.output_r2_key) {
+      const object = await env.OUTPUTS.get(row.output_r2_key);
+      if (!object) {
+        return { output: row.output ?? "", outputTruncated: true, unavailable: true };
+      }
+      return { output: await object.text(), outputTruncated: false, unavailable: false };
+    }
+    return { output: row.output ?? "", outputTruncated: false, unavailable: false };
   });
 
 export const mintRealtimeTicketFn = createServerFn({ method: "POST" }).handler(async () => {

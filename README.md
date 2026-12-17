@@ -15,9 +15,10 @@ Windows-first remote monitoring and management, built around two ideas:
 - **Windows service** — `OpenRMMAgent` runs under LocalSystem with automatic startup, failure recovery, single-generation log rotation, and clean shutdown. Logs: `C:\ProgramData\OpenRMM\agent.log`.
 - **Realtime gateway** — a Durable Object holds each agent's control WebSocket and console subscriptions. Commands are pushed directly; output, acks, and exit events stream back live.
 - **Go agent** — PowerShell 7 (`pwsh`) by default, Windows PowerShell 5.1 fallback, explicit 5.1 selection, timeout with process-tree termination, 256 KiB output cap, reconnect with jittered backoff, buffered exit frames, duplicate-job protection.
+- **Output storage** — the `jobs` row keeps a bounded 16 KiB preview; larger outputs are written to R2 (`openrmm-output`) and loaded on demand from the device page's **Load full output** button.
 - **Timing** — every job records created → dispatched → received → started → completed. The device page shows push, ack, total time-to-start, run time, and exit code. Cold-start time-to-start has measured 446 ms–1.09 s; a warm runspace pool is still planned.
 - **Software lifecycle** — a **Software** page deploys and updates **Google Chrome**, **Mozilla Firefox ESR**, and **PowerShell 7**. A device's desired state is pushed over its existing control socket; the agent downloads, verifies, installs, re-detects, and reports progress live. New catalog releases automatically retarget managed devices, so install and update are the same pipeline. PowerShell 7 is seeded automatically for every endpoint. See [Software lifecycle](#software-lifecycle).
-- **Monitoring & alerts** — endpoints upload CPU, memory, fixed-disk health, and curated major Windows events every 60 seconds. A **Monitoring** page shows endpoint health, major events, and open/resolved alerts; email notifications go to the support address through Resend. See [Monitoring & alerts](#monitoring--alerts).
+- **Monitoring & alerts** — endpoints upload CPU, memory, fixed-disk health, and curated major Windows events every 60 seconds. A **Monitoring** page (refreshing every 30 s while visible) shows endpoint health, major events, and open/resolved alerts; email notifications go to the support address through Resend. See [Monitoring & alerts](#monitoring--alerts).
 - **Tests** — protocol schemas, gateway ticket crypto, console formatters, email/alert-rule unit tests, Go executor tests (auto engine, explicit 5.1, non-zero exit, timeout/kill, bootstrap state), Go software tests (version compare, zip extraction/pointer activation, Authenticode verification, MSI registry detection), Go telemetry tests (CPU/memory/disk sampling and event collector), and a Playwright E2E script that drives the real UI and the staged agent binary through commands, Software, and Monitoring.
 
 ## Quick start (local)
@@ -174,7 +175,7 @@ pnpm stage:agent     # build + stage rmm-agent.exe and its SHA-256
 pnpm e2e
 ```
 
-`pnpm e2e` signs in with (or creates) `admin@builtnetwork.test` / `E2E-Strong-Passphrase-2026!` in the local database, issues an enrollment token, writes the same `bootstrap.json` the installer writes, starts the staged agent, asserts that bootstrap enrollment saves `identity.json` and removes `bootstrap.json`, then runs two PowerShell commands through the UI and checks output, exit codes, and latency. Screenshots go to `artifacts/`.
+`pnpm e2e` signs in with (or creates) `admin@builtnetwork.test` / `E2E-Strong-Passphrase-2026!` in the local database, issues an enrollment token, writes the same `bootstrap.json` the installer writes, starts the staged agent, asserts that bootstrap enrollment saves `identity.json` and removes `bootstrap.json`, then runs PowerShell commands through the UI (including a large-output command that verifies the D1 preview + R2 full-output flow), checks exit codes and latency, and checks Software and Monitoring. Screenshots go to `artifacts/`.
 
 To reset local state for a clean first-run flow, stop the dev server, remove `apps/web/.wrangler/state`, and run `pnpm db:migrate:local`. Never use the E2E credentials outside local development.
 
@@ -218,7 +219,8 @@ Browser console ──WSS──► Gateway Durable Object ◄──persistent WS
 ```
 
 - **One Cloudflare Worker** hosts the console, Better Auth, API routes, gateway Durable Object, and static assets including `/install.ps1` and the staged agent. Modules are separated so the agent gateway can become its own Worker/service later.
-- **D1** stores auth tables, organizations (tenants), members, devices, enrollment tokens, jobs, and audit events. Job output is stored on the job row (256 KiB cap).
+- **D1** stores auth tables, organizations (tenants), members, devices, enrollment tokens, jobs, telemetry, alerts, and audit events. Job rows keep a 16 KiB output preview; full outputs above that threshold live in R2 bucket `openrmm-output` and are fetched on demand.
+- **R2** (`OUTPUTS` binding) holds large job outputs. Raw metric retention cleanup now deletes per device via the `(device_id, ts)` primary key, and the redundant time indexes were dropped to reduce D1 write amplification.
 - **Durable Object** is the source of truth for live agent presence and routes realtime frames. It is not the durable store for jobs.
 - **Enrollment flow:** installer writes `C:\ProgramData\OpenRMM\bootstrap.json` (server, one-time token, name) and starts the LocalSystem service. On startup the agent exchanges the token via `POST /agent/v1/enroll`, saves `identity.json`, deletes `bootstrap.json`, then connects with `Authorization: Bearer <deviceId>.<secret>` over WSS.
 - **State directory permissions:** `install.ps1` restricts `C:\ProgramData\OpenRMM` to SYSTEM and local Administrators with `icacls`.

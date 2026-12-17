@@ -15,7 +15,7 @@ This document records the decisions behind Milestone 1 and the design direction 
 | Notifications | Email only, sent to a support address. More channels later through an adapter. |
 | Installation | PowerShell one-line installer and hosted agent download first. MSI packaging can wrap the same service setup later for GPO/Intune-style deployment. |
 | Long-term shape | Cloudflare is the starting platform, not a permanent constraint. Keep service boundaries, the agent protocol, and storage portable enough to move to owned infrastructure and microservices later. |
-| Cloudflare products | TanStack Start on Workers; Better Auth; D1; Durable Objects. Analytics Engine, R2, Queues, and Email are for the next slices. |
+| Cloudflare products | TanStack Start on Workers; Better Auth; D1; Durable Objects; R2 (`openrmm-output` for large job output). Analytics Engine and Queues are future scale-offload options. |
 
 ## Current implementation (Milestone 1)
 
@@ -60,7 +60,7 @@ installer to SYSTEM and local Administrators. Service restarts use SCM recovery 
    - resolves engine, writes the script to a temp file (UTF-8 BOM for 5.1), spawns `pwsh`/`powershell` hidden;
    - sends `ack: started` with engine and PID;
    - streams `output` frames (non-durable) and finally sends a durable `exit` frame containing exit code, duration, timed-out flag, error, and the complete output (capped at 256 KiB).
-6. Gateway DO updates D1 and broadcasts events to all console sockets for the tenant. Only the final exit output is written to D1; live chunks bypass the database.
+6. Gateway DO updates D1 and broadcasts events to all console sockets for the tenant. The `jobs` row stores at most a 16 KiB preview; larger final outputs are written to R2 (`OUTPUTS` bucket `openrmm-output`) and loaded on demand from the console. Live chunks bypass the database.
 7. The console page renders latency stages from D1 timestamps: created → dispatched → started → completed, plus exit code.
 
 If the agent's socket drops mid-job, acks/exits are buffered in memory and flushed on reconnect; live output chunks may be dropped, but the final exit carries full output. Jobs are not duplicated because the agent remembers job IDs for 10 minutes. A process restart loses in-flight work.
@@ -80,10 +80,11 @@ All application tables include `tenant_id` (the Better Auth organization id). Cr
 | `user`, `session`, `account`, `verification`, `organization`, `member`, `invitation`, `twoFactor` | Better Auth core + organization + two-factor plugins. |
 | `enrollment_tokens` | One-time, 24-hour tokens; only SHA-256 hashes are stored. Tenant-scoped, created by an admin. |
 | `devices` | Tenant device inventory: name, hostname, OS/version, arch, agent version, capabilities JSON, secret hash, last seen. Secrets are never returned by read APIs. |
-| `jobs` | Durable command records and full output (256 KiB cap), timestamps, engine used, exit code, duration, error, creator. |
+| `jobs` | Durable command records and a 16 KiB output preview + optional `output_r2_key` for full output in R2, timestamps, engine used, exit code, duration, error, creator. |
+| `metric_samples` | 60 s health samples keyed by `(device_id, ts)`; latest-row lookups and retention deletes use the primary key, with no secondary time indexes. |
 | `audit_events` | Append-only audit metadata: enrollment token creation, workspace creation, command dispatch/failure. |
 
-R2, Queues, and Analytics Engine bindings are intentionally not in `wrangler.jsonc` yet.
+R2 is wired for large job output (`OUTPUTS`). Queues and Analytics Engine bindings are intentionally not in `wrangler.jsonc` yet.
 
 ## Security model (current)
 

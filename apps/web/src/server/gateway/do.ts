@@ -13,7 +13,7 @@ import {
 } from "@rmm/protocol";
 import { DurableObject } from "cloudflare:workers";
 import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
-import { isoNow, rowToJobView, type JobRow } from "./shared";
+import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, rowToJobView, type JobRow } from "./shared";
 
 type AgentAttachment = {
   kind: "agent";
@@ -547,12 +547,29 @@ export class Gateway extends DurableObject<Env> {
     if (isTerminal(row.status)) return;
     const now = isoNow();
     const status = msg.timedOut ? "timed_out" : msg.exitCode === 0 ? "succeeded" : "failed";
-    const output = truncateUtf8(msg.output, MAX_OUTPUT_BYTES);
     const error = msg.error ?? (msg.timedOut ? "Command timed out" : null);
+
+    // Keep only a bounded preview in D1; store larger outputs in R2 so job
+    // rows do not grow the control database.
+    let output = msg.output;
+    let outputR2Key: string | null = null;
+    if (new TextEncoder().encode(msg.output).length > JOB_OUTPUT_PREVIEW_BYTES) {
+      const key = `${row.tenant_id}/jobs/${row.id}.txt`;
+      try {
+        await this.env.OUTPUTS.put(key, msg.output, {
+          httpMetadata: { contentType: "text/plain; charset=utf-8" },
+        });
+        outputR2Key = key;
+        output = truncateUtf8(msg.output, JOB_OUTPUT_PREVIEW_BYTES);
+      } catch (putError) {
+        console.warn("Gateway: failed to store full job output in R2; using bounded D1 output", putError);
+        output = truncateUtf8(msg.output, MAX_OUTPUT_BYTES);
+      }
+    }
 
     await this.env.DB.prepare(
       `UPDATE jobs
-          SET status = ?, exit_code = ?, output = ?, error = ?, duration_ms = ?,
+          SET status = ?, exit_code = ?, output = ?, output_r2_key = ?, error = ?, duration_ms = ?,
               completed_at = COALESCE(completed_at, ?),
               started_at = COALESCE(started_at, ?),
               acked_at = COALESCE(acked_at, ?),
@@ -563,6 +580,7 @@ export class Gateway extends DurableObject<Env> {
         status,
         msg.exitCode,
         output,
+        outputR2Key,
         error,
         msg.durationMs,
         now,
