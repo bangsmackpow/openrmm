@@ -23,7 +23,7 @@ import (
 	"builtnetwork.com/rmm/agent/internal/telemetry"
 )
 
-const AgentVersion = "0.6.1"
+const AgentVersion = "0.6.2"
 
 const (
 	writeTimeout     = 10 * time.Second

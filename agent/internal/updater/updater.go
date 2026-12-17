@@ -219,6 +219,9 @@ func (u *Updater) downloadBinary(ctx context.Context, manifest Manifest, stagedP
 		return err
 	}
 	request.Header.Set("User-Agent", "rmm-agent/"+u.currentVersion)
+	// Cloudflare's default cache key ignores query strings; ask the edge to
+	// revalidate so a new release is not shadowed by a cached older binary.
+	request.Header.Set("Cache-Control", "no-cache")
 	response, err := u.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("download agent update: %w", err)
