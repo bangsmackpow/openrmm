@@ -41,7 +41,7 @@ $cpu = Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average
     Uptime = "{0}d {1}h {2}m" -f $uptime.Days, $uptime.Hours, $uptime.Minutes
     CPUPercent = if ($null -ne $cpu.Average) { [math]::Round($cpu.Average, 1) } else { "unknown" }
     MemoryGB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
-} | Format-List`,
+} | Format-List | Out-String -Width 200`,
   },
   {
     id: "network-config",
@@ -66,12 +66,12 @@ $cpu = Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average
         @{Name='SizeGB'; Expression={ [math]::Round($_.Size / 1GB, 1) }},
         @{Name='FreeGB'; Expression={ [math]::Round($_.SizeRemaining / 1GB, 1) }},
         HealthStatus |
-    Format-Table -AutoSize
+    Format-Table -AutoSize | Out-String -Width 200
 
 Get-PhysicalDisk -ErrorAction SilentlyContinue |
     Select-Object FriendlyName, MediaType, HealthStatus, OperationalStatus,
         @{Name='SizeGB'; Expression={ [math]::Round($_.Size / 1GB, 1) }} |
-    Format-Table -AutoSize`,
+    Format-Table -AutoSize | Out-String -Width 200`,
   },
   {
     id: "top-processes",
@@ -86,7 +86,7 @@ Get-PhysicalDisk -ErrorAction SilentlyContinue |
     Select-Object -First 15 Name, Id,
         @{Name='CPU'; Expression={ if ($null -ne $_.CPU) { [math]::Round($_.CPU, 1) } else { 0 } }},
         @{Name='MemMB'; Expression={ [math]::Round($_.WorkingSet64 / 1MB, 1) }} |
-    Format-Table -AutoSize`,
+    Format-Table -AutoSize | Out-String -Width 200`,
   },
   {
     id: "logged-on-users",
@@ -118,7 +118,7 @@ Get-ItemProperty $paths -ErrorAction SilentlyContinue |
     Where-Object { $_.DisplayName } |
     Select-Object DisplayName, DisplayVersion, Publisher |
     Sort-Object DisplayName -Unique |
-    Format-Table -AutoSize`,
+    Format-Table -AutoSize | Out-String -Width 200`,
   },
   {
     id: "pending-reboot",
@@ -154,10 +154,10 @@ if ($reasons.Count -eq 0) {
     script: String.raw`Get-HotFix |
     Sort-Object InstalledOn -Descending |
     Select-Object -First 10 HotFixID, Description, InstalledOn |
-    Format-Table -AutoSize
+    Format-Table -AutoSize | Out-String -Width 200
 Get-Service wuauserv, bits -ErrorAction SilentlyContinue |
     Select-Object Name, Status, StartType |
-    Format-Table -AutoSize
+    Format-Table -AutoSize | Out-String -Width 200
 $lastRun = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\Results\Detect' -ErrorAction SilentlyContinue).LastSuccessTime
 "Last update detection: $(if ($lastRun) { $lastRun } else { 'unknown' })"`,
   },
@@ -174,7 +174,7 @@ $lastRun = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Wi
         Select-Object AntivirusEnabled, RealTimeProtectionEnabled,
             AntivirusSignatureVersion, AntivirusSignatureLastUpdated,
             QuickScanAge, FullScanAge |
-        Format-List
+        Format-List | Out-String -Width 200
 } catch {
     "Defender status unavailable: $($_.Exception.Message)"
 }
@@ -182,7 +182,7 @@ try {
     Get-MpThreatDetection -ErrorAction Stop |
         Sort-Object InitialDetectionTime -Descending |
         Select-Object -First 10 ThreatID, InitialDetectionTime, ActionSuccess |
-        Format-Table -AutoSize
+        Format-Table -AutoSize | Out-String -Width 200
 } catch {
     'No recent Defender threat detections reported.'
 }`,
@@ -203,7 +203,7 @@ $events = Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; Le
             if ($text.Length -gt 180) { $text.Substring(0, 180) } else { $text }
         }}
 if ($events) {
-    $events | Format-Table -AutoSize -Wrap
+    $events | Format-Table -AutoSize -Wrap | Out-String -Width 200
 } else {
     'No critical/error events in the last 24 hours.'
 }`,
@@ -219,7 +219,7 @@ if ($events) {
     script: String.raw`Get-CimInstance Win32_Service |
     Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' } |
     Select-Object Name, DisplayName, State, StartMode, StartName |
-    Format-Table -AutoSize`,
+    Format-Table -AutoSize | Out-String -Width 200`,
   },
   {
     id: "connectivity-test",

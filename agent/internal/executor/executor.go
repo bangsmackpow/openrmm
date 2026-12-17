@@ -186,12 +186,23 @@ func (e *Executor) Run(parent context.Context, job protocol.Job, hooks Hooks) Re
 	return result
 }
 
+// powerShellPrelude disables decorative ANSI formatting/progress output before
+// the user's script runs, so captured output stays plain text in the console.
+const powerShellPrelude = `if ($null -ne (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue)) {
+    $PSStyle.OutputRendering = 'PlainText'
+}
+$ProgressPreference = 'SilentlyContinue'
+$env:NO_COLOR = '1'
+$env:TERM = 'dumb'
+`
+
 func prepareScript(engine resolvedEngine, script, tmpDir string) ([]string, string, error) {
 	switch engine.Kind {
 	case "pwsh", "powershell":
 		path := filepath.Join(tmpDir, "job.ps1")
 		// Windows PowerShell 5.1 needs a BOM to decode non-ASCII scripts as UTF-8.
-		data := append([]byte{0xEF, 0xBB, 0xBF}, []byte(script)...)
+		combined := powerShellPrelude + script
+		data := append([]byte{0xEF, 0xBB, 0xBF}, []byte(combined)...)
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			return nil, "", fmt.Errorf("write script: %w", err)
 		}
@@ -396,11 +407,14 @@ func (c *outputCollector) String() string {
 
 func drain(pipe interface{ Read([]byte) (int, error) }, stream string, collector *outputCollector, wg *sync.WaitGroup) {
 	defer wg.Done()
+	stripper := &ansiStripper{}
 	buf := make([]byte, 4096)
 	for {
 		n, err := pipe.Read(buf)
 		if n > 0 {
-			collector.add(stream, buf[:n])
+			if cleaned := stripper.strip(buf[:n]); len(cleaned) > 0 {
+				collector.add(stream, cleaned)
+			}
 		}
 		if err != nil {
 			return

@@ -78,6 +78,21 @@ func TestRunAutoStreamsOutputAndExitCode(t *testing.T) {
 	}
 }
 
+func TestRunStripsPowerShellFormattingANSI(t *testing.T) {
+	requireWindowsPowerShell(t)
+	script := `[pscustomobject]@{ Name = 'alpha'; Value = 1 }, [pscustomobject]@{ Name = 'beta'; Value = 2 } | Format-Table -AutoSize`
+	result := New().Run(context.Background(), testJob(script, 20, "auto"), Hooks{})
+	if result.Error != "" {
+		t.Fatalf("unexpected error: %s", result.Error)
+	}
+	if strings.ContainsRune(result.Output, '\x1b') {
+		t.Fatalf("output still contains ANSI escape codes: %q", result.Output)
+	}
+	if !strings.Contains(result.Output, "Name") || !strings.Contains(result.Output, "alpha") {
+		t.Fatalf("output missing expected table text: %q", result.Output)
+	}
+}
+
 func TestRunReportsNonZeroExitCode(t *testing.T) {
 	requireWindowsPowerShell(t)
 	result := New().Run(context.Background(), testJob(`Write-Output "failing"; exit 7`, 20, "auto"), Hooks{})

@@ -54,3 +54,11 @@ export function rowToJobView(row: JobRow): JobView {
 }
 
 export const isoNow = () => new Date().toISOString();
+
+const ansiEscapePattern = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\^_])/g;
+
+/** Removes ANSI/VT colour/formatting escapes from command output for display
+ * and storage. Agents also strip output, but older agents may still send it. */
+export function stripAnsi(value: string): string {
+  return value.replace(ansiEscapePattern, "");
+}

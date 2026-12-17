@@ -14,7 +14,7 @@ import {
 import { DurableObject } from "cloudflare:workers";
 import { getMonitoringPolicy } from "#/server/monitoring/policy";
 import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
-import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, rowToJobView, type JobRow } from "./shared";
+import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, rowToJobView, stripAnsi, type JobRow } from "./shared";
 
 type AgentAttachment = {
   kind: "agent";
@@ -309,7 +309,7 @@ export class Gateway extends DurableObject<Env> {
         deviceId: row.device_id,
         seq: msg.seq,
         stream: msg.stream,
-        data: msg.data,
+        data: stripAnsi(msg.data),
       });
     } else if (msg.type === "exit") {
       await this.handleExit(row, msg);
@@ -639,22 +639,23 @@ export class Gateway extends DurableObject<Env> {
     const now = isoNow();
     const status = msg.canceled ? "cancelled" : msg.timedOut ? "timed_out" : msg.exitCode === 0 ? "succeeded" : "failed";
     const error = msg.error ?? (msg.canceled ? "Canceled by operator" : msg.timedOut ? "Command timed out" : null);
+    const cleanOutput = stripAnsi(msg.output);
 
     // Keep only a bounded preview in D1; store larger outputs in R2 so job
     // rows do not grow the control database.
-    let output = msg.output;
+    let output = cleanOutput;
     let outputR2Key: string | null = null;
-    if (new TextEncoder().encode(msg.output).length > JOB_OUTPUT_PREVIEW_BYTES) {
+    if (new TextEncoder().encode(cleanOutput).length > JOB_OUTPUT_PREVIEW_BYTES) {
       const key = `${row.tenant_id}/jobs/${row.id}.txt`;
       try {
-        await this.env.OUTPUTS.put(key, msg.output, {
+        await this.env.OUTPUTS.put(key, cleanOutput, {
           httpMetadata: { contentType: "text/plain; charset=utf-8" },
         });
         outputR2Key = key;
-        output = truncateUtf8(msg.output, JOB_OUTPUT_PREVIEW_BYTES);
+        output = truncateUtf8(cleanOutput, JOB_OUTPUT_PREVIEW_BYTES);
       } catch (putError) {
         console.warn("Gateway: failed to store full job output in R2; using bounded D1 output", putError);
-        output = truncateUtf8(msg.output, MAX_OUTPUT_BYTES);
+        output = truncateUtf8(cleanOutput, MAX_OUTPUT_BYTES);
       }
     }
 
