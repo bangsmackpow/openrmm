@@ -1662,7 +1662,8 @@ namespace GoVnc.Server
             {
                 DateTime now = DateTime.UtcNow;
                 int count = Interlocked.Increment(ref tracedInputEvents);
-                if (count > 20 && (now - lastInputTrace).TotalMilliseconds < 1000) return;
+                bool important = ev.IsKey || (ev.Mask & 0x1F) != 0;
+                if (!important && count > 10 && (now - lastInputTrace).TotalMilliseconds < 300) return;
                 lastInputTrace = now;
                 string kind;
                 if (ev.IsKey)
@@ -1834,11 +1835,25 @@ namespace GoVnc.Server
                 IntPtr handle = OpenEvent(EVENT_MODIFY_STATE, false, eventName);
                 if (handle != IntPtr.Zero)
                 {
-                    try { signaled = SetEvent(handle); }
+                    try
+                    {
+                        signaled = SetEvent(handle);
+                        if (!signaled)
+                        {
+                            Log.Write("SAS bridge SetEvent failed: Win32 " + Marshal.GetLastWin32Error());
+                        }
+                    }
                     finally { CloseHandle(handle); }
                 }
+                else
+                {
+                    Log.Write("SAS bridge unavailable: OpenEvent(" + eventName + ") Win32 " + Marshal.GetLastWin32Error());
+                }
             }
-            catch (Exception) { }
+            catch (Exception ex)
+            {
+                Log.Write("SAS bridge open failed: " + ex.GetType().Name + ": " + ex.Message);
+            }
             if (signaled)
             {
                 Log.Write("SAS requested via agent service bridge");

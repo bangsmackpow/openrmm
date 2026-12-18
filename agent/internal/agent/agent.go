@@ -26,7 +26,7 @@ import (
 	"builtnetwork.com/rmm/agent/internal/terminal"
 )
 
-const AgentVersion = "0.10.2"
+const AgentVersion = "0.10.3"
 
 const (
 	writeTimeout     = 10 * time.Second

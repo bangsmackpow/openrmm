@@ -62,6 +62,7 @@ func AcquireSASListener(logger *slog.Logger) func() {
 		sasStop = stop
 		sasDone = done
 		servicesAllowed := policyAllowsServices()
+		logger.Info("SAS bridge ready", "event", sasEventName, "servicesAllowed", servicesAllowed)
 		go runSASListener(logger, event, servicesAllowed, stop, done)
 	}
 	sasRefs++
@@ -198,6 +199,7 @@ func enableSoftwareSAS(logger *slog.Logger) sasPolicyOriginal {
 		state.had = true
 		state.value = uint32(value)
 		if state.value&1 != 0 {
+			logger.Info("SoftwareSASGeneration already allows services", "value", state.value)
 			return state // Services already allowed; nothing to restore.
 		}
 	} else if !errors.Is(getErr, registry.ErrNotExist) {
@@ -226,6 +228,7 @@ func enableSoftwareSAS(logger *slog.Logger) sasPolicyOriginal {
 		state.had = true
 		state.value = uint32(current)
 		if state.value&1 != 0 {
+			logger.Info("SoftwareSASGeneration already allows services", "value", state.value)
 			return state
 		}
 	} else if errors.Is(currentErr, registry.ErrNotExist) {
