@@ -25,6 +25,64 @@ namespace GoVnc.Server
     /// </summary>
     internal static class Program
     {
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int needed);
+        [DllImport("advapi32.dll")]
+        private static extern byte GetSidSubAuthorityCount(IntPtr sid);
+        [DllImport("advapi32.dll")]
+        private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint subAuthority);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private static string IntegrityLabel()
+        {
+            IntPtr token = IntPtr.Zero;
+            try
+            {
+                if (!OpenProcessToken(GetCurrentProcess(), 0x0008, out token))
+                {
+                    return "?err=" + Marshal.GetLastWin32Error();
+                }
+                IntPtr buffer = Marshal.AllocHGlobal(256);
+                try
+                {
+                    int needed;
+                    if (!GetTokenInformation(token, 25, buffer, 256, out needed))
+                    {
+                        return "?err=" + Marshal.GetLastWin32Error();
+                    }
+                    IntPtr sid = Marshal.ReadIntPtr(buffer);
+                    byte count = GetSidSubAuthorityCount(sid);
+                    if (count == 0) return "?";
+                    int rid = Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
+                    switch (rid)
+                    {
+                        case 0x4000: return "System";
+                        case 0x3000: return "High";
+                        case 0x2000: return "Medium";
+                        case 0x1000: return "Low";
+                        default: return "0x" + rid.ToString("x");
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+            catch (Exception ex)
+            {
+                return "err:" + ex.Message;
+            }
+            finally
+            {
+                if (token != IntPtr.Zero) CloseHandle(token);
+            }
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
@@ -43,6 +101,7 @@ namespace GoVnc.Server
                     Log.Write("GoVNC server starting: pid=" + Process.GetCurrentProcess().Id +
                               " user=" + identity.Name +
                               " admin=" + new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) +
+                              " integrity=" + IntegrityLabel() +
                               " version=" + typeof(Program).Assembly.GetName().Version);
                 }
                 catch (Exception ex)
@@ -1539,6 +1598,8 @@ namespace GoVnc.Server
         private static bool lastSendFailed;
         private static int lastSendError;
         private static bool lastSasRequested;
+        private static int lastSendCalls;
+        private static string lastKeyAction = "";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
@@ -1554,7 +1615,7 @@ namespace GoVnc.Server
         private static extern short VkKeyScanEx(char ch, IntPtr keyboardLayout);
         [DllImport("user32.dll")]
         private static extern IntPtr GetKeyboardLayout(uint threadId);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr OpenEvent(uint desiredAccess, bool inheritHandle, string name);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool SetEvent(IntPtr handle);
@@ -1631,6 +1692,8 @@ namespace GoVnc.Server
                         lastSendFailed = false;
                         lastSendError = 0;
                         lastSasRequested = false;
+                        lastSendCalls = 0;
+                        lastKeyAction = "";
                         bool forceDesktop = ev.IsKey || (ev.Mask & 0x07) != 0;
                         DesktopSwitcher.EnsureActiveDesktop(forceDesktop);
                         if (ev.IsKey) ProcessKey(ev.Down, ev.Keysym);
@@ -1690,7 +1753,15 @@ namespace GoVnc.Server
                     kind = "pointer mask=" + ev.Mask + " x=" + ev.X + " y=" + ev.Y + " cursor=" + cursorText;
                 }
                 string send = lastSendFailed ? "failed(" + lastSendError + ")" : "ok";
-                Log.Write("input: " + kind + " send=" + send + (lastSasRequested ? " sas=requested" : "") +
+                string extra = lastSasRequested ? " sas=requested" : "";
+                if (ev.IsKey)
+                {
+                    IntPtr layout = GetKeyboardLayout(0);
+                    extra += " action=" + (lastKeyAction.Length > 0 ? lastKeyAction : "none") +
+                             " sent=" + lastSendCalls +
+                             " layout=0x" + layout.ToInt64().ToString("x");
+                }
+                Log.Write("input: " + kind + " send=" + send + extra +
                           " | " + DesktopSwitcher.Describe() + " | fg=" + DesktopSwitcher.DescribeForeground());
             }
             catch (Exception) { }
@@ -1743,6 +1814,7 @@ namespace GoVnc.Server
                         ReleaseSasModifiers();
                         sasDeleteHeld = true;
                         lastSasRequested = true;
+                        lastKeyAction = "sas";
                         RequestSas();
                         return;
                     }
@@ -1764,7 +1836,11 @@ namespace GoVnc.Server
                         send = PressedModifiers.Remove((byte)vk);
                     }
                 }
-                if (send) SendKey((byte)vk, extended, down);
+                if (send)
+                {
+                    lastKeyAction = "special";
+                    SendKey((byte)vk, extended, down);
+                }
                 return;
             }
             if (keysym >= 0x01000000 && keysym <= 0x0110FFFF)
@@ -1772,6 +1848,7 @@ namespace GoVnc.Server
                 int codepoint = (int)(keysym - 0x01000000);
                 if (codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) return;
                 string text = Char.ConvertFromUtf32(codepoint);
+                lastKeyAction = "unicode";
                 for (int i = 0; i < text.Length; i++) SendUnicode(text[i], down);
                 return;
             }
@@ -1779,34 +1856,52 @@ namespace GoVnc.Server
             {
                 // Non-ASCII Latin-1 keysyms are sent as Unicode so typing
                 // works even when the endpoint keyboard layout differs.
+                lastKeyAction = "unicode";
                 SendUnicode((char)keysym, down);
                 return;
             }
             if (keysym >= 0x20 && keysym <= 0x7e)
             {
                 char ch = (char)keysym;
-                short scan = VkKeyScanEx(ch, GetKeyboardLayout(0));
-                if (scan != -1)
+                bool shortcutModifier = PressedModifiers.Contains(0x11) || PressedModifiers.Contains(0xa3) ||
+                                        PressedModifiers.Contains(0x12) || PressedModifiers.Contains(0xa5) ||
+                                        PressedModifiers.Contains(0x5b) || PressedModifiers.Contains(0x5c);
+                if (!shortcutModifier)
                 {
-                    byte mapVk = (byte)(scan & 0xff);
-                    byte modifiers = (byte)((scan >> 8) & 0xff);
-                    if ((modifiers & 1) != 0) needShift = true;
-                    bool control = (modifiers & 2) != 0;
-                    bool alt = (modifiers & 4) != 0;
-                    if (down)
-                    {
-                        if (needShift && !PressedModifiers.Contains(0x10)) SendKey(0x10, false, true);
-                        if (control && !PressedModifiers.Contains(0x11)) SendKey(0x11, false, true);
-                        if (alt && !PressedModifiers.Contains(0x12)) SendKey(0x12, false, true);
-                        SendKey(mapVk, false, true);
-                    }
-                    else
-                    {
-                        SendKey(mapVk, false, false);
-                        if (needShift && !PressedModifiers.Contains(0x10)) SendKey(0x10, false, false);
-                        if (control && !PressedModifiers.Contains(0x11)) SendKey(0x11, false, false);
-                        if (alt && !PressedModifiers.Contains(0x12)) SendKey(0x12, false, false);
-                    }
+                    // Plain typing uses Unicode injection: it does not depend on
+                    // the keyboard layout or VkKeyScanEx working on the secure
+                    // desktop, and produces the exact keysym character.
+                    lastKeyAction = "unicode";
+                    SendUnicode(ch, down);
+                    return;
+                }
+                IntPtr layout = GetKeyboardLayout(0);
+                short scan = VkKeyScanEx(ch, layout);
+                if (scan == -1)
+                {
+                    lastKeyAction = "unicode-fallback";
+                    SendUnicode(ch, down);
+                    return;
+                }
+                lastKeyAction = "vk";
+                byte mapVk = (byte)(scan & 0xff);
+                byte modifiers = (byte)((scan >> 8) & 0xff);
+                if ((modifiers & 1) != 0) needShift = true;
+                bool control = (modifiers & 2) != 0;
+                bool alt = (modifiers & 4) != 0;
+                if (down)
+                {
+                    if (needShift && !PressedModifiers.Contains(0x10)) SendKey(0x10, false, true);
+                    if (control && !PressedModifiers.Contains(0x11)) SendKey(0x11, false, true);
+                    if (alt && !PressedModifiers.Contains(0x12)) SendKey(0x12, false, true);
+                    SendKey(mapVk, false, true);
+                }
+                else
+                {
+                    SendKey(mapVk, false, false);
+                    if (needShift && !PressedModifiers.Contains(0x10)) SendKey(0x10, false, false);
+                    if (control && !PressedModifiers.Contains(0x11)) SendKey(0x11, false, false);
+                    if (alt && !PressedModifiers.Contains(0x12)) SendKey(0x12, false, false);
                 }
             }
         }
@@ -1903,6 +1998,7 @@ namespace GoVnc.Server
 
         private static void SendInputs(INPUT input)
         {
+            lastSendCalls++;
             INPUT[] inputs = new INPUT[] { input };
             uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
             if (sent == 0)
