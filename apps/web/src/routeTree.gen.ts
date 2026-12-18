@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
+import { Route as AcceptInvitationRouteImport } from './routes/accept-invitation'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
@@ -18,12 +19,18 @@ import { Route as AppMonitoringRouteImport } from './routes/_app/monitoring'
 import { Route as AppPatchesRouteImport } from './routes/_app/patches'
 import { Route as AppScriptsRouteImport } from './routes/_app/scripts'
 import { Route as AppSoftwareRouteImport } from './routes/_app/software'
+import { Route as AppTeamRouteImport } from './routes/_app/team'
 import { Route as AppDevicesIndexRouteImport } from './routes/_app/devices.index'
 import { Route as AppDevicesDeviceIdRouteImport } from './routes/_app/devices.$deviceId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AcceptInvitationRoute = AcceptInvitationRouteImport.update({
+  id: '/accept-invitation',
+  path: '/accept-invitation',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -66,6 +73,11 @@ const AppSoftwareRoute = AppSoftwareRouteImport.update({
   path: '/software',
   getParentRoute: () => AppRoute,
 } as any)
+const AppTeamRoute = AppTeamRouteImport.update({
+  id: '/team',
+  path: '/team',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppDevicesIndexRoute = AppDevicesIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -84,6 +96,7 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
+  '/accept-invitation': typeof AcceptInvitationRoute
   '/login': typeof LoginRoute
   '/setup': typeof SetupRoute
   '/devices': typeof AppDevicesRouteWithChildren
@@ -91,17 +104,20 @@ export interface FileRoutesByFullPath {
   '/patches': typeof AppPatchesRoute
   '/scripts': typeof AppScriptsRoute
   '/software': typeof AppSoftwareRoute
+  '/team': typeof AppTeamRoute
   '/devices/$deviceId': typeof AppDevicesDeviceIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/devices/': typeof AppDevicesIndexRoute
 }
 export interface FileRoutesByTo {
+  '/accept-invitation': typeof AcceptInvitationRoute
   '/login': typeof LoginRoute
   '/setup': typeof SetupRoute
   '/monitoring': typeof AppMonitoringRoute
   '/patches': typeof AppPatchesRoute
   '/scripts': typeof AppScriptsRoute
   '/software': typeof AppSoftwareRoute
+  '/team': typeof AppTeamRoute
   '/': typeof AppIndexRoute
   '/devices/$deviceId': typeof AppDevicesDeviceIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -110,6 +126,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
+  '/accept-invitation': typeof AcceptInvitationRoute
   '/login': typeof LoginRoute
   '/setup': typeof SetupRoute
   '/_app/devices': typeof AppDevicesRouteWithChildren
@@ -117,6 +134,7 @@ export interface FileRoutesById {
   '/_app/patches': typeof AppPatchesRoute
   '/_app/scripts': typeof AppScriptsRoute
   '/_app/software': typeof AppSoftwareRoute
+  '/_app/team': typeof AppTeamRoute
   '/_app/': typeof AppIndexRoute
   '/_app/devices/$deviceId': typeof AppDevicesDeviceIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -126,6 +144,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/accept-invitation'
     | '/login'
     | '/setup'
     | '/devices'
@@ -133,17 +152,20 @@ export interface FileRouteTypes {
     | '/patches'
     | '/scripts'
     | '/software'
+    | '/team'
     | '/devices/$deviceId'
     | '/api/auth/$'
     | '/devices/'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/accept-invitation'
     | '/login'
     | '/setup'
     | '/monitoring'
     | '/patches'
     | '/scripts'
     | '/software'
+    | '/team'
     | '/'
     | '/devices/$deviceId'
     | '/api/auth/$'
@@ -151,6 +173,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_app'
+    | '/accept-invitation'
     | '/login'
     | '/setup'
     | '/_app/devices'
@@ -158,6 +181,7 @@ export interface FileRouteTypes {
     | '/_app/patches'
     | '/_app/scripts'
     | '/_app/software'
+    | '/_app/team'
     | '/_app/'
     | '/_app/devices/$deviceId'
     | '/api/auth/$'
@@ -166,6 +190,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
+  AcceptInvitationRoute: typeof AcceptInvitationRoute
   LoginRoute: typeof LoginRoute
   SetupRoute: typeof SetupRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
@@ -178,6 +203,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/accept-invitation': {
+      id: '/accept-invitation'
+      path: '/accept-invitation'
+      fullPath: '/accept-invitation'
+      preLoaderRoute: typeof AcceptInvitationRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -236,6 +268,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppSoftwareRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/team': {
+      id: '/_app/team'
+      path: '/team'
+      fullPath: '/team'
+      preLoaderRoute: typeof AppTeamRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/devices/': {
       id: '/_app/devices/'
       path: '/'
@@ -280,6 +319,7 @@ interface AppRouteChildren {
   AppPatchesRoute: typeof AppPatchesRoute
   AppScriptsRoute: typeof AppScriptsRoute
   AppSoftwareRoute: typeof AppSoftwareRoute
+  AppTeamRoute: typeof AppTeamRoute
   AppIndexRoute: typeof AppIndexRoute
 }
 
@@ -289,6 +329,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppPatchesRoute: AppPatchesRoute,
   AppScriptsRoute: AppScriptsRoute,
   AppSoftwareRoute: AppSoftwareRoute,
+  AppTeamRoute: AppTeamRoute,
   AppIndexRoute: AppIndexRoute,
 }
 
@@ -296,6 +337,7 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
+  AcceptInvitationRoute: AcceptInvitationRoute,
   LoginRoute: LoginRoute,
   SetupRoute: SetupRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,

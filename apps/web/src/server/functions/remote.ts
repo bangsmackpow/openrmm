@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { requireAdmin, writeAudit } from "#/server/authz";
+import { requireMember, writeAudit } from "#/server/authz";
 import { mintRemoteTicket, randomToken, sha256Hex } from "#/server/gateway/crypto";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -42,7 +42,7 @@ export const startRemoteSessionFn = createServerFn({ method: "POST" })
       .parse(data),
   )
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string; name: string }>();
@@ -115,7 +115,9 @@ export const startRemoteSessionFn = createServerFn({ method: "POST" })
       throw new Error("Device went offline while requesting remote access. Try again when it is connected.");
     }
 
-    const ttlSeconds = Math.max(30, Math.floor((expiresAtMs - nowMs) / 1000));
+    // Viewer tickets are redeemed immediately by GoVNC; keep the leakage window
+    // short even though the server-side session lasts longer.
+    const ttlSeconds = Math.min(300, Math.max(30, Math.floor((expiresAtMs - nowMs) / 1000)));
     const ticket = await mintRemoteTicket(
       env.REALTIME_TICKET_SECRET,
       { sessionId, tenantId: ctx.tenant.id, userId: ctx.user.id },
@@ -147,7 +149,7 @@ export const startRemoteSessionFn = createServerFn({ method: "POST" })
 export const endRemoteSessionFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ sessionId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const row = await env.DB.prepare("SELECT id FROM remote_sessions WHERE id = ? AND tenant_id = ?")
       .bind(data.sessionId, ctx.tenant.id)
       .first<{ id: string }>();
@@ -181,7 +183,7 @@ export const endRemoteSessionFn = createServerFn({ method: "POST" })
 export const getRemoteSessionFn = createServerFn({ method: "GET" })
   .validator((data: unknown) => z.object({ sessionId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const row = await env.DB.prepare(
       `SELECT r.id, r.tenant_id, r.device_id, d.name AS device_name, r.status, r.expires_at, r.created_at,
               r.started_at, r.ended_at, r.ended_reason

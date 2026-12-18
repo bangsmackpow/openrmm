@@ -132,7 +132,7 @@ function LoginPage() {
             </h2>
             <p className="mt-2 text-sm leading-relaxed text-mist-500">
               {needsSetup
-                ? "The first account is the full administrator. Once created, public sign-up closes."
+                ? "The first account is the full administrator. After setup, owners/admins can invite technicians from Team & access."
                 : "Sign in to your BuiltNetwork RMM workspace."}
             </p>
 
@@ -251,8 +251,8 @@ function LoginPage() {
 
             {needsSetup && (
               <p className="mt-5 text-xs leading-relaxed text-mist-500">
-                Next step: name your workspace. Passkeys and two-factor sign-in can be enabled from account security
-                once you&apos;re inside.
+                Next step: name your workspace. After that, invite technicians from Team &amp; access using a
+                one-time link.
               </p>
             )}
           </div>

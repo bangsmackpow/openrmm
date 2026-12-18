@@ -91,8 +91,12 @@ function DashboardPage() {
             <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-mist-500">Access tier</p>
             <ShieldCheck className="h-4 w-4 text-emerald-300" />
           </div>
-          <p className="mt-3 text-[30px] font-semibold leading-none tracking-tight text-mist-100">Full admin</p>
-          <p className="mt-2.5 text-xs text-mist-500">Single workspace · role-based permissions ready</p>
+          <p className="mt-3 text-[30px] font-semibold leading-none tracking-tight text-mist-100">
+            {data.role === "owner" ? "Owner" : data.role === "admin" ? "Admin" : "Technician"}
+          </p>
+          <p className="mt-2.5 text-xs text-mist-500">
+            {data.workspaceCount} workspace{data.workspaceCount === 1 ? "" : "s"} · role-based access
+          </p>
         </div>
 
         <Link to="/software" className="panel block p-5 no-underline transition-colors hover:border-brand-400/30">
@@ -109,7 +113,7 @@ function DashboardPage() {
 
       <section className="grid gap-5 xl:grid-cols-[1.15fr_0.85fr]">
         <div className="panel overflow-hidden">
-          <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+          <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Recent commands</h2>
               <p className="mt-0.5 text-xs text-mist-500">Latest PowerShell jobs across the workspace</p>
@@ -181,7 +185,7 @@ function DashboardPage() {
 
         <div className="space-y-5">
           <div className="panel overflow-hidden">
-            <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+            <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
               <div>
                 <h2 className="text-sm font-semibold text-mist-100">Devices</h2>
                 <p className="mt-0.5 text-xs text-mist-500">Newest endpoints in this workspace</p>

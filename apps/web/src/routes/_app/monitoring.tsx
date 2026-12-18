@@ -168,7 +168,7 @@ function MonitoringPage() {
       </section>
 
       <section className="panel overflow-hidden">
-        <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+        <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-mist-100">Alerts</h2>
             <p className="mt-0.5 text-xs text-mist-500">
@@ -259,7 +259,7 @@ function MonitoringPage() {
 
       <div className="grid gap-5 2xl:grid-cols-[1.05fr_0.95fr]">
         <section className="panel overflow-hidden">
-          <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+          <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Endpoint health</h2>
               <p className="mt-0.5 text-xs text-mist-500">Latest 60-second sample · raw metrics kept 7 days</p>
@@ -351,7 +351,7 @@ function MonitoringPage() {
         </section>
 
         <section className="panel overflow-hidden">
-          <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+          <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Major events</h2>
               <p className="mt-0.5 text-xs text-mist-500">

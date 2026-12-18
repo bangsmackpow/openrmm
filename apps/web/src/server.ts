@@ -14,6 +14,23 @@ export { RemoteSession } from "#/server/gateway/remote-session";
 
 const CATALOG_CRON = "23 */6 * * *";
 
+function withSecurityHeaders(response: Response, request: Request): Response {
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  if (new URL(request.url).protocol === "https:") {
+    headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export default {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -40,7 +57,8 @@ export default {
     }
 
     // TanStack Start reads its own bindings from cloudflare:workers.
-    return handler.fetch(request);
+    const response = await handler.fetch(request);
+    return withSecurityHeaders(response, request);
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

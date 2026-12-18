@@ -96,8 +96,8 @@ R2 is wired for large job output (`OUTPUTS`). Queues and Analytics Engine bindin
 
 ## Security model (current)
 
-- **Users:** Better Auth session cookies. First account can sign up only while `user` is empty; afterwards public sign-up is rejected. Workspace creation is a separate `/setup` step and is allowed only while no organization exists.
-- **Roles:** member roles `owner`/`admin` are required by `requireAdmin`; only the initial owner is created today. Invitation/SSO/technician tiers are planned.
+- **Users:** Better Auth email/password sessions. The first account bootstraps the owner; afterwards public sign-up is rejected unless the email has a pending workspace invitation. Invitation links are one-time, 7-day tokens accepted by the matching email; admins can revoke pending invitations. Users can hold memberships in multiple organizations and switch the active workspace; `getAppContext` resolves the active organization from the session (falling back to the first membership) and every server function/DO scopes by that tenant id.
+- **Roles:** `owner` and `admin` can manage members, roles, invitations, workspace name, and enrollment tokens; `member` (labelled Technician) can operate devices, software, scripts, patches, monitoring, terminal, and remote access. Better Auth's organization permission checks protect member role changes/removal and the last owner. Audit events record workspace create/rename/switch, member invite/accept/role change/remove, enrollment tokens, jobs, software, patches, terminal and remote sessions.
 - **Agents:** enrollment tokens are hashed, tenant-scoped, expire after 24 hours, and are single-use (`max_uses=1`) by default. Reusable tokens (`max_uses=0` unlimited or `>1` limited) can be generated for multi-endpoint scripts; they are claimed atomically with a conditional `UPDATE ... RETURNING`, remain visible in the active-token list with usage counts until exhausted/expired/revoked, and can be revoked. Each enrollment still issues a unique device identity. The installer writes the token into a SYSTEM/Administrators-only `bootstrap.json`; on first start the service exchanges it for a device identity, saves `identity.json`, and deletes the bootstrap file. The device secret is 32 random bytes, shown only at enrollment, stored as SHA-256 in D1, and sent as `Authorization: Bearer <deviceId>.<secret>` over TLS. Compare is constant-time.
 - **Installer:** `install.ps1` requires elevation, verifies the downloaded agent against a SHA-256 file from the same origin, stops/recreates the service, preserves an existing identity on upgrades, and supports `-Uninstall [-Purge]`. The binary is not Authenticode-signed yet.
 - **Agent auto-update:** the installed Windows service (v0.5.0+) polls `/download/rmm-agent.json` every 6 hours with a 1–6 minute startup delay, downloads `/download/rmm-agent.exe?sha256=…` when the manifest version is newer, verifies SHA-256 and the staged binary's `version` output, then launches the staged binary as a detached `apply-update` helper and stops the service. The helper waits for the old process to exit, renames the installed exe to `.old`, moves the staged exe into place, starts `OpenRMMAgent`, and rolls back to `.old` if the service does not reach Running; it logs to `C:\ProgramData\OpenRMM\update.log`. Auto-update is disabled for console/E2E runs. The manifest and binary are trusted over HTTPS + SHA-256 until Authenticode signing and signed manifests are added.
@@ -113,12 +113,14 @@ R2 is wired for large job output (`OUTPUTS`). Queues and Analytics Engine bindin
 
 - Server-signed job payloads and agent Ed25519 identity (currently the authenticated socket is the trust boundary).
 - Windows DPAPI/CNG storage for the device secret.
-- Production rate limiting / abuse controls on `/agent/v1/enroll` and auth routes.
-- Invitation-based user creation; currently the sign-up hook blocks every user once the first exists.
-- 2FA/passkey setup UI (plugin and schema are present).
+- Production rate limiting / abuse controls on `/agent/v1/enroll` and auth routes (Cloudflare WAF or a D1-backed limiter).
+- Email verification and password reset (invite links currently gate new account creation; a pending invitation's email can be signed up before the invitee accepts).
+- 2FA/passkey authenticator setup UI (plugin and schema are present).
 - Authenticode signing of the hosted agent and signed agent auto-update (SHA-256 download verification is in place; Ed25519 update manifests are planned).
 - MSI packaging for GPO/Intune deployment (the PowerShell installer is the current path).
 - Per-tenant rate limits and quotas.
+- Email delivery for workspace invitations (currently copy-link only).
+- CSP and end-to-end encryption inside the remote relay tunnel (RFB currently relies on the TLS WebSocket tunnel).
 
 ## Software lifecycle (v1 implemented)
 

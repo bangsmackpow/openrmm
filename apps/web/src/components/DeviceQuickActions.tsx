@@ -1,0 +1,77 @@
+import { Link } from "@tanstack/react-router";
+import { FileText, LoaderCircle, Monitor, Package, Terminal } from "lucide-react";
+
+export interface QuickActionDevice {
+  id: string;
+  name: string;
+  online: boolean;
+}
+
+export function DeviceQuickActions({
+  device,
+  remoteStartingId,
+  onRemote,
+}: {
+  device: QuickActionDevice;
+  remoteStartingId: string | null;
+  onRemote: (device: QuickActionDevice) => void;
+}) {
+  return (
+    <div className="flex items-center gap-1.5" role="group" aria-label={`Quick actions for ${device.name}`}>
+      <Link
+        to="/software"
+        search={{ device: device.id }}
+        className="btn btn-sm btn-icon no-underline"
+        title={`Install software on ${device.name}`}
+        aria-label={`Install software on ${device.name}`}
+        data-testid={`device-install-${device.id}`}
+      >
+        <Package className="h-3.5 w-3.5" />
+      </Link>
+      <Link
+        to="/scripts"
+        search={{ device: device.id }}
+        className="btn btn-sm btn-icon no-underline"
+        title={`Run a script on ${device.name}`}
+        aria-label={`Run a script on ${device.name}`}
+        data-testid={`device-script-${device.id}`}
+      >
+        <FileText className="h-4 w-4" />
+      </Link>
+      <Link
+        to="/devices/$deviceId"
+        params={{ deviceId: device.id }}
+        search={{ terminal: 1 }}
+        className="btn btn-sm btn-icon no-underline"
+        title={`Open interactive terminal on ${device.name}`}
+        aria-label={`Open interactive terminal on ${device.name}`}
+        data-testid={`device-terminal-${device.id}`}
+      >
+        <Terminal className="h-3.5 w-3.5" />
+      </Link>
+      <button
+        type="button"
+        className="btn btn-sm btn-icon"
+        disabled={!device.online || remoteStartingId !== null}
+        onClick={() => onRemote(device)}
+        aria-label={
+          device.online
+            ? `Remote access on ${device.name}`
+            : `Remote access unavailable on ${device.name} (device offline)`
+        }
+        title={
+          device.online
+            ? `Start an on-demand remote VNC session on ${device.name}`
+            : "Remote access requires an online device"
+        }
+        data-testid={`device-remote-${device.id}`}
+      >
+        {remoteStartingId === device.id ? (
+          <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Monitor className="h-4 w-4" />
+        )}
+      </button>
+    </div>
+  );
+}

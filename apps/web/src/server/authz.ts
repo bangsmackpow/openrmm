@@ -11,10 +11,22 @@ import type { JobView } from "@rmm/protocol";
 
 export type AppRole = "owner" | "admin" | "member";
 
+export interface WorkspaceMembership {
+  id: string;
+  name: string;
+  slug: string;
+  role: string;
+}
+
 export interface AppContext {
   user: { id: string; name: string; email: string };
-  tenant: { id: string; name: string; slug: string } | null;
+  tenant: WorkspaceMembership | null;
   role: string | null;
+  workspaces: WorkspaceMembership[];
+}
+
+export function isAdminRole(role: string | null | undefined): boolean {
+  return role === "owner" || role === "admin";
 }
 
 export function requestHeaders(): Headers {
@@ -39,27 +51,42 @@ export async function getAppContext(): Promise<AppContext | null> {
     })
     .from(schema.member)
     .innerJoin(schema.organization, eq(schema.member.organizationId, schema.organization.id))
-    .where(eq(schema.member.userId, session.user.id))
-    .limit(1);
+    .where(eq(schema.member.userId, session.user.id));
 
-  const membership = rows[0];
+  const workspaces: WorkspaceMembership[] = rows
+    .map((row) => ({ id: row.tenantId, name: row.name, slug: row.slug, role: row.role }))
+    .sort((left, right) => left.name.localeCompare(right.name));
+
+  const activeId = (session.session as { activeOrganizationId?: string | null }).activeOrganizationId;
+  const active = (activeId && workspaces.find((workspace) => workspace.id === activeId)) || workspaces[0] || null;
   return {
     user: { id: session.user.id, name: session.user.name, email: session.user.email },
-    tenant: membership ? { id: membership.tenantId, name: membership.name, slug: membership.slug } : null,
-    role: membership?.role ?? null,
+    tenant: active,
+    role: active?.role ?? null,
+    workspaces,
   };
 }
 
 export interface AdminContext extends AppContext {
-  tenant: NonNullable<AppContext["tenant"]>;
+  tenant: WorkspaceMembership;
   role: string;
 }
 
-export async function requireAdmin(): Promise<AdminContext> {
+export interface MemberContext extends AppContext {
+  tenant: WorkspaceMembership;
+  role: string;
+}
+
+export async function requireMember(): Promise<MemberContext> {
   const ctx = await getAppContext();
   if (!ctx) throw new Error("You must sign in.");
   if (!ctx.tenant) throw new Error("No workspace exists for this account.");
-  if (ctx.role !== "owner" && ctx.role !== "admin") throw new Error("Admin permission is required.");
+  return ctx as MemberContext;
+}
+
+export async function requireAdmin(): Promise<AdminContext> {
+  const ctx = await requireMember();
+  if (!isAdminRole(ctx.role)) throw new Error("Administrator permission is required.");
   return ctx as AdminContext;
 }
 

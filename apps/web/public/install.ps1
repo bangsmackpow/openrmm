@@ -44,8 +44,8 @@ $uri = $null
 if (-not [Uri]::TryCreate($base, [UriKind]::Absolute, [ref]$uri)) {
     throw "Invalid -Server value '$Server'. Expected an origin such as https://rmm.builtnetworks.com."
 }
-if (($uri.Scheme -ne 'https') -and ($uri.Scheme -ne 'http')) {
-    throw "Invalid -Server value '$Server'. Only http and https are supported."
+if (($uri.Scheme -ne 'https') -and -not (($uri.Scheme -eq 'http') -and $uri.IsLoopback)) {
+    throw "Invalid -Server value '$Server'. Use https:// for remote servers; http:// is only allowed for localhost development."
 }
 if ([string]::IsNullOrWhiteSpace($uri.Host) -or ($uri.AbsolutePath.Trim('/') -ne '') -or -not [string]::IsNullOrEmpty($uri.Query) -or -not [string]::IsNullOrEmpty($uri.Fragment)) {
     throw "Invalid -Server value '$Server'. Use an origin without a path, query, or fragment."

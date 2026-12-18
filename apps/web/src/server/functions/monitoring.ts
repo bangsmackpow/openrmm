@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireAdmin, writeAudit } from "#/server/authz";
+import { requireMember, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 
@@ -272,14 +272,14 @@ async function loadMonitoringPage(tenantId: string): Promise<MonitoringPageData>
 }
 
 export const getMonitoringPageFn = createServerFn({ method: "GET" }).handler(async () => {
-  const ctx = await requireAdmin();
+  const ctx = await requireMember();
   return loadMonitoringPage(ctx.tenant.id);
 });
 
 export const resolveAlertFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ fingerprint: z.string().min(1).max(512) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const alert = await env.DB.prepare("SELECT fingerprint, rule_key, status FROM alerts WHERE fingerprint = ? AND tenant_id = ?")
       .bind(data.fingerprint, ctx.tenant.id)
       .first<{ fingerprint: string; rule_key: string; status: string }>();

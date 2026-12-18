@@ -612,7 +612,7 @@ function PatchesPage() {
 
       {selectedDevice && (
         <section className="panel overflow-hidden" data-testid="patch-device-panel">
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
             <div className="min-w-0">
               <button
                 type="button"
@@ -938,7 +938,7 @@ function PatchesPage() {
       )}
 
       <section className="panel overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-mist-100">Devices</h2>
             <p className="mt-0.5 text-xs text-mist-500">
@@ -1077,7 +1077,7 @@ function PatchesPage() {
 
       {activeOperations.length > 0 && (
         <section className="panel overflow-hidden" data-testid="patch-active-operations">
-          <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-4">
+          <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Scheduled &amp; active installs</h2>
               <p className="mt-0.5 text-xs text-mist-500">
@@ -1108,7 +1108,7 @@ function PatchesPage() {
 
       {historyOperations.length > 0 && (
         <section className="panel overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-white/[0.06] px-5 py-4">
+          <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
             <History className="h-4 w-4 text-mist-500" />
             <h2 className="text-sm font-semibold text-mist-100">Recent patch operations</h2>
             <span className="ml-auto text-[11px] text-mist-500">{historyOperations.length}</span>

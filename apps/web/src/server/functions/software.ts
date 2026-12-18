@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireAdmin, writeAudit } from "#/server/authz";
+import { requireAdmin, requireMember, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { SOFTWARE_CATALOG, getSoftwareDefinition } from "#/server/software/catalog";
@@ -125,7 +125,7 @@ async function loadSoftwarePage(tenantId: string): Promise<SoftwarePageData> {
 }
 
 export const getSoftwarePageFn = createServerFn({ method: "GET" }).handler(async () => {
-  const ctx = await requireAdmin();
+  const ctx = await requireMember();
   return loadSoftwarePage(ctx.tenant.id);
 });
 
@@ -138,7 +138,7 @@ const deployInputSchema = z.object({
 export const deploySoftwareFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => deployInputSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const definition = getSoftwareDefinition(data.appId);
     if (!definition) throw new Error("Unknown software application.");
 

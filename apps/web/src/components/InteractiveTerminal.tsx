@@ -281,7 +281,7 @@ export function InteractiveTerminal({
 
   return (
     <section id="terminal" className="panel overflow-hidden" data-testid="terminal-panel">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="grid h-8 w-8 flex-none place-items-center rounded-lg border border-brand-400/25 bg-brand-400/10 text-brand-300">
             <Terminal className="h-4 w-4" />
@@ -383,7 +383,7 @@ export function InteractiveTerminal({
       </div>
 
       {status === "idle" ? (
-        <div className="flex min-h-[180px] flex-col items-center justify-center px-5 py-8 text-center">
+        <div className="flex min-h-[180px] flex-col items-center justify-center px-4 py-6 text-center">
           <Terminal className="h-5 w-5 text-mist-500" />
           <p className="mt-2.5 text-sm font-medium text-mist-300">
             {online ? "Open an interactive shell" : "Device is offline"}
@@ -398,7 +398,7 @@ export function InteractiveTerminal({
         <>
           <div
             ref={outputRef}
-            className="term max-h-[440px] min-h-[240px] overflow-y-auto p-4 text-[12px] leading-[1.55]"
+            className="term max-h-[440px] min-h-[240px] overflow-y-auto p-3.5 text-[12px] leading-[1.55]"
             data-testid="terminal-output"
             aria-live="polite"
           >

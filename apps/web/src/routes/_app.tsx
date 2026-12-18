@@ -1,5 +1,5 @@
 import { Link, Outlet, createFileRoute, redirect, useNavigate, useRouter } from "@tanstack/react-router";
-import { Activity, FileText, LayoutDashboard, LoaderCircle, LogOut, MonitorSmartphone, Package, Shield } from "lucide-react";
+import { Activity, FileText, LayoutDashboard, LoaderCircle, LogOut, MonitorSmartphone, Package, Shield, Users } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "#/components/Brand";
 import { authClient } from "#/lib/auth-client";
@@ -23,11 +23,12 @@ function AppLayout() {
 
   const initials = app.user.name
     .split(/\s+/)
-    .map((part) => part[0])
     .filter(Boolean)
     .slice(0, 2)
+    .map((part) => part[0])
     .join("")
     .toUpperCase();
+  const roleLabel = app.role === "owner" ? "Owner" : app.role === "admin" ? "Admin" : "Technician";
 
   async function handleSignOut() {
     setSigningOut(true);
@@ -45,15 +46,24 @@ function AppLayout() {
       <aside className="sticky top-0 hidden h-screen w-[256px] flex-none flex-col border-r border-white/[0.07] bg-ink-950/55 p-5 backdrop-blur-xl lg:flex">
         <Brand />
 
-        <div className="mt-8">
+        <div className="mt-7">
           <p className="px-2.5 text-[10px] font-bold uppercase tracking-[0.18em] text-mist-500">Workspace</p>
-          <div className="mt-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5">
-            <p className="truncate text-[13px] font-semibold text-mist-100">{app.tenant.name}</p>
-            <p className="mt-0.5 text-[11px] text-mist-500">Full admin · {app.tenant.slug}</p>
-          </div>
+          <Link
+            to="/team"
+            className="mt-2 block rounded-lg border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 no-underline transition-colors hover:border-brand-400/25 hover:bg-white/[0.04]"
+            title="Manage workspaces and team access"
+          >
+            <span className="flex items-center justify-between gap-2">
+              <span className="truncate text-[13px] font-semibold text-mist-100">{app.tenant.name}</span>
+              <Users className="h-3.5 w-3.5 flex-none text-mist-500" />
+            </span>
+            <span className="mt-0.5 block truncate text-[11px] text-mist-500">
+              {roleLabel} · {app.tenant.slug}
+            </span>
+          </Link>
         </div>
 
-        <nav className="mt-7 flex-1 space-y-1" aria-label="Primary">
+        <nav className="mt-6 flex-1 space-y-1" aria-label="Primary">
           <Link to="/" activeOptions={{ exact: true }} activeProps={{ "data-status": "active" }} className="nav-link">
             <LayoutDashboard className="h-4 w-4" /> Overview
           </Link>
@@ -71,6 +81,9 @@ function AppLayout() {
           </Link>
           <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link">
             <Activity className="h-4 w-4" /> Monitoring
+          </Link>
+          <Link to="/team" activeProps={{ "data-status": "active" }} className="nav-link">
+            <Users className="h-4 w-4" /> Team &amp; access
           </Link>
         </nav>
 
@@ -117,6 +130,9 @@ function AppLayout() {
             </Link>
             <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Activity className="h-4 w-4" />
+            </Link>
+            <Link to="/team" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <Users className="h-4 w-4" />
             </Link>
             <button
               type="button"

@@ -396,7 +396,7 @@ function ScriptsPage() {
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
           <div className="min-w-0 space-y-5">
             <section className="panel overflow-hidden">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
                 <div className="min-w-0">
                   <h2 className="text-sm font-semibold text-mist-100">Script</h2>
                   <p className="mt-0.5 text-xs text-mist-500">
@@ -625,7 +625,7 @@ function ScriptsPage() {
             </section>
 
             <section className="panel overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
                 <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                   <h2 className="text-sm font-semibold text-mist-100">Output</h2>
                   {selectedJob && <JobStatusBadge status={selectedJob.status} />}
@@ -728,7 +728,7 @@ function ScriptsPage() {
 
           <aside className="min-w-0">
             <section className="panel overflow-hidden">
-              <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+              <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
                 <div>
                   <h2 className="text-sm font-semibold text-mist-100">Recent runs</h2>
                   <p className="mt-0.5 text-xs text-mist-500">{selectedDevice?.name ?? "Selected computer"}</p>

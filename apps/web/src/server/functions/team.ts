@@ -1,0 +1,329 @@
+import { env } from "cloudflare:workers";
+import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
+import { getAuth } from "#/lib/auth";
+import {
+  getOptionalSession,
+  isAdminRole,
+  requestHeaders,
+  requireAdmin,
+  requireMember,
+  writeAudit,
+  type WorkspaceMembership,
+} from "#/server/authz";
+
+export interface TeamMemberView {
+  id: string;
+  userId: string;
+  name: string;
+  email: string;
+  role: string;
+  createdAt: string;
+}
+
+export interface TeamInvitationView {
+  id: string;
+  email: string;
+  role: string;
+  status: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface TeamPageData {
+  workspace: WorkspaceMembership;
+  workspaces: WorkspaceMembership[];
+  role: string;
+  canAdmin: boolean;
+  currentUserId: string;
+  members: TeamMemberView[];
+  invitations: TeamInvitationView[];
+}
+
+interface MemberRow {
+  id: string;
+  user_id: string;
+  name: string;
+  email: string;
+  role: string;
+  created_at: number | string | null;
+}
+
+interface InvitationRow {
+  id: string;
+  email: string;
+  role: string | null;
+  status: string;
+  expires_at: number | string;
+  created_at: number | string;
+}
+
+function asIso(value: number | string | Date | null | undefined): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "number") return new Date(value).toISOString();
+  if (typeof value === "string") return value;
+  return "";
+}
+
+function toInvitationView(row: {
+  id: string;
+  email: string;
+  role?: string | null;
+  status?: string | null;
+  expiresAt: number | string | Date;
+  createdAt?: number | string | Date | null;
+}): TeamInvitationView {
+  return {
+    id: row.id,
+    email: row.email,
+    role: row.role ?? "member",
+    status: row.status ?? "pending",
+    expiresAt: asIso(row.expiresAt),
+    createdAt: asIso(row.createdAt),
+  };
+}
+
+export const getTeamPageFn = createServerFn({ method: "GET" }).handler(async () => {
+  const ctx = await requireMember();
+  const now = Date.now();
+  const [memberRows, invitationRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT m.id, m.user_id, m.role, m.created_at, u.name, u.email
+         FROM member m
+         JOIN user u ON u.id = m.user_id
+        WHERE m.organization_id = ?
+        ORDER BY m.created_at ASC`,
+    )
+      .bind(ctx.tenant.id)
+      .all<MemberRow>(),
+    isAdminRole(ctx.role)
+      ? env.DB.prepare(
+          `SELECT id, email, role, status, expires_at, created_at
+             FROM invitation
+            WHERE organization_id = ? AND status = 'pending' AND expires_at > ?
+            ORDER BY created_at DESC`,
+        )
+          .bind(ctx.tenant.id, now)
+          .all<InvitationRow>()
+      : Promise.resolve({ results: [] as InvitationRow[] }),
+  ]);
+
+  const data: TeamPageData = {
+    workspace: ctx.tenant,
+    workspaces: ctx.workspaces,
+    role: ctx.role,
+    canAdmin: isAdminRole(ctx.role),
+    currentUserId: ctx.user.id,
+    members: (memberRows.results ?? []).map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      name: row.name,
+      email: row.email,
+      role: row.role,
+      createdAt: asIso(row.created_at),
+    })),
+    invitations: (invitationRows.results ?? []).map((row) =>
+      toInvitationView({
+        id: row.id,
+        email: row.email,
+        role: row.role,
+        status: row.status,
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+      }),
+    ),
+  };
+  return data;
+});
+
+const inviteSchema = z.object({
+  email: z.string().trim().email().max(254),
+  role: z.enum(["admin", "member"]).default("member"),
+});
+
+export const inviteMemberFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => inviteSchema.parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const email = data.email.toLowerCase();
+    const invitation = await getAuth().api.createInvitation({
+      body: { email, role: data.role, organizationId: ctx.tenant.id },
+      headers: requestHeaders(),
+    });
+    if (!invitation) throw new Error("Could not create invitation.");
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "member.invited",
+      targetType: "invitation",
+      targetId: invitation.id,
+      metadata: { email, role: data.role, expiresAt: asIso(invitation.expiresAt) },
+    });
+    return toInvitationView(invitation);
+  });
+
+export const revokeInvitationFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ invitationId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    await getAuth().api.cancelInvitation({
+      body: { invitationId: data.invitationId },
+      headers: requestHeaders(),
+    });
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "member.invitation_revoked",
+      targetType: "invitation",
+      targetId: data.invitationId,
+    });
+    return { revoked: true };
+  });
+
+const memberRoleSchema = z.object({
+  memberId: z.string().min(1),
+  role: z.enum(["admin", "member"]),
+});
+
+export const updateMemberRoleFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => memberRoleSchema.parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const updated = await getAuth().api.updateMemberRole({
+      body: { memberId: data.memberId, role: data.role, organizationId: ctx.tenant.id },
+      headers: requestHeaders(),
+    });
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "member.role_updated",
+      targetType: "member",
+      targetId: data.memberId,
+      metadata: { role: data.role },
+    });
+    return { member: updated };
+  });
+
+export const removeMemberFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ memberId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    await getAuth().api.removeMember({
+      body: { memberIdOrEmail: data.memberId, organizationId: ctx.tenant.id },
+      headers: requestHeaders(),
+    });
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "member.removed",
+      targetType: "member",
+      targetId: data.memberId,
+    });
+    return { removed: true };
+  });
+
+export const getInvitationPageFn = createServerFn({ method: "GET" })
+  .validator((data: unknown) => z.object({ invitationId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const row = await env.DB.prepare(
+      `SELECT i.id, i.email, i.role, i.status, i.expires_at, i.organization_id,
+              o.name AS organization_name, u.email AS inviter_email
+         FROM invitation i
+         JOIN organization o ON o.id = i.organization_id
+         LEFT JOIN user u ON u.id = i.inviter_id
+        WHERE i.id = ?`,
+    )
+      .bind(data.invitationId)
+      .first<{
+        id: string;
+        email: string;
+        role: string | null;
+        status: string;
+        expires_at: number | string;
+        organization_id: string;
+        organization_name: string;
+        inviter_email: string | null;
+      }>();
+    if (!row) return null;
+    const session = await getOptionalSession();
+    return {
+      invitation: {
+        id: row.id,
+        email: row.email,
+        role: row.role ?? "member",
+        status: row.status,
+        expiresAt: asIso(row.expires_at),
+        expired: new Date(asIso(row.expires_at)).getTime() <= Date.now(),
+        organizationId: row.organization_id,
+        organizationName: row.organization_name,
+        inviterEmail: row.inviter_email,
+      },
+      viewer: session
+        ? { id: session.user.id, name: session.user.name, email: session.user.email }
+        : null,
+    };
+  });
+
+export const acceptInvitationFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ invitationId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const session = await getOptionalSession();
+    if (!session) throw new Error("Sign in first.");
+    const row = await env.DB.prepare(
+      `SELECT i.id, i.email, i.role, i.status, i.expires_at, i.organization_id,
+              o.name AS organization_name
+         FROM invitation i
+         JOIN organization o ON o.id = i.organization_id
+        WHERE i.id = ?`,
+    )
+      .bind(data.invitationId)
+      .first<{
+        id: string;
+        email: string;
+        role: string | null;
+        status: string;
+        expires_at: number | string;
+        organization_id: string;
+        organization_name: string;
+      }>();
+    if (!row) throw new Error("Invitation not found.");
+    if (row.status !== "pending" || new Date(asIso(row.expires_at)).getTime() <= Date.now()) {
+      throw new Error("This invitation is no longer valid.");
+    }
+    if (row.email.toLowerCase() !== session.user.email.toLowerCase()) {
+      throw new Error("This invitation is for a different email address.");
+    }
+
+    const existing = await env.DB.prepare(
+      "SELECT id FROM member WHERE organization_id = ? AND user_id = ? LIMIT 1",
+    )
+      .bind(row.organization_id, session.user.id)
+      .first<{ id: string }>();
+    if (!existing) {
+      await getAuth().api.acceptInvitation({
+        body: { invitationId: data.invitationId },
+        headers: requestHeaders(),
+      });
+    } else {
+      await env.DB.prepare("UPDATE invitation SET status = 'accepted' WHERE id = ? AND status = 'pending'")
+        .bind(data.invitationId)
+        .run();
+    }
+
+    await getAuth().api.setActiveOrganization({
+      body: { organizationId: row.organization_id },
+      headers: requestHeaders(),
+    });
+    await writeAudit({
+      tenantId: row.organization_id,
+      actorUserId: session.user.id,
+      action: "member.joined",
+      targetType: "invitation",
+      targetId: data.invitationId,
+      metadata: { role: row.role ?? "member", email: row.email },
+    });
+    return {
+      organizationId: row.organization_id,
+      organizationName: row.organization_name,
+    };
+  });

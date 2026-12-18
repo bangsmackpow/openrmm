@@ -21,6 +21,8 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DeviceQuickActions } from "#/components/DeviceQuickActions";
+import { RemoteAccessDialog, useRemoteAccess } from "#/components/RemoteAccess";
 import { InteractiveTerminal } from "#/components/InteractiveTerminal";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
 import { PatchRebootCountdown } from "#/components/PatchRebootBanner";
@@ -115,6 +117,7 @@ function DeviceDetailPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
+  const remote = useRemoteAccess();
 
   const isWindows = device.os.toLowerCase().includes("windows");
 
@@ -427,18 +430,20 @@ function DeviceDetailPage() {
               {connected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
               {connected ? "Realtime connected" : "Realtime reconnecting"}
             </span>
-            <Link
-              to="/software"
-              search={{ device: deviceId }}
-              className="btn btn-sm no-underline"
-              title={`Manage software on ${device.name}`}
+            <DeviceQuickActions
+              device={device}
+              remoteStartingId={remote.remoteStartingId}
+              onRemote={(target) => void remote.startRemoteAccess(target)}
+            />
+            <button
+              type="button"
+              onClick={() => void refreshDetail(true)}
+              disabled={refreshing}
+              className="btn btn-sm btn-icon"
+              title="Refresh device"
+              aria-label="Refresh device"
             >
-              <Package className="h-3.5 w-3.5" />
-              Install software
-            </Link>
-            <button type="button" onClick={() => void refreshDetail(true)} disabled={refreshing} className="btn btn-sm">
               {refreshing ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-              Refresh
             </button>
           </div>
         </div>
@@ -447,6 +452,12 @@ function DeviceDetailPage() {
       {refreshError && (
         <div role="alert" className="rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-200">
           {refreshError}
+        </div>
+      )}
+      {remote.remoteError && !remote.remoteSession && (
+        <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-200">
+          <CircleAlert className="mt-0.5 h-4 w-4 flex-none" />
+          <span>{remote.remoteError}</span>
         </div>
       )}
 
@@ -460,8 +471,8 @@ function DeviceDetailPage() {
         </div>
       )}
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="min-w-0 space-y-5">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0 space-y-4">
           <InteractiveTerminal
             key={deviceId}
             deviceId={deviceId}
@@ -472,7 +483,7 @@ function DeviceDetailPage() {
           />
 
           <section className="panel overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
               <div className="flex items-center gap-2.5">
                 <span className="grid h-8 w-8 place-items-center rounded-lg border border-brand-400/25 bg-brand-400/10 text-brand-300">
                   <Terminal className="h-4 w-4" />
@@ -521,7 +532,7 @@ function DeviceDetailPage() {
               </div>
             </div>
 
-            <div className="p-5">
+            <div className="p-4">
               <label htmlFor="script" className="sr-only">
                 Script
               </label>
@@ -564,7 +575,7 @@ function DeviceDetailPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2 className="text-sm font-semibold text-mist-100">Output</h2>
@@ -641,7 +652,7 @@ function DeviceDetailPage() {
               </div>
             )}
 
-            <div className="p-5">
+            <div className="p-4">
               {jobActionError && (
                 <div
                   role="alert"
@@ -703,9 +714,9 @@ function DeviceDetailPage() {
           </section>
         </div>
 
-        <aside className="min-w-0 space-y-5">
+        <aside className="min-w-0 space-y-4">
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4">
+            <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <History className="h-4 w-4 text-mist-500" />
                 <h2 className="text-sm font-semibold text-mist-100">Command history</h2>
@@ -752,11 +763,11 @@ function DeviceDetailPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-white/[0.06] px-5 py-4">
+            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
               <Server className="h-4 w-4 text-mist-500" />
               <h2 className="text-sm font-semibold text-mist-100">Endpoint</h2>
             </div>
-            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 px-5 py-4 text-[12.5px]">
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 px-4 py-3.5 text-[12.5px]">
               <dt className="text-mist-500">Hostname</dt>
               <dd className="truncate text-right font-medium text-mist-100">{device.hostname}</dd>
               <dt className="text-mist-500">LAN IP</dt>
@@ -791,7 +802,7 @@ function DeviceDetailPage() {
               <dt className="text-mist-500">Enrolled</dt>
               <dd className="truncate text-right text-mist-100">{formatDateTime(device.createdAt)}</dd>
             </dl>
-            <div className="flex items-start gap-2.5 border-t border-white/[0.06] px-5 py-3.5">
+            <div className="flex items-start gap-2.5 border-t border-white/[0.06] px-4 py-3">
               <Cpu className="mt-0.5 h-3.5 w-3.5 flex-none text-mist-500" />
               <p className="text-[11px] leading-relaxed text-mist-500">
                 Scripts execute with the agent&apos;s Windows service identity (LocalSystem). Keep commands scoped and
@@ -801,7 +812,7 @@ function DeviceDetailPage() {
           </section>
 
           <section className="panel overflow-hidden" data-testid="device-patch-card">
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-4">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <Shield className="h-4 w-4 text-mist-500" />
                 <h2 className="text-sm font-semibold text-mist-100">Windows updates</h2>
@@ -814,7 +825,7 @@ function DeviceDetailPage() {
                 View patches
               </Link>
             </div>
-            <div className="space-y-3 px-5 py-4 text-[12.5px]">
+            <div className="space-y-3 px-4 py-3.5 text-[12.5px]">
               {patchNotice && (
                 <div role="status" className={`rounded-lg border px-3 py-2 text-[11.5px] ${patchNoticeClass}`}>
                   {patchNotice.text}
@@ -921,7 +932,7 @@ function DeviceDetailPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-4">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <Package className="h-4 w-4 text-mist-500" />
                 <h2 className="text-sm font-semibold text-mist-100">Software</h2>
@@ -934,7 +945,7 @@ function DeviceDetailPage() {
                 Manage software
               </Link>
             </div>
-            <div className="space-y-4 px-5 py-4 text-[12.5px]">
+            <div className="space-y-4 px-4 py-3.5 text-[12.5px]">
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Installed</p>
                 {installedSoftware.length === 0 ? (
@@ -1020,6 +1031,11 @@ function DeviceDetailPage() {
           </div>
         </div>
       )}
+
+      <RemoteAccessDialog
+        remote={remote}
+        resolveDevice={(deviceId) => (deviceId === device.id ? device : null)}
+      />
     </div>
   );
 }

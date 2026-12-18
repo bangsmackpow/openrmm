@@ -3,7 +3,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { scriptEngineSchema, TERMINAL_TICKET_TTL_SECONDS } from "@rmm/protocol";
 import { z } from "zod";
-import { requireAdmin, writeAudit } from "#/server/authz";
+import { requireMember, writeAudit } from "#/server/authz";
 import { mintTerminalTicket } from "#/server/gateway/crypto";
 import { gatewayStub } from "#/server/gateway/stub";
 
@@ -27,7 +27,7 @@ export const startTerminalFn = createServerFn({ method: "POST" })
       .parse(data ?? {}),
   )
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string; name: string }>();

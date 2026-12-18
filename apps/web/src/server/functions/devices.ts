@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import * as schema from "#/db/schema";
 import { getDb } from "#/lib/db";
-import { requireAdmin, writeAudit } from "#/server/authz";
+import { isAdminRole, requireAdmin, requireMember, writeAudit } from "#/server/authz";
 import { mintRealtimeTicket, randomToken, sha256Hex } from "#/server/gateway/crypto";
 import { isoNow, rowToJobView, type JobRow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -174,7 +174,7 @@ function parseHealth(row: DeviceHealthRow): DeviceHealthView {
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () => {
-  const ctx = await requireAdmin();
+  const ctx = await requireMember();
   const now = isoNow();
   const [rows, onlineIds, healthResult, alertResult, tokenResult] = await Promise.all([
     listDeviceRows(ctx.tenant.id),
@@ -233,24 +233,27 @@ export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () 
       alerts: alertsByDevice.get(row.id) ?? { openCount: 0, criticalCount: 0, warningCount: 0, titles: [] },
     };
   });
-  const enrollmentTokens: EnrollmentTokenView[] = (tokenResult.results ?? []).map((row) => ({
-    id: row.id,
-    label: row.label,
-    maxUses: row.max_uses,
-    useCount: row.use_count,
-    expiresAt: row.expires_at,
-    createdAt: row.created_at,
-  }));
+  const canAdmin = isAdminRole(ctx.role);
+  const enrollmentTokens: EnrollmentTokenView[] = canAdmin
+    ? (tokenResult.results ?? []).map((row) => ({
+        id: row.id,
+        label: row.label,
+        maxUses: row.max_uses,
+        useCount: row.use_count,
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+      }))
+    : [];
   return {
     devices,
-    enrollmentTokens,
+    enrollmentTokens, canAdmin,
     fetchedAt: now,
     agentOrigin: agentOrigin(),
   };
 });
 
 export const getDashboardFn = createServerFn({ method: "GET" }).handler(async () => {
-  const ctx = await requireAdmin();
+  const ctx = await requireMember();
   const [rows, onlineIds, recentRows] = await Promise.all([
     listDeviceRows(ctx.tenant.id),
     gatewayStub(env).getOnlineDeviceIds(),
@@ -264,6 +267,8 @@ export const getDashboardFn = createServerFn({ method: "GET" }).handler(async ()
   const devices = rows.map((row) => toDeviceView(row, online.has(row.id)));
   return {
     workspace: ctx.tenant,
+    role: ctx.role,
+    workspaceCount: ctx.workspaces.length,
     deviceCount: devices.length,
     onlineCount: devices.filter((device) => device.online).length,
     devices: devices.slice(0, 5),
@@ -365,7 +370,7 @@ export const revokeEnrollmentTokenFn = createServerFn({ method: "POST" })
 export const getDeviceDetailFn = createServerFn({ method: "GET" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const row = await env.DB.prepare("SELECT * FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<DeviceRow>();
@@ -387,7 +392,7 @@ export const getDeviceDetailFn = createServerFn({ method: "GET" })
 export const runCommandFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => runCommandInputSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string }>();
@@ -489,7 +494,7 @@ export const runCommandFn = createServerFn({ method: "POST" })
 export const getJobFn = createServerFn({ method: "GET" })
   .validator((data: unknown) => z.object({ jobId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const row = await env.DB.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?")
       .bind(data.jobId, ctx.tenant.id)
       .first<JobRow>();
@@ -499,7 +504,7 @@ export const getJobFn = createServerFn({ method: "GET" })
 export const listDeviceJobsFn = createServerFn({ method: "GET" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string }>();
@@ -516,7 +521,7 @@ export const listDeviceJobsFn = createServerFn({ method: "GET" })
 export const cancelJobFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ jobId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const result = await gatewayStub(env).cancelJob(ctx.tenant.id, data.jobId);
     if (result.delivered) {
       await writeAudit({
@@ -535,7 +540,7 @@ export const cancelJobFn = createServerFn({ method: "POST" })
 export const getJobOutputFn = createServerFn({ method: "GET" })
   .validator((data: unknown) => z.object({ jobId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireAdmin();
+    const ctx = await requireMember();
     const row = await env.DB.prepare("SELECT output, output_r2_key FROM jobs WHERE id = ? AND tenant_id = ?")
       .bind(data.jobId, ctx.tenant.id)
       .first<{ output: string | null; output_r2_key: string | null }>();
@@ -551,7 +556,7 @@ export const getJobOutputFn = createServerFn({ method: "GET" })
   });
 
 export const mintRealtimeTicketFn = createServerFn({ method: "POST" }).handler(async () => {
-  const ctx = await requireAdmin();
+  const ctx = await requireMember();
   const ticket = await mintRealtimeTicket(
     env.REALTIME_TICKET_SECRET,
     { tenantId: ctx.tenant.id, userId: ctx.user.id },
