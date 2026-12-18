@@ -7,6 +7,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -36,6 +37,18 @@ namespace GoVnc.Server
             try
             {
                 string relayUrl = Environment.GetEnvironmentVariable("GOVNC_RELAY_URL");
+                try
+                {
+                    WindowsIdentity identity = WindowsIdentity.GetCurrent();
+                    Log.Write("GoVNC server starting: pid=" + Process.GetCurrentProcess().Id +
+                              " user=" + identity.Name +
+                              " admin=" + new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator) +
+                              " version=" + typeof(Program).Assembly.GetName().Version);
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("identity diagnostics failed: " + ex.Message);
+                }
                 string relayAuth = Environment.GetEnvironmentVariable("GOVNC_RELAY_AUTH") ?? "";
                 if (string.IsNullOrEmpty(relayUrl))
                 {
@@ -1094,6 +1107,7 @@ namespace GoVnc.Server
     internal static class DesktopSwitcher
     {
         private const uint DESKTOP_ALL = 0x01FF;
+        private const uint DESKTOP_MAXIMUM_ALLOWED = 0x02000000;
         private const int UOI_NAME = 2;
 
         [ThreadStatic]
@@ -1143,9 +1157,52 @@ namespace GoVnc.Server
         private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder exeName, ref uint size);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder className, int maxCount);
 
         private static DateTime lastLockCheck;
         private static bool lastLockState;
+
+        public static string DescribeForeground()
+        {
+            try
+            {
+                IntPtr foreground = GetForegroundWindow();
+                if (foreground == IntPtr.Zero) return "none";
+                uint processId;
+                GetWindowThreadProcessId(foreground, out processId);
+                string processName = "?";
+                if (processId != 0)
+                {
+                    IntPtr process = OpenProcess(0x1000, false, processId);
+                    if (process != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            StringBuilder builder = new StringBuilder(512);
+                            uint length = (uint)builder.Capacity;
+                            if (QueryFullProcessImageName(process, 0, builder, ref length))
+                            {
+                                string path = builder.ToString();
+                                int slash = path.LastIndexOf('\\');
+                                processName = slash >= 0 ? path.Substring(slash + 1) : path;
+                            }
+                        }
+                        finally
+                        {
+                            CloseHandle(process);
+                        }
+                    }
+                }
+                StringBuilder cls = new StringBuilder(256);
+                GetClassName(foreground, cls, cls.Capacity);
+                return processName + "[" + cls + "]";
+            }
+            catch (Exception ex)
+            {
+                return "error:" + ex.Message;
+            }
+        }
 
         // The Windows 11 lock screen is LockApp.exe on the user's Default
         // desktop (the input desktop still reports Default), while the classic
@@ -1188,7 +1245,7 @@ namespace GoVnc.Server
 
         private static bool ProbeInputDesktopIsSecure()
         {
-            IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_ALL);
+            IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_MAXIMUM_ALLOWED);
             if (desktop == IntPtr.Zero)
             {
                 // Cannot inspect the active input desktop: fail closed so the
@@ -1226,7 +1283,7 @@ namespace GoVnc.Server
         {
             try
             {
-                IntPtr desktop = OpenDesktop("Default", 0, false, DESKTOP_ALL);
+                IntPtr desktop = OpenDesktop("Default", 0, false, DESKTOP_MAXIMUM_ALLOWED);
                 if (desktop == IntPtr.Zero)
                 {
                     Log.Write("open Default desktop failed: " + Marshal.GetLastWin32Error());
@@ -1261,7 +1318,7 @@ namespace GoVnc.Server
                 DateTime now = DateTime.UtcNow;
                 if (!force && (now - lastCheck).TotalMilliseconds < 250) return;
                 lastCheck = now;
-                IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_ALL);
+                IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_MAXIMUM_ALLOWED);
                 if (desktop == IntPtr.Zero)
                 {
                     int openErr = Marshal.GetLastWin32Error();
@@ -1346,7 +1403,7 @@ namespace GoVnc.Server
 
         public static string DescribeInputDesktop()
         {
-            IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_ALL);
+            IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_MAXIMUM_ALLOWED);
             if (desktop == IntPtr.Zero)
             {
                 return "OpenInputDesktop(err=" + Marshal.GetLastWin32Error() + ")";
@@ -1451,6 +1508,13 @@ namespace GoVnc.Server
             public INPUTUNION U;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CURSORPOINT
+        {
+            public int X;
+            public int Y;
+        }
+
         private sealed class InputEvent
         {
             public bool IsKey;
@@ -1470,11 +1534,18 @@ namespace GoVnc.Server
         private static byte lastPointerMask;
         private static bool sasDeleteHeld;
         private static DateTime lastInputErrorLog;
+        private static DateTime lastInputTrace;
+        private static int tracedInputEvents;
+        private static bool lastSendFailed;
+        private static int lastSendError;
+        private static bool lastSasRequested;
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")]
         private static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out CURSORPOINT point);
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
         [DllImport("user32.dll")]
@@ -1557,10 +1628,14 @@ namespace GoVnc.Server
                 {
                     try
                     {
+                        lastSendFailed = false;
+                        lastSendError = 0;
+                        lastSasRequested = false;
                         bool forceDesktop = ev.IsKey || (ev.Mask & 0x07) != 0;
                         DesktopSwitcher.EnsureActiveDesktop(forceDesktop);
                         if (ev.IsKey) ProcessKey(ev.Down, ev.Keysym);
                         else ProcessPointer(ev.Mask, ev.X, ev.Y);
+                        TraceInputEvent(ev);
                     }
                     catch (Exception ex)
                     {
@@ -1576,6 +1651,48 @@ namespace GoVnc.Server
             if (lastInputErrorLog != DateTime.MinValue && (now - lastInputErrorLog).TotalSeconds < 5) return;
             lastInputErrorLog = now;
             Log.Write(message);
+        }
+
+        // Diagnostic trace for lock/logon-screen troubleshooting. Printable
+        // keysyms are never logged (they could be password characters); only
+        // special keys, pointer coordinates, desktop state, and injection status.
+        private static void TraceInputEvent(InputEvent ev)
+        {
+            try
+            {
+                DateTime now = DateTime.UtcNow;
+                int count = Interlocked.Increment(ref tracedInputEvents);
+                if (count > 20 && (now - lastInputTrace).TotalMilliseconds < 1000) return;
+                lastInputTrace = now;
+                string kind;
+                if (ev.IsKey)
+                {
+                    string key;
+                    if (ev.Keysym >= 0xff00 || ev.Keysym == 0)
+                    {
+                        key = "0x" + ev.Keysym.ToString("x");
+                    }
+                    else if (ev.Keysym >= 0x01000000)
+                    {
+                        key = "unicode";
+                    }
+                    else
+                    {
+                        key = "printable";
+                    }
+                    kind = "key " + (ev.Down ? "down" : "up") + " keysym=" + key;
+                }
+                else
+                {
+                    CURSORPOINT cursor;
+                    string cursorText = GetCursorPos(out cursor) ? cursor.X + "," + cursor.Y : "?";
+                    kind = "pointer mask=" + ev.Mask + " x=" + ev.X + " y=" + ev.Y + " cursor=" + cursorText;
+                }
+                string send = lastSendFailed ? "failed(" + lastSendError + ")" : "ok";
+                Log.Write("input: " + kind + " send=" + send + (lastSasRequested ? " sas=requested" : "") +
+                          " | " + DesktopSwitcher.Describe() + " | fg=" + DesktopSwitcher.DescribeForeground());
+            }
+            catch (Exception) { }
         }
 
         private static void ProcessPointer(byte mask, int x, int y)
@@ -1624,6 +1741,7 @@ namespace GoVnc.Server
                     {
                         ReleaseSasModifiers();
                         sasDeleteHeld = true;
+                        lastSasRequested = true;
                         RequestSas();
                         return;
                     }
@@ -1774,7 +1892,11 @@ namespace GoVnc.Server
             uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
             if (sent == 0)
             {
-                LogInputError("SendInput failed: Win32 " + Marshal.GetLastWin32Error());
+                int error = Marshal.GetLastWin32Error();
+                lastSendFailed = true;
+                lastSendError = error;
+                LogInputError("SendInput failed: Win32 " + error + " | " + DesktopSwitcher.Describe() +
+                              " | fg=" + DesktopSwitcher.DescribeForeground());
             }
         }
 
