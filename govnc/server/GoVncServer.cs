@@ -689,27 +689,38 @@ namespace GoVnc.Server
                             continue;
                         }
                         string incoming;
-                        while (clientClipboard.TryDequeue(out incoming))
+                        while (clientClipboard.TryPeek(out incoming))
                         {
-                            if (!string.IsNullOrEmpty(incoming))
+                            if (string.IsNullOrEmpty(incoming))
                             {
-                                try
-                                {
-                                    Clipboard.SetText(incoming);
-                                    lastClipboard = incoming;
-                                    lastSequence = GetClipboardSequenceNumber();
-                                }
-                                catch (Exception ex)
-                                {
-                                    LogClipboardError("clipboard set failed: " + ex.Message);
-                                }
+                                string ignored;
+                                clientClipboard.TryDequeue(out ignored);
+                                continue;
+                            }
+                            try
+                            {
+                                Clipboard.SetDataObject(incoming, true, 3, 30);
+                                lastClipboard = incoming;
+                                lastSequence = GetClipboardSequenceNumber();
+                                string removed;
+                                clientClipboard.TryDequeue(out removed);
+                            }
+                            catch (Exception ex)
+                            {
+                                // Another process (e.g. a clipboard reader) may hold the
+                                // clipboard briefly; keep the queued text and retry.
+                                LogClipboardError("clipboard set failed: " + ex.Message);
+                                break;
                             }
                         }
                         uint sequence = GetClipboardSequenceNumber();
                         if (sequence != lastSequence)
                         {
-                            lastSequence = sequence;
+                            // Read before advancing lastSequence so clipboard
+                            // contention with another process keeps this change
+                            // pending for the next pass instead of dropping it.
                             string current = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+                            lastSequence = sequence;
                             if (!string.IsNullOrEmpty(current) && current != lastClipboard)
                             {
                                 if (SendClipboardText(current))
@@ -1122,10 +1133,91 @@ namespace GoVnc.Server
         private static volatile string lastOpenInputError = "";
         private static volatile string lastSetDesktopError = "";
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder exeName, ref uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private static DateTime lastLockCheck;
+        private static bool lastLockState;
+
+        // The Windows 11 lock screen is LockApp.exe on the user's Default
+        // desktop (the input desktop still reports Default), while the classic
+        // sign-in/UAC secure desktop changes the input desktop to Winlogon.
+        // Treat both as locked so clipboard sync stays disabled.
+        private static bool IsLockAppForeground()
+        {
+            try
+            {
+                IntPtr foreground = GetForegroundWindow();
+                if (foreground == IntPtr.Zero) return false;
+                uint processId;
+                GetWindowThreadProcessId(foreground, out processId);
+                if (processId == 0) return false;
+                uint access = 0x1000; // PROCESS_QUERY_LIMITED_INFORMATION
+                IntPtr process = OpenProcess(access, false, processId);
+                if (process == IntPtr.Zero) return false;
+                try
+                {
+                    StringBuilder builder = new StringBuilder(512);
+                    uint length = (uint)builder.Capacity;
+                    if (!QueryFullProcessImageName(process, 0, builder, ref length))
+                    {
+                        return false;
+                    }
+                    string path = builder.ToString();
+                    return path.EndsWith("\\LockApp.exe", StringComparison.OrdinalIgnoreCase) ||
+                           path.EndsWith("\\LogonUI.exe", StringComparison.OrdinalIgnoreCase);
+                }
+                finally
+                {
+                    CloseHandle(process);
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static bool ProbeInputDesktopIsSecure()
+        {
+            IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_ALL);
+            if (desktop == IntPtr.Zero)
+            {
+                // Cannot inspect the active input desktop: fail closed so the
+                // clipboard stays disabled on unknown/secure desktops.
+                return true;
+            }
+            try
+            {
+                int readErr;
+                string name = ReadDesktopName(desktop, out readErr);
+                return name.Length == 0 || !string.Equals(name, "Default", StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                CloseDesktop(desktop);
+            }
+        }
+
         public static bool IsInputDesktopSecure()
         {
             string name = activeDesktopName ?? "Default";
-            return !string.Equals(name, "Default", StringComparison.OrdinalIgnoreCase);
+            if (!string.Equals(name, "Default", StringComparison.OrdinalIgnoreCase)) return true;
+            DateTime now = DateTime.UtcNow;
+            if (lastLockCheck == DateTime.MinValue || (now - lastLockCheck).TotalMilliseconds >= 500)
+            {
+                lastLockCheck = now;
+                lastLockState = ProbeInputDesktopIsSecure() || IsLockAppForeground();
+            }
+            return lastLockState;
         }
 
         // Pin the clipboard thread to the normal user desktop so WinForms
@@ -1317,38 +1409,182 @@ namespace GoVnc.Server
 
         private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         private const uint KEYEVENTF_KEYUP = 0x0002;
+        private const uint KEYEVENTF_UNICODE = 0x0004;
 
-        private static byte lastPointerMask;
+        private const uint INPUT_MOUSE = 0;
+        private const uint INPUT_KEYBOARD = 1;
+        private const uint EVENT_MODIFY_STATE = 0x0002;
+        private const string DefaultSasEventName = "Global\\OpenRMM-GoVNC-SAS";
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct INPUTUNION
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct INPUT
+        {
+            public uint type;
+            public INPUTUNION U;
+        }
+
+        private sealed class InputEvent
+        {
+            public bool IsKey;
+            public bool Down;
+            public uint Keysym;
+            public byte Mask;
+            public int X;
+            public int Y;
+        }
+
+        private static readonly ConcurrentQueue<InputEvent> InputQueue = new ConcurrentQueue<InputEvent>();
+        private static readonly AutoResetEvent InputWake = new AutoResetEvent(false);
+        private static readonly object InitLock = new object();
         private static readonly HashSet<byte> PressedModifiers = new HashSet<byte>();
+        private static Thread inputThread;
+        private static volatile bool initialized;
+        private static byte lastPointerMask;
+        private static bool sasDeleteHeld;
+        private static DateTime lastInputErrorLog;
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
         [DllImport("user32.dll")]
         private static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
         [DllImport("user32.dll")]
-        private static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extraInfo);
-        [DllImport("user32.dll")]
-        private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extraInfo);
+        private static extern uint MapVirtualKey(uint code, uint mapType);
         [DllImport("user32.dll")]
         private static extern short VkKeyScanEx(char ch, IntPtr keyboardLayout);
         [DllImport("user32.dll")]
         private static extern IntPtr GetKeyboardLayout(uint threadId);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr OpenEvent(uint desiredAccess, bool inheritHandle, string name);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetEvent(IntPtr handle);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("sas.dll", SetLastError = true)]
+        private static extern void SendSAS([MarshalAs(UnmanagedType.Bool)] bool asUser);
 
         public static void Initialize()
         {
-            try { SetProcessDPIAware(); } catch (Exception) { }
+            lock (InitLock)
+            {
+                if (initialized) return;
+                initialized = true;
+                try { SetProcessDPIAware(); } catch (Exception) { }
+                inputThread = new Thread(InputLoop);
+                inputThread.IsBackground = true;
+                inputThread.Name = "GoVNCInput";
+                inputThread.SetApartmentState(ApartmentState.MTA);
+                inputThread.Start();
+            }
         }
 
         public static void PointerEvent(byte mask, int x, int y)
         {
-            DesktopSwitcher.EnsureActiveDesktop();
-            int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            InputEvent ev = new InputEvent();
+            ev.Mask = mask;
+            ev.X = x;
+            ev.Y = y;
+            Enqueue(ev);
+        }
+
+        public static void KeyEvent(bool down, uint keysym)
+        {
+            InputEvent ev = new InputEvent();
+            ev.IsKey = true;
+            ev.Down = down;
+            ev.Keysym = keysym;
+            Enqueue(ev);
+        }
+
+        private static void Enqueue(InputEvent ev)
+        {
+            if (!initialized)
+            {
+                lock (InitLock)
+                {
+                    if (!initialized)
+                    {
+                        initialized = true;
+                        try { SetProcessDPIAware(); } catch (Exception) { }
+                        inputThread = new Thread(InputLoop);
+                        inputThread.IsBackground = true;
+                        inputThread.Name = "GoVNCInput";
+                        inputThread.SetApartmentState(ApartmentState.MTA);
+                        inputThread.Start();
+                    }
+                }
+            }
+            InputQueue.Enqueue(ev);
+            InputWake.Set();
+        }
+
+        private static void InputLoop()
+        {
+            while (true)
+            {
+                InputWake.WaitOne(500);
+                InputEvent ev;
+                while (InputQueue.TryDequeue(out ev))
+                {
+                    try
+                    {
+                        bool forceDesktop = ev.IsKey || (ev.Mask & 0x07) != 0;
+                        DesktopSwitcher.EnsureActiveDesktop(forceDesktop);
+                        if (ev.IsKey) ProcessKey(ev.Down, ev.Keysym);
+                        else ProcessPointer(ev.Mask, ev.X, ev.Y);
+                    }
+                    catch (Exception ex)
+                    {
+                        LogInputError("input event failed: " + ex.Message);
+                    }
+                }
+            }
+        }
+
+        private static void LogInputError(string message)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (lastInputErrorLog != DateTime.MinValue && (now - lastInputErrorLog).TotalSeconds < 5) return;
+            lastInputErrorLog = now;
+            Log.Write(message);
+        }
+
+        private static void ProcessPointer(byte mask, int x, int y)
+        {
             int width = Math.Max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
             int height = Math.Max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
             int dx = (int)Math.Round((double)(Math.Max(0, Math.Min(width - 1, x)) * 65535) / Math.Max(1, width - 1));
             int dy = (int)Math.Round((double)(Math.Max(0, Math.Min(height - 1, y)) * 65535) / Math.Max(1, height - 1));
-            mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, (uint)dx, (uint)dy, 0, UIntPtr.Zero);
+            SendMouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, dx, dy, 0);
 
             EmitButton((lastPointerMask & 0x01) != 0, (mask & 0x01) != 0, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP);
             EmitButton((lastPointerMask & 0x02) != 0, (mask & 0x02) != 0, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP);
@@ -1356,38 +1592,78 @@ namespace GoVnc.Server
 
             if ((mask & 0x08) != 0 && (lastPointerMask & 0x08) == 0)
             {
-                mouse_event(MOUSEEVENTF_WHEEL, 0, 0, 120, UIntPtr.Zero);
+                SendMouse(MOUSEEVENTF_WHEEL, 0, 0, 120);
             }
             if ((mask & 0x10) != 0 && (lastPointerMask & 0x10) == 0)
             {
-                mouse_event(MOUSEEVENTF_WHEEL, 0, 0, -120, UIntPtr.Zero);
+                SendMouse(MOUSEEVENTF_WHEEL, 0, 0, -120);
             }
             lastPointerMask = mask;
         }
 
         private static void EmitButton(bool wasDown, bool isDown, uint downFlag, uint upFlag)
         {
-            if (!wasDown && isDown) mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
-            else if (wasDown && !isDown) mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+            if (!wasDown && isDown) SendMouse(downFlag, 0, 0, 0);
+            else if (wasDown && !isDown) SendMouse(upFlag, 0, 0, 0);
         }
 
-        public static void KeyEvent(bool down, uint keysym)
+        private static void ProcessKey(bool down, uint keysym)
         {
-            DesktopSwitcher.EnsureActiveDesktop();
             int vk;
             bool extended;
             bool needShift = false;
+            bool isModifier = keysym == 0xffe1 || keysym == 0xffe2 || keysym == 0xffe3 || keysym == 0xffe4 ||
+                              keysym == 0xffe9 || keysym == 0xffea || keysym == 0xffeb || keysym == 0xffec;
             if (TryMapSpecial(keysym, out vk, out extended))
             {
-                if (keysym == 0xffe1 || keysym == 0xffe2 || keysym == 0xffe3 || keysym == 0xffe4 ||
-                    keysym == 0xffe9 || keysym == 0xffea || keysym == 0xffeb || keysym == 0xffec)
+                if (keysym == 0xffff) // Delete
                 {
-                    if (down) PressedModifiers.Add((byte)vk); else PressedModifiers.Remove((byte)vk);
+                    bool ctrlDown = PressedModifiers.Contains(0x11) || PressedModifiers.Contains(0xa3);
+                    bool altDown = PressedModifiers.Contains(0x12) || PressedModifiers.Contains(0xa5);
+                    if (down && ctrlDown && altDown)
+                    {
+                        ReleaseSasModifiers();
+                        sasDeleteHeld = true;
+                        RequestSas();
+                        return;
+                    }
+                    if (sasDeleteHeld)
+                    {
+                        if (!down) sasDeleteHeld = false;
+                        return;
+                    }
                 }
-                SendKey((byte)vk, extended, down);
+                bool send = true;
+                if (isModifier)
+                {
+                    if (down)
+                    {
+                        if (!PressedModifiers.Add((byte)vk)) send = false;
+                    }
+                    else
+                    {
+                        send = PressedModifiers.Remove((byte)vk);
+                    }
+                }
+                if (send) SendKey((byte)vk, extended, down);
                 return;
             }
-            if (keysym >= 0x20 && keysym <= 0xff)
+            if (keysym >= 0x01000000 && keysym <= 0x0110FFFF)
+            {
+                int codepoint = (int)(keysym - 0x01000000);
+                if (codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF)) return;
+                string text = Char.ConvertFromUtf32(codepoint);
+                for (int i = 0; i < text.Length; i++) SendUnicode(text[i], down);
+                return;
+            }
+            if (keysym >= 0x80 && keysym <= 0xff)
+            {
+                // Non-ASCII Latin-1 keysyms are sent as Unicode so typing
+                // works even when the endpoint keyboard layout differs.
+                SendUnicode((char)keysym, down);
+                return;
+            }
+            if (keysym >= 0x20 && keysym <= 0x7e)
             {
                 char ch = (char)keysym;
                 short scan = VkKeyScanEx(ch, GetKeyboardLayout(0));
@@ -1400,26 +1676,106 @@ namespace GoVnc.Server
                     bool alt = (modifiers & 4) != 0;
                     if (down)
                     {
-                        if (needShift && !PressedModifiers.Contains(0x10)) keybd_event(0x10, 0, 0, UIntPtr.Zero);
-                        if (control && !PressedModifiers.Contains(0x11)) keybd_event(0x11, 0, 0, UIntPtr.Zero);
-                        if (alt && !PressedModifiers.Contains(0x12)) keybd_event(0x12, 0, 0, UIntPtr.Zero);
+                        if (needShift && !PressedModifiers.Contains(0x10)) SendKey(0x10, false, true);
+                        if (control && !PressedModifiers.Contains(0x11)) SendKey(0x11, false, true);
+                        if (alt && !PressedModifiers.Contains(0x12)) SendKey(0x12, false, true);
                         SendKey(mapVk, false, true);
                     }
                     else
                     {
                         SendKey(mapVk, false, false);
-                        if (needShift && !PressedModifiers.Contains(0x10)) keybd_event(0x10, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-                        if (control && !PressedModifiers.Contains(0x11)) keybd_event(0x11, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-                        if (alt && !PressedModifiers.Contains(0x12)) keybd_event(0x12, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                        if (needShift && !PressedModifiers.Contains(0x10)) SendKey(0x10, false, false);
+                        if (control && !PressedModifiers.Contains(0x11)) SendKey(0x11, false, false);
+                        if (alt && !PressedModifiers.Contains(0x12)) SendKey(0x12, false, false);
                     }
                 }
             }
         }
 
+        private static void ReleaseSasModifiers()
+        {
+            byte[] modifiers = new byte[] { 0x11, 0x12, 0xa3, 0xa5 };
+            for (int i = 0; i < modifiers.Length; i++)
+            {
+                byte vk = modifiers[i];
+                if (PressedModifiers.Remove(vk))
+                {
+                    bool extended = vk == 0xa3 || vk == 0xa5;
+                    SendKey(vk, extended, false);
+                }
+            }
+        }
+
+        private static void RequestSas()
+        {
+            string eventName = Environment.GetEnvironmentVariable("GOVNC_SAS_EVENT");
+            if (string.IsNullOrEmpty(eventName)) eventName = DefaultSasEventName;
+            bool signaled = false;
+            try
+            {
+                IntPtr handle = OpenEvent(EVENT_MODIFY_STATE, false, eventName);
+                if (handle != IntPtr.Zero)
+                {
+                    try { signaled = SetEvent(handle); }
+                    finally { CloseHandle(handle); }
+                }
+            }
+            catch (Exception) { }
+            if (signaled)
+            {
+                Log.Write("SAS requested via agent service bridge");
+                return;
+            }
+            try
+            {
+                SendSAS(false);
+                Log.Write("agent SAS event unavailable; called SendSAS directly as fallback");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("SAS request failed: " + ex.Message);
+            }
+        }
+
+        private static void SendMouse(uint flags, int dx, int dy, int data)
+        {
+            INPUT input = new INPUT();
+            input.type = INPUT_MOUSE;
+            input.U.mi.dx = dx;
+            input.U.mi.dy = dy;
+            input.U.mi.mouseData = unchecked((uint)data);
+            input.U.mi.dwFlags = flags;
+            SendInputs(input);
+        }
+
         private static void SendKey(byte vk, bool extended, bool down)
         {
-            uint flags = (down ? 0u : KEYEVENTF_KEYUP) | (extended ? KEYEVENTF_EXTENDEDKEY : 0u);
-            keybd_event(vk, 0, flags, UIntPtr.Zero);
+            INPUT input = new INPUT();
+            input.type = INPUT_KEYBOARD;
+            input.U.ki.wVk = vk;
+            input.U.ki.wScan = (ushort)MapVirtualKey(vk, 0);
+            input.U.ki.dwFlags = (down ? 0u : KEYEVENTF_KEYUP) | (extended ? KEYEVENTF_EXTENDEDKEY : 0u);
+            SendInputs(input);
+        }
+
+        private static void SendUnicode(char ch, bool down)
+        {
+            INPUT input = new INPUT();
+            input.type = INPUT_KEYBOARD;
+            input.U.ki.wVk = 0;
+            input.U.ki.wScan = ch;
+            input.U.ki.dwFlags = KEYEVENTF_UNICODE | (down ? 0u : KEYEVENTF_KEYUP);
+            SendInputs(input);
+        }
+
+        private static void SendInputs(INPUT input)
+        {
+            INPUT[] inputs = new INPUT[] { input };
+            uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+            if (sent == 0)
+            {
+                LogInputError("SendInput failed: Win32 " + Marshal.GetLastWin32Error());
+            }
         }
 
         private static bool TryMapSpecial(uint keysym, out int vk, out bool extended)
@@ -1444,7 +1800,7 @@ namespace GoVnc.Server
                 case 0xffe1: vk = 0x10; return true; // Shift_L
                 case 0xffe2: vk = 0xa1; return true; // Shift_R
                 case 0xffe3: vk = 0x11; return true; // Control_L
-                case 0xffe4: vk = 0xa3; return true; // Control_R
+                case 0xffe4: vk = 0xa3; extended = true; return true; // Control_R
                 case 0xffe5: vk = 0x14; return true; // Caps_Lock
                 case 0xffe7: vk = 0x5b; extended = true; return true; // Meta_L
                 case 0xffe9: vk = 0x12; return true; // Alt_L

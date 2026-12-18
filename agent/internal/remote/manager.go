@@ -26,6 +26,8 @@ import (
 	"builtnetwork.com/rmm/agent/internal/state"
 )
 
+const sasEventName = `Global\OpenRMM-GoVNC-SAS`
+
 const (
 	manifestTimeout  = 20 * time.Second
 	binaryTimeout    = 60 * time.Second
@@ -163,7 +165,12 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 		"GOVNC_SESSION_ID=" + session.ID,
 		"GOVNC_MAX_SECONDS=" + fmt.Sprintf("%d", maxSeconds),
 		"GOVNC_LOG=" + logPath,
+		"GOVNC_SAS_EVENT=" + sasEventName,
 	}
+	// Keep the SYSTEM Session-0 SAS bridge alive for the lifetime of this
+	// session so Ctrl+Alt+Del reaches the logon/lock screen.
+	releaseSAS := AcquireSASListener(logger)
+	defer releaseSAS()
 	workDir := m.launchWorkDir()
 	handle, err := launchProcess(serverPath, env, workDir, m.serviceMode)
 	if err != nil {

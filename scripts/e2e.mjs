@@ -213,6 +213,81 @@ function setWindowsClipboard(text) {
   if (result.status !== 0) throw new Error(`Set-Clipboard failed: ${result.stderr}`);
 }
 
+const CURSOR_NATIVE_POWERSHELL = `Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class NativeCursor { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n); public struct POINT { public int X; public int Y; } }'; [NativeCursor]::SetProcessDPIAware() | Out-Null;`;
+
+const CURSOR_HELPER_SRC = path.join(ARTIFACTS, "e2e-cursor-helper.cs");
+const CURSOR_HELPER_EXE = path.join(ARTIFACTS, "e2e-cursor-helper.exe");
+const CURSOR_HELPER_CODE = `using System;
+using System.Runtime.InteropServices;
+class E2eCursorHelper {
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
+  struct POINT { public int X; public int Y; }
+  static int Main(string[] args) {
+    SetProcessDPIAware();
+    if (args.Length >= 1 && args[0] == "get") {
+      POINT p;
+      GetCursorPos(out p);
+      Console.WriteLine(p.X + "," + p.Y + "," + GetSystemMetrics(76) + "," + GetSystemMetrics(77) + "," + GetSystemMetrics(78) + "," + GetSystemMetrics(79));
+      return 0;
+    }
+    if (args.Length >= 3 && args[0] == "set") {
+      return SetCursorPos(int.Parse(args[1]), int.Parse(args[2])) ? 0 : 1;
+    }
+    return 2;
+  }
+}
+`;
+
+// Compile a tiny DPI-aware helper once per E2E run: spawning PowerShell and
+// compiling Add-Type on every cursor sample is far too slow on a live desktop.
+function ensureCursorHelper() {
+  try {
+    const expected = CURSOR_HELPER_CODE;
+    if (!fs.existsSync(CURSOR_HELPER_EXE) || !fs.existsSync(CURSOR_HELPER_SRC) || fs.readFileSync(CURSOR_HELPER_SRC, "utf8") !== expected) {
+      fs.mkdirSync(ARTIFACTS, { recursive: true });
+      fs.writeFileSync(CURSOR_HELPER_SRC, expected, "utf8");
+      const csc = path.join(process.env.WINDIR ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+      const compiled = spawnSync(csc, ["/nologo", `/out:${CURSOR_HELPER_EXE}`, CURSOR_HELPER_SRC], { encoding: "utf8", windowsHide: true });
+      if (compiled.status !== 0) return null;
+    }
+    return CURSOR_HELPER_EXE;
+  } catch {
+    return null;
+  }
+}
+
+function getWindowsCursorEnvironment() {
+  const helper = ensureCursorHelper();
+  if (helper) {
+    const result = spawnSync(helper, ["get"], { encoding: "utf8", windowsHide: true });
+    if (result.status === 0) {
+      const parts = (result.stdout ?? "").trim().split(",").map(Number);
+      if (parts.length === 6 && parts.every((value) => Number.isFinite(value))) {
+        return { x: parts[0], y: parts[1], left: parts[2], top: parts[3], width: parts[4], height: parts[5] };
+      }
+    }
+  }
+  const result = runPowerShell(
+    `${CURSOR_NATIVE_POWERSHELL} $p=New-Object NativeCursor+POINT; [NativeCursor]::GetCursorPos([ref]$p) | Out-Null; "$($p.X),$($p.Y),$([NativeCursor]::GetSystemMetrics(76)),$([NativeCursor]::GetSystemMetrics(77)),$([NativeCursor]::GetSystemMetrics(78)),$([NativeCursor]::GetSystemMetrics(79))"`,
+  );
+  if (result.status !== 0) return null;
+  const parts = (result.stdout ?? "").trim().split(",").map(Number);
+  if (parts.length !== 6 || parts.some((value) => !Number.isFinite(value))) return null;
+  return { x: parts[0], y: parts[1], left: parts[2], top: parts[3], width: parts[4], height: parts[5] };
+}
+
+function setWindowsCursorPosition(x, y) {
+  const helper = ensureCursorHelper();
+  if (helper) {
+    const result = spawnSync(helper, ["set", String(Math.round(x)), String(Math.round(y))], { encoding: "utf8", windowsHide: true });
+    if (result.status === 0) return;
+  }
+  runPowerShell(`${CURSOR_NATIVE_POWERSHELL} [NativeCursor]::SetCursorPos(${Math.round(x)},${Math.round(y)}) | Out-Null`);
+}
+
 async function runRfbSessionTest(relayUrl, suffix) {
   const reader = new RelayReader(relayUrl);
   let originalClipboard = null;
@@ -264,7 +339,7 @@ async function runRfbSessionTest(relayUrl, suffix) {
     let cursor = false;
     let zrle = null;
     const frameDeadline = Date.now() + 30000;
-    while (zrle === null && Date.now() < frameDeadline) {
+    while ((zrle === null || !cursor) && Date.now() < frameDeadline) {
       const message = await readRfbMessage(reader);
       if (message.type !== "fb") continue;
       for (const rect of message.rects) {
@@ -277,6 +352,7 @@ async function runRfbSessionTest(relayUrl, suffix) {
     }
     assert.ok(ack, "expected UTF-8 clipboard pseudo-encoding ack");
     assert.ok(zrle, "expected a ZRLE framebuffer update");
+    assert.ok(cursor, "expected cursor pseudo-encoding");
     assert.ok(zrle.size > 0 && zrle.size < zrle.raw, `expected ZRLE frame smaller than raw (${zrle.size} vs ${zrle.raw})`);
 
     originalClipboard = getWindowsClipboard();
@@ -303,8 +379,30 @@ async function runRfbSessionTest(relayUrl, suffix) {
     }
     assert.equal(remoteCopy, serverText, "expected endpoint clipboard change over UTF-8 ServerCutText");
 
+    const cursorBefore = getWindowsCursorEnvironment();
+    if (cursorBefore) {
+      const targetX = Math.min(123, cursorBefore.width - 1);
+      const targetY = Math.min(87, cursorBefore.height - 1);
+      const pointer = Buffer.alloc(6);
+      pointer[0] = 5; // PointerEvent
+      pointer.writeUInt16BE(targetX, 2);
+      pointer.writeUInt16BE(targetY, 4);
+      try {
+        const deadline = Date.now() + 6000;
+        await waitUntil(() => {
+          // Re-send while waiting: the endpoint desktop may be in use by
+          // someone else, which can move the pointer between samples.
+          reader.write(pointer);
+          const current = getWindowsCursorEnvironment();
+          return current && Math.abs(current.x - (cursorBefore.left + targetX)) <= 2 && Math.abs(current.y - (cursorBefore.top + targetY)) <= 2;
+        }, { timeout: Math.max(1, deadline - Date.now()), interval: 25, label: "remote mouse pointer injection on the endpoint" });
+      } finally {
+        setWindowsCursorPosition(cursorBefore.x, cursorBefore.y);
+      }
+    }
+
     console.log(
-      `   RFB ZRLE initial frame ${zrle.size} B vs raw ${zrle.raw} B; cursor=${cursor}; Unicode clipboard round-trip passed.`,
+      `   RFB ZRLE initial frame ${zrle.size} B vs raw ${zrle.raw} B; cursor=${cursor}; Unicode clipboard and pointer input passed.`,
     );
   } finally {
     try {
@@ -798,6 +896,16 @@ async function main() {
       }
     }
     if (agentLogs.length > 0) console.error("Agent logs:\n" + agentLogs.join("").slice(-2000));
+    try {
+      const logDir = path.join(stateDir, "remote", "logs");
+      if (fs.existsSync(logDir)) {
+        for (const file of fs.readdirSync(logDir)) {
+          console.error(`GoVNC log ${file}:\n${fs.readFileSync(path.join(logDir, file), "utf8").slice(-1500)}`);
+        }
+      }
+    } catch {
+      // ignore log tail failures
+    }
     process.exitCode = 1;
   } finally {
     killTree(agentProcess);
