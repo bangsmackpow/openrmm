@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -148,11 +149,13 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 	}
 	// Give GoVNCServer an explicit log path the agent can read even when the
 	// server runs in another session (SYSTEM in the user's session), so an early
-	// exit can be explained to the operator.
-	logPath := filepath.Join(m.stateDir, "remote", sessionLogName(session.ID))
-	_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
+	// exit can be explained to the operator. Keep the last few session logs for
+	// diagnostics instead of deleting them after every session.
+	logDir := filepath.Join(m.stateDir, "remote", "logs")
+	logPath := filepath.Join(logDir, sessionLogName(session.ID))
+	_ = os.MkdirAll(logDir, 0o700)
 	_ = os.Remove(logPath)
-	defer os.Remove(logPath)
+	m.pruneLogs(logDir, 30)
 
 	env := []string{
 		"GOVNC_RELAY_URL=" + session.RelayURL,
@@ -193,6 +196,36 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 			logger.Warn("remote VNC server failed", "reason", reason)
 			m.onStatus(statusFailed, session.ID, truncate(reason, 300))
 		}
+	}
+}
+
+// pruneLogs keeps the newest keep files in dir and removes older session logs.
+func (m *Manager) pruneLogs(dir string, keep int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type logFile struct {
+		name    string
+		modTime time.Time
+	}
+	files := make([]logFile, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(entry.Name()), ".log") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		files = append(files, logFile{name: entry.Name(), modTime: info.ModTime()})
+	}
+	if len(files) <= keep {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].modTime.Before(files[j].modTime) })
+	for _, file := range files[:len(files)-keep] {
+		_ = os.Remove(filepath.Join(dir, file.name))
 	}
 }
 

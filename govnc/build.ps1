@@ -75,6 +75,7 @@ if ($Tests) {
         '/reference:System.IO.Compression.dll',
         (Join-Path $root 'src\DeflateDecoder.cs'), (Join-Path $root 'src\ZrleDecoder.cs'),
         (Join-Path $root 'src\RfbReader.cs'), (Join-Path $root 'src\VncAuth.cs'),
+        (Join-Path $root 'src\WsStream.cs'), (Join-Path $root 'src\ClientLog.cs'),
         (Join-Path $root 'src\RfbClient.cs'), (Join-Path $root 'tests\TestCert.cs'),
         (Join-Path $root 'tests\ProtocolTests.cs')
     )
@@ -86,6 +87,7 @@ if ($Tests) {
         '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
         (Join-Path $root 'src\DeflateDecoder.cs'), (Join-Path $root 'src\ZrleDecoder.cs'),
         (Join-Path $root 'src\RfbReader.cs'), (Join-Path $root 'src\VncAuth.cs'),
+        (Join-Path $root 'src\WsStream.cs'), (Join-Path $root 'src\ClientLog.cs'),
         (Join-Path $root 'src\RfbClient.cs'), (Join-Path $root 'src\CursorBuilder.cs'),
         (Join-Path $root 'tests\CursorBuilderTests.cs')
     )

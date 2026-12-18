@@ -3,13 +3,13 @@ import {
   Check,
   CircleAlert,
   Copy,
+  FileText,
   KeyRound,
   LoaderCircle,
   Monitor,
   Package,
   Plus,
   RefreshCw,
-  SquareTerminal,
   Terminal,
   Trash2,
   X,
@@ -165,6 +165,7 @@ function DevicesPage() {
     endedReason: string | null;
   } | null>(null);
   const [remoteEnding, setRemoteEnding] = useState(false);
+  const launchedRemoteSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!initial.agentOrigin) setOrigin(window.location.origin);
@@ -255,10 +256,31 @@ function DevicesPage() {
     return `Reusable · up to ${maxUses}`;
   }
 
+  function launchGoVnc(sessionId: string, govncUri: string) {
+    if (launchedRemoteSessionRef.current === sessionId) return;
+    launchedRemoteSessionRef.current = sessionId;
+    try {
+      const anchor = document.createElement("a");
+      anchor.href = govncUri;
+      anchor.rel = "noopener";
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch {
+      // fall back to the manual buttons in the modal
+    }
+  }
+
   async function handleRemoteAccess(device: DeviceListView) {
-    if (!device.online || remoteStartingId) return;
+    if (remoteStartingId) return;
+    if (!device.online) {
+      setRemoteError("Device is offline. Remote access requires a live agent connection.");
+      return;
+    }
     setRemoteStartingId(device.id);
     setRemoteError(null);
+    launchedRemoteSessionRef.current = null;
     try {
       const session = await startRemoteSessionFn({ data: { deviceId: device.id } });
       setRemoteSession(session);
@@ -268,24 +290,24 @@ function DevicesPage() {
         viewerConnected: false,
         endedReason: null,
       });
-      // Try to launch GoVNC through the per-user govnc:// handler. If the
-      // operator hasn't run GoVNC yet the modal offers download/retry links.
-      try {
-        const anchor = document.createElement("a");
-        anchor.href = session.govncUri;
-        anchor.rel = "noopener";
-        anchor.style.display = "none";
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-      } catch {
-        // fall back to the manual buttons in the modal
-      }
     } catch (cause) {
       setRemoteError(friendlyError(cause));
     } finally {
       setRemoteStartingId(null);
     }
+  }
+
+  function retryRemoteAccess() {
+    if (!remoteSession) return;
+    const device = devices.find((item) => item.id === remoteSession.deviceId) ?? null;
+    setRemoteSession(null);
+    setRemoteStatus(null);
+    setRemoteError(null);
+    if (!device) {
+      setRemoteError("Device is no longer in this workspace. Refresh the device list and try again.");
+      return;
+    }
+    void handleRemoteAccess(device);
   }
 
   async function endRemoteSession(closeAfter: boolean) {
@@ -326,12 +348,19 @@ function DevicesPage() {
           viewerConnected: current.viewerConnected,
           endedReason: current.endedReason,
         });
+        const ended = ["ended", "expired", "failed"].includes(current.status);
+        // Open the viewer only after the endpoint server reached the relay, so a
+        // failed server start shows the real reason in the portal instead of a
+        // misleading viewer relay error.
+        if (!ended && current.serverConnected && launchedRemoteSessionRef.current !== remoteSession.sessionId) {
+          launchGoVnc(remoteSession.sessionId, remoteSession.govncUri);
+        }
       } catch {
         // keep last known status on transient failures
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 2000);
+    const timer = window.setInterval(() => void poll(), 1000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -630,7 +659,7 @@ function DevicesPage() {
               </span>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1220px] border-collapse text-left">
+              <table className="w-full min-w-[1080px] border-collapse text-left">
                 <thead>
                   <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
                     <th className="w-10 px-4 py-2.5 font-bold">
@@ -689,48 +718,56 @@ function DevicesPage() {
                             <Link
                               to="/software"
                               search={{ device: device.id }}
-                              className="btn btn-sm no-underline"
+                              className="btn btn-sm btn-icon no-underline"
                               title={`Install software on ${device.name}`}
+                              aria-label={`Install software on ${device.name}`}
+                              data-testid={`device-install-${device.id}`}
                             >
                               <Package className="h-3.5 w-3.5" />
-                              Install software
                             </Link>
                             <Link
                               to="/scripts"
                               search={{ device: device.id }}
-                              className="btn btn-sm no-underline"
+                              className="btn btn-sm btn-icon no-underline"
                               title={`Run a script on ${device.name}`}
+                              aria-label={`Run a script on ${device.name}`}
+                              data-testid={`device-script-${device.id}`}
                             >
-                              <SquareTerminal className="h-3.5 w-3.5" />
-                              Run script
+                              <FileText className="h-4 w-4" />
                             </Link>
                             <Link
                               to="/devices/$deviceId"
                               params={{ deviceId: device.id }}
                               search={{ terminal: 1 }}
-                              className="btn btn-sm no-underline"
-                              title={`Open interactive PowerShell on ${device.name}`}
+                              className="btn btn-sm btn-icon no-underline"
+                              title={`Open interactive terminal on ${device.name}`}
+                              aria-label={`Open interactive terminal on ${device.name}`}
+                              data-testid={`device-terminal-${device.id}`}
                             >
                               <Terminal className="h-3.5 w-3.5" />
-                              Terminal
                             </Link>
                             <button
                               type="button"
-                              className="btn btn-sm"
+                              className="btn btn-sm btn-icon"
                               disabled={!device.online || remoteStartingId !== null}
                               onClick={() => void handleRemoteAccess(device)}
+                              aria-label={
+                                device.online
+                                  ? `Remote access on ${device.name}`
+                                  : `Remote access unavailable on ${device.name} (device offline)`
+                              }
                               title={
                                 device.online
                                   ? `Start an on-demand remote VNC session on ${device.name}`
                                   : "Remote access requires an online device"
                               }
+                              data-testid={`device-remote-${device.id}`}
                             >
                               {remoteStartingId === device.id ? (
                                 <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
                               ) : (
-                                <Monitor className="h-3.5 w-3.5" />
+                                <Monitor className="h-4 w-4" />
                               )}
-                              Remote access
                             </button>
                           </div>
                         </td>
@@ -775,11 +812,42 @@ function DevicesPage() {
                 The GoVNC server runs only for this session on the endpoint, connects outbound through Cloudflare, and is
                 killed when you end the session or it expires at{" "}
                 <strong className="font-semibold text-mist-300">{formatDateTime(remoteSession.expiresAt)}</strong>.
-                {status?.endedReason ? ` ${status.endedReason}` : ""}
+                GoVNC opens automatically once the endpoint server connects to the relay.
               </p>
 
+              {ended && status?.endedReason && (
+                <div
+                  role="alert"
+                  data-testid="remote-ended-reason"
+                  className={`mt-3 flex items-start gap-2.5 rounded-lg border px-3.5 py-3 text-xs leading-relaxed ${
+                    status.status === "failed"
+                      ? "border-red-400/25 bg-red-400/10 text-red-200"
+                      : "border-white/[0.07] bg-white/[0.025] text-mist-300"
+                  }`}
+                >
+                  <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                  <div>
+                    <p className="font-semibold">
+                      {status.status === "failed" ? "Remote session failed" : "Remote session ended"}
+                    </p>
+                    <p className="mt-0.5 break-words">{status.endedReason}</p>
+                  </div>
+                </div>
+              )}
+
               <div className="mt-4 flex flex-wrap items-center gap-2">
-                <a href={remoteSession.govncUri} className="btn btn-primary btn-sm no-underline">
+                <a
+                  href={remoteSession.govncUri}
+                  className="btn btn-primary btn-sm no-underline"
+                  onClick={() => {
+                    launchedRemoteSessionRef.current = remoteSession.sessionId;
+                  }}
+                  title={
+                    !status?.serverConnected && !ended
+                      ? "Waiting for the endpoint server to connect to the relay"
+                      : "Open this remote session in GoVNC"
+                  }
+                >
                   <Monitor className="h-3.5 w-3.5" />
                   Open in GoVNC
                 </a>
@@ -795,6 +863,23 @@ function DevicesPage() {
                   {copied === "remote-command" ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
                   {copied === "remote-command" ? "Copied" : "Copy command"}
                 </button>
+                {ended && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => retryRemoteAccess()}
+                    disabled={remoteStartingId !== null}
+                    data-testid="remote-retry"
+                    title="Start a new remote access session on this device"
+                  >
+                    {remoteStartingId ? (
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    Try again
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="remote-close"

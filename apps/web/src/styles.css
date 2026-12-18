@@ -129,6 +129,14 @@ a:focus-visible {
   font-size: 12px;
   border-radius: 8px;
 }
+
+.btn-icon {
+  width: 30px;
+  height: 30px;
+  padding-left: 0;
+  padding-right: 0;
+  gap: 0;
+}
 .btn-danger {
   color: #fca5a5;
   border-color: rgba(248, 113, 113, 0.25);

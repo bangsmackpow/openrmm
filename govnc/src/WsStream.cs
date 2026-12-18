@@ -2,10 +2,27 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.WebSockets;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace GoVnc
 {
+    /// <summary>Connection failure to the OpenRMM relay, with retry classification.</summary>
+    public sealed class RelayConnectionException : IOException
+    {
+        public bool Transient { get; private set; }
+
+        public RelayConnectionException(string message, bool transient) : base(message)
+        {
+            Transient = transient;
+        }
+
+        public RelayConnectionException(string message, bool transient, Exception inner) : base(message, inner)
+        {
+            Transient = transient;
+        }
+    }
+
     /// <summary>
     /// Presents a WebSocket binary message stream as a normal Stream so the
     /// existing RFB codec can run over Cloudflare's remote-session relay. Writes
@@ -55,13 +72,53 @@ namespace GoVnc
             catch (OperationCanceledException)
             {
                 try { socket.Abort(); } catch (Exception) { }
-                throw new IOException("Timed out connecting to the OpenRMM remote relay.");
+                throw new RelayConnectionException("Timed out connecting to the OpenRMM remote relay.", true);
             }
             catch (Exception ex)
             {
                 try { socket.Abort(); } catch (Exception) { }
-                throw new IOException("Could not connect to the OpenRMM remote relay: " + ex.Message, ex);
+                int statusCode = ExtractStatusCode(ex);
+                if (statusCode == 401 || statusCode == 403)
+                {
+                    throw new RelayConnectionException(
+                        "The remote session ticket was rejected or has expired. Start remote access again from the OpenRMM console.",
+                        false, ex);
+                }
+                if (statusCode == 404 || statusCode == 410)
+                {
+                    throw new RelayConnectionException(
+                        "The remote session is no longer available. It may have been ended, expired, or failed to start on the endpoint - check the remote session status in the OpenRMM console.",
+                        false, ex);
+                }
+                bool transient = statusCode == 0 || statusCode == 429 || statusCode >= 500;
+                throw new RelayConnectionException(
+                    "Could not connect to the OpenRMM remote relay: " + ex.Message, transient, ex);
             }
+        }
+
+        private static int ExtractStatusCode(Exception ex)
+        {
+            string combined = "";
+            int depth = 0;
+            while (ex != null && depth < 5)
+            {
+                if (!string.IsNullOrEmpty(ex.Message)) combined += " " + ex.Message;
+                ex = ex.InnerException;
+                depth++;
+            }
+            Match match = Regex.Match(combined, @"status code\D*([0-9]{3})", RegexOptions.IgnoreCase);
+            if (match.Success)
+            {
+                int code;
+                if (int.TryParse(match.Groups[1].Value, out code)) return code;
+            }
+            match = Regex.Match(combined, @"\b(401|403|404|410|429|500|502|503|504)\b");
+            if (match.Success)
+            {
+                int code;
+                if (int.TryParse(match.Groups[1].Value, out code)) return code;
+            }
+            return 0;
         }
 
         public string CloseReason

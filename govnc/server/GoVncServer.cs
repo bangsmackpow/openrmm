@@ -46,24 +46,291 @@ namespace GoVnc.Server
                 if (maxSeconds <= 0 || maxSeconds > 3600) maxSeconds = 1800;
 
                 NativeInput.Initialize();
+
+                // Capture preflight runs on a dedicated worker thread before any
+                // WebSocket/UI work, and before the relay session is opened. If the
+                // endpoint has no capturable desktop the agent receives a concrete
+                // failure instead of a viewer that connects to a dead session.
+                ScreenCapture capture = new ScreenCapture();
+                ScreenCapture.InitialCapture initial;
+                try
+                {
+                    initial = capture.Initialize();
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("fatal: " + ex.Message);
+                    return 1;
+                }
+                Log.Write("capture preflight ok: " + initial.Bounds.Width + "x" + initial.Bounds.Height +
+                          " at " + initial.Bounds.Left + "," + initial.Bounds.Top + " | " + initial.Diagnostics);
+
                 WebSocketStream stream = WebSocketStream.Connect(relayUrl, relayAuth, 15000);
                 Log.Write("connected to relay");
                 try
                 {
-                    RfbServer server = new RfbServer(stream, maxSeconds);
+                    RfbServer server = new RfbServer(stream, maxSeconds, capture, initial.Bounds, initial.Frame);
                     server.Run();
                 }
                 finally
                 {
                     try { stream.Dispose(); } catch (Exception) { }
+                    capture.Dispose();
                 }
                 Log.Write("session ended");
                 return 0;
             }
             catch (Exception ex)
             {
-                Log.Write("fatal: " + ex);
+                Log.Write("fatal: " + ex.Message + " | " + DesktopSwitcher.Describe());
+                Log.Write("fatal-stack: " + ex);
                 return 1;
+            }
+        }
+    }
+
+    internal sealed class ScreenCaptureException : Exception
+    {
+        public ScreenCaptureException(string message) : base(message) { }
+        public ScreenCaptureException(string message, Exception inner) : base(message, inner) { }
+    }
+
+    /// <summary>
+    /// Owns a dedicated MTA capture thread with no windows or COM state so
+    /// SetThreadDesktop can follow the active input desktop (Default/Winlogon)
+    /// reliably. Capture uses direct GDI BitBlt with CAPTUREBLT, falling back to
+    /// Graphics.CopyFromScreen when needed.
+    /// </summary>
+    internal sealed class ScreenCapture : IDisposable
+    {
+        public sealed class InitialCapture
+        {
+            public Rectangle Bounds;
+            public byte[] Frame;
+            public string Diagnostics;
+        }
+
+        private const int SM_XVIRTUALSCREEN = 76;
+        private const int SM_YVIRTUALSCREEN = 77;
+        private const int SM_CXVIRTUALSCREEN = 78;
+        private const int SM_CYVIRTUALSCREEN = 79;
+        private const uint SRCCOPY = 0x00CC0020;
+        private const uint CAPTUREBLT = 0x40000000;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+        [DllImport("gdi32.dll", SetLastError = true)]
+        private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int width, int height,
+                                          IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int index);
+
+        private sealed class WorkItem
+        {
+            public Func<object> Func;
+            public object Result;
+            public Exception Error;
+            public ManualResetEvent Done = new ManualResetEvent(false);
+        }
+
+        private readonly Thread thread;
+        private readonly ConcurrentQueue<WorkItem> queue = new ConcurrentQueue<WorkItem>();
+        private readonly AutoResetEvent wake = new AutoResetEvent(false);
+        private volatile bool stopping;
+
+        // Worker-thread-only state.
+        private Rectangle bounds;
+        private Bitmap bitmap;
+        private Graphics graphics;
+        private int width;
+        private int height;
+        private int left;
+        private int top;
+        private DateTime lastFailureLog;
+
+        public ScreenCapture()
+        {
+            thread = new Thread(WorkerLoop);
+            thread.IsBackground = true;
+            thread.Name = "GoVNCCapture";
+            thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
+        }
+
+        public InitialCapture Initialize()
+        {
+            return Invoke(delegate
+            {
+                DesktopSwitcher.EnsureActiveDesktop(true);
+                int x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                int y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                int w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                int h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                if (w <= 0 || h <= 0 || w > 8192 || h > 8192)
+                {
+                    throw new ScreenCaptureException("Unsupported virtual screen metrics " + w + "x" + h +
+                                                     " at " + x + "," + y + " (open input desktop=" +
+                                                     DesktopSwitcher.DescribeInputDesktop() + ")");
+                }
+                left = x;
+                top = y;
+                width = w;
+                height = h;
+                bounds = new Rectangle(x, y, w, h);
+                bitmap = new Bitmap(w, h, PixelFormat.Format32bppRgb);
+                graphics = Graphics.FromImage(bitmap);
+                byte[] frame = CaptureWorker();
+                InitialCapture result = new InitialCapture();
+                result.Bounds = bounds;
+                result.Frame = frame;
+                result.Diagnostics = DesktopSwitcher.Describe();
+                return result;
+            });
+        }
+
+        public byte[] CaptureFrame()
+        {
+            return Invoke(delegate
+            {
+                if (bitmap == null) throw new ScreenCaptureException("Capture worker is not initialized.");
+                try
+                {
+                    return CaptureWorker();
+                }
+                catch (Exception ex)
+                {
+                    if (lastFailureLog == DateTime.MinValue || (DateTime.UtcNow - lastFailureLog).TotalSeconds > 2)
+                    {
+                        lastFailureLog = DateTime.UtcNow;
+                        Log.Write("capture failed: " + ex.Message + " | " + DesktopSwitcher.Describe());
+                    }
+                    throw new ScreenCaptureException(ex.Message, ex);
+                }
+            });
+        }
+
+        private byte[] CaptureWorker()
+        {
+            DesktopSwitcher.EnsureActiveDesktop();
+            string gdiError = null;
+            bool captured = false;
+            IntPtr screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero)
+            {
+                gdiError = "GetDC(NULL) failed: Win32 " + Marshal.GetLastWin32Error();
+            }
+            else
+            {
+                try
+                {
+                    IntPtr destDc = graphics.GetHdc();
+                    try
+                    {
+                        if (BitBlt(destDc, 0, 0, width, height, screenDc, left, top, SRCCOPY | CAPTUREBLT))
+                        {
+                            captured = true;
+                        }
+                        else
+                        {
+                            gdiError = "BitBlt failed: Win32 " + Marshal.GetLastWin32Error();
+                        }
+                    }
+                    finally
+                    {
+                        graphics.ReleaseHdc(destDc);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    gdiError = "BitBlt threw " + ex.GetType().Name + ": " + ex.Message;
+                }
+                finally
+                {
+                    ReleaseDC(IntPtr.Zero, screenDc);
+                }
+            }
+
+            if (!captured)
+            {
+                try
+                {
+                    graphics.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                }
+                catch (Exception ex)
+                {
+                    throw new ScreenCaptureException(
+                        (gdiError ?? "GDI capture failed") + "; CopyFromScreen failed: " +
+                        ex.GetType().Name + ": " + ex.Message + " | " + DesktopSwitcher.Describe());
+                }
+            }
+
+            BitmapData data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                int rowBytes = width * 4;
+                byte[] pixels = new byte[rowBytes * height];
+                for (int row = 0; row < height; row++)
+                {
+                    IntPtr rowPtr = new IntPtr(data.Scan0.ToInt64() + (long)row * data.Stride);
+                    Marshal.Copy(rowPtr, pixels, row * rowBytes, rowBytes);
+                }
+                return pixels;
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+        }
+
+        private T Invoke<T>(Func<T> func)
+        {
+            if (Thread.CurrentThread == thread) return func();
+            WorkItem item = new WorkItem();
+            item.Func = delegate { return (object)func(); };
+            queue.Enqueue(item);
+            wake.Set();
+            item.Done.WaitOne();
+            if (item.Error != null)
+            {
+                if (item.Error is ScreenCaptureException) throw item.Error;
+                throw new ScreenCaptureException(item.Error.Message, item.Error);
+            }
+            return (T)item.Result;
+        }
+
+        private void WorkerLoop()
+        {
+            while (!stopping)
+            {
+                wake.WaitOne(500);
+                WorkItem item;
+                while (queue.TryDequeue(out item))
+                {
+                    try
+                    {
+                        item.Result = item.Func();
+                    }
+                    catch (Exception ex)
+                    {
+                        item.Error = ex;
+                    }
+                    finally
+                    {
+                        item.Done.Set();
+                    }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            stopping = true;
+            wake.Set();
+            if (Thread.CurrentThread != thread)
+            {
+                try { thread.Join(2000); } catch (Exception) { }
             }
         }
     }
@@ -90,6 +357,7 @@ namespace GoVnc.Server
     {
         private const int TileSize = 64;
         private readonly Stream stream;
+        private readonly ScreenCapture capture;
         private readonly int maxSeconds;
         private readonly DateTime expiresAt;
         private readonly object requestLock = new object();
@@ -111,32 +379,23 @@ namespace GoVnc.Server
         private DateTime lastCaptureLog;
         private DateTime lastClipboardLog;
 
-        public RfbServer(Stream stream, int maxSeconds)
+        public RfbServer(Stream stream, int maxSeconds, ScreenCapture capture, Rectangle bounds, byte[] initialFrame)
         {
             this.stream = stream;
+            this.capture = capture;
             this.maxSeconds = maxSeconds;
             this.expiresAt = DateTime.UtcNow.AddSeconds(maxSeconds);
+            left = bounds.Left;
+            top = bounds.Top;
+            width = bounds.Width;
+            height = bounds.Height;
+            lastFrame = initialFrame;
         }
 
         public void Run()
         {
-            DesktopSwitcher.EnsureActiveDesktop(true);
-            Rectangle virtualScreen = SystemInformation.VirtualScreen;
-            if (virtualScreen.Width <= 0 || virtualScreen.Height <= 0 || virtualScreen.Width > 8192 || virtualScreen.Height > 8192)
-            {
-                throw new InvalidOperationException("Unsupported virtual screen size: " + virtualScreen.Width + "x" + virtualScreen.Height);
-            }
-            left = virtualScreen.Left;
-            top = virtualScreen.Top;
-            width = virtualScreen.Width;
-            height = virtualScreen.Height;
-            byte[] initial = CaptureScreen();
-            if (initial == null)
-            {
-                throw new InvalidOperationException("Could not capture the active desktop (no interactive desktop session?).");
-            }
-            lastFrame = initial;
-
+            // Capture preflight already ran on the dedicated worker thread before
+            // the relay connected, so the first frame is ready for the handshake.
             // --- RFB 3.8 handshake (on main thread) ---
             Write(Encoding.ASCII.GetBytes("RFB 003.008\n"));
             byte[] version = ReadExact(12);
@@ -227,8 +486,6 @@ namespace GoVnc.Server
                     Log.Write("session reached max duration");
                     break;
                 }
-
-                DesktopSwitcher.EnsureActiveDesktop();
 
                 bool full;
                 int rx, ry, rw, rh;
@@ -427,50 +684,19 @@ namespace GoVnc.Server
 
         private byte[] CaptureScreen()
         {
-            DesktopSwitcher.EnsureActiveDesktop();
-            for (int attempt = 0; attempt < 2; attempt++)
+            try
             {
-                try
-                {
-                    using (Bitmap bitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb))
-                    {
-                        using (Graphics graphics = Graphics.FromImage(bitmap))
-                        {
-                            graphics.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
-                        }
-                        BitmapData data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-                        try
-                        {
-                            int rowBytes = width * 4;
-                            byte[] pixels = new byte[rowBytes * height];
-                            for (int y = 0; y < height; y++)
-                            {
-                                IntPtr rowPtr = new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride);
-                                Marshal.Copy(rowPtr, pixels, y * rowBytes, rowBytes);
-                            }
-                            return pixels;
-                        }
-                        finally
-                        {
-                            bitmap.UnlockBits(data);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    if (lastCaptureLog == DateTime.MinValue || (DateTime.UtcNow - lastCaptureLog).TotalSeconds > 2)
-                    {
-                        lastCaptureLog = DateTime.UtcNow;
-                        Log.Write("capture attempt " + (attempt + 1) + " failed: " + ex.Message);
-                    }
-                    if (attempt == 0)
-                    {
-                        DesktopSwitcher.EnsureActiveDesktop(true);
-                        Thread.Sleep(100);
-                    }
-                }
+                return capture.CaptureFrame();
             }
-            return null;
+            catch (Exception ex)
+            {
+                if (lastCaptureLog == DateTime.MinValue || (DateTime.UtcNow - lastCaptureLog).TotalSeconds > 2)
+                {
+                    lastCaptureLog = DateTime.UtcNow;
+                    Log.Write("capture failed: " + ex.Message);
+                }
+                return null;
+            }
         }
 
         private void SendFullUpdate(byte[] current)
@@ -621,6 +847,21 @@ namespace GoVnc.Server
         private static extern bool CloseDesktop(IntPtr desktop);
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool GetUserObjectInformation(IntPtr hObj, int nIndex, StringBuilder pvInfo, int nLength, out int lpnLengthNeeded);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetThreadDesktop(uint threadId);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetProcessWindowStation();
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentProcessId();
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
+        [DllImport("kernel32.dll")]
+        private static extern uint WTSGetActiveConsoleSessionId();
+
+        private static volatile string lastOpenInputError = "";
+        private static volatile string lastSetDesktopError = "";
 
         public static bool IsInputDesktopSecure()
         {
@@ -672,10 +913,12 @@ namespace GoVnc.Server
                 IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_ALL);
                 if (desktop == IntPtr.Zero)
                 {
+                    int openErr = Marshal.GetLastWin32Error();
+                    lastOpenInputError = "OpenInputDesktop=" + openErr;
                     if (force || lastFailureLog == DateTime.MinValue || (now - lastFailureLog).TotalSeconds > 2)
                     {
                         lastFailureLog = now;
-                        Log.Write("OpenInputDesktop failed: " + Marshal.GetLastWin32Error());
+                        Log.Write("OpenInputDesktop failed: " + openErr);
                     }
                     return;
                 }
@@ -697,12 +940,19 @@ namespace GoVnc.Server
                             if (SetThreadDesktop(desktop))
                             {
                                 currentDesktopName = name;
+                                lastSetDesktopError = "";
+                                lastOpenInputError = "";
                                 Log.Write("input desktop: " + name);
                             }
-                            else if (force || lastFailureLog == DateTime.MinValue || (now - lastFailureLog).TotalSeconds > 2)
+                            else
                             {
-                                lastFailureLog = now;
-                                Log.Write("SetThreadDesktop(" + name + ") failed: " + Marshal.GetLastWin32Error());
+                                int switchErr = Marshal.GetLastWin32Error();
+                                lastSetDesktopError = "SetThreadDesktop(" + name + ")=" + switchErr;
+                                if (force || lastFailureLog == DateTime.MinValue || (now - lastFailureLog).TotalSeconds > 2)
+                                {
+                                    lastFailureLog = now;
+                                    Log.Write("SetThreadDesktop(" + name + ") failed: " + switchErr);
+                                }
                             }
                         }
                     }
@@ -715,6 +965,75 @@ namespace GoVnc.Server
             catch (Exception ex)
             {
                 Log.Write("desktop switch failed: " + ex.Message);
+            }
+        }
+
+        private static string ReadDesktopName(IntPtr desktop, out int error)
+        {
+            error = 0;
+            if (desktop == IntPtr.Zero)
+            {
+                error = Marshal.GetLastWin32Error();
+                return "";
+            }
+            try
+            {
+                StringBuilder builder = new StringBuilder(256);
+                int needed;
+                if (GetUserObjectInformation(desktop, UOI_NAME, builder, builder.Capacity * 2, out needed))
+                {
+                    return builder.ToString();
+                }
+                error = Marshal.GetLastWin32Error();
+                return "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        public static string DescribeInputDesktop()
+        {
+            IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_ALL);
+            if (desktop == IntPtr.Zero)
+            {
+                return "OpenInputDesktop(err=" + Marshal.GetLastWin32Error() + ")";
+            }
+            try
+            {
+                int readErr;
+                string name = ReadDesktopName(desktop, out readErr);
+                return (name.Length > 0 ? name : "?") + (readErr != 0 ? "(readErr=" + readErr + ")" : "");
+            }
+            finally
+            {
+                CloseDesktop(desktop);
+            }
+        }
+
+        public static string Describe()
+        {
+            try
+            {
+                uint sessionId = 0;
+                ProcessIdToSessionId(GetCurrentProcessId(), out sessionId);
+                uint activeConsole = WTSGetActiveConsoleSessionId();
+                int threadErr;
+                string threadDesktop = ReadDesktopName(GetThreadDesktop(GetCurrentThreadId()), out threadErr);
+                if (threadDesktop.Length == 0) threadDesktop = "?" + (threadErr != 0 ? "(err=" + threadErr + ")" : "");
+                int winstaErr;
+                string winsta = ReadDesktopName(GetProcessWindowStation(), out winstaErr);
+                if (winsta.Length == 0) winsta = "?" + (winstaErr != 0 ? "(err=" + winstaErr + ")" : "");
+                string input = DescribeInputDesktop();
+                return "session=" + sessionId + " activeConsole=" + activeConsole + " winsta=" + winsta +
+                       " threadDesktop=" + threadDesktop + " inputDesktop=" + input +
+                       (lastSetDesktopError.Length > 0 ? " " + lastSetDesktopError : "") +
+                       (lastOpenInputError.Length > 0 ? " " + lastOpenInputError : "");
+            }
+            catch (Exception ex)
+            {
+                return "diagnostics failed: " + ex.Message;
             }
         }
     }

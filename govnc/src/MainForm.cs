@@ -995,6 +995,7 @@ namespace GoVnc
 
         private void PostConnected(int gen, RfbClient c)
         {
+            ClientLog.Write("connected to " + connectedEndpoint);
             PostToUi(delegate
             {
                 if (gen != generation || !IsCurrent(gen, c) || !c.IsConnected) return;
@@ -1060,11 +1061,13 @@ namespace GoVnc
                 {
                     statusLabel.Text = "Disconnected";
                     view.SetOverlay("GoVNC", "Enter a host and port above, then click Connect.");
+                    ClientLog.Write("disconnected");
                 }
                 else
                 {
                     string title = failure is VncAuthenticationException ? "Authentication failed" : "Connection failed";
                     string message = FormatError(failure);
+                    ClientLog.Write("connection failed: " + failure.GetType().Name + ": " + message);
                     statusLabel.Text = title;
                     view.SetOverlay(title, message);
                     if (fullScreen) view.ShowToast(message, 5000);

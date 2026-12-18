@@ -305,7 +305,11 @@ namespace GoVnc
             {
                 try
                 {
-                    networkStream = WebSocketStream.Connect(options.RelayUrl, "", options.ConnectTimeoutMs);
+                    networkStream = ConnectRelayWithRetry();
+                }
+                catch (VncConnectException)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -391,6 +395,57 @@ namespace GoVnc
                 Close();
                 throw;
             }
+        }
+
+        private Stream ConnectRelayWithRetry()
+        {
+            const int maxAttempts = 4;
+            for (int attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    if (attempt > 1) ClientLog.Write("relay connect attempt " + attempt + " of " + maxAttempts);
+                    return WebSocketStream.Connect(options.RelayUrl, "", options.ConnectTimeoutMs);
+                }
+                catch (RelayConnectionException ex)
+                {
+                    ClientLog.Write("relay connect failed (attempt " + attempt + "): " + ex.Message + " [transient=" + ex.Transient + "]");
+                    if (!ex.Transient || attempt >= maxAttempts || closing)
+                    {
+                        throw new VncConnectException(ex.Message, ex, ex.Transient);
+                    }
+                    int delayMs = 700 * attempt;
+                    if (!SleepInterruptible(delayMs))
+                    {
+                        throw new VncConnectException("Connection cancelled.", ex);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ClientLog.Write("relay connect failed (attempt " + attempt + "): " + ex.Message);
+                    if (attempt >= maxAttempts || closing)
+                    {
+                        throw new VncConnectException("Could not connect to the OpenRMM remote relay: " + ex.Message, ex, true);
+                    }
+                    if (!SleepInterruptible(700 * attempt))
+                    {
+                        throw new VncConnectException("Connection cancelled.", ex);
+                    }
+                }
+            }
+        }
+
+        private bool SleepInterruptible(int milliseconds)
+        {
+            int waited = 0;
+            while (waited < milliseconds)
+            {
+                if (closing) return false;
+                int step = Math.Min(100, milliseconds - waited);
+                Thread.Sleep(step);
+                waited += step;
+            }
+            return !closing;
         }
 
         private void CompleteConnect(Stream networkStream)
