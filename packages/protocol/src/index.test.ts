@@ -5,11 +5,38 @@ import {
   isTerminalJobStatus,
   jobStatusSchema,
   jobViewSchema,
+  patchScanUploadSchema,
   PROTOCOL_VERSION,
   runCommandInputSchema,
   serverToAgentMessageSchema,
   telemetryRequestSchema,
 } from "./index";
+
+function schemaPatchScanSample() {
+  return patchScanUploadSchema.parse({
+    scannedAt: new Date().toISOString(),
+    source: "manual",
+    ok: true,
+    osCaption: "Windows 11 Pro",
+    osBuild: "10.0.26100.1000",
+    rebootRequired: false,
+    updates: [
+      {
+        updateId: "11111111-1111-1111-1111-111111111111",
+        revisionNumber: 1,
+        kbIds: ["KB5030001"],
+        title: "Security update",
+        categories: ["Security Updates", "Updates"],
+        severity: "Critical",
+        sizeBytes: 1024,
+        rebootBehavior: "CanRequestReboot",
+        isDriver: false,
+        isDownloaded: false,
+      },
+    ],
+    recentInstalled: [{ kbId: "KB5030000", installedOn: "2026-12-01" }],
+  });
+}
 
 describe("protocol schemas", () => {
   it("accepts a signed-in job envelope", () => {
@@ -156,6 +183,32 @@ describe("protocol schemas", () => {
       exitCode: 0,
     });
     expect(exit.type).toBe("terminal_exit");
+  });
+
+  it("validates Windows patch frames and scan payloads", () => {
+    const scan = serverToAgentMessageSchema.parse({ type: "patch_scan" });
+    expect(scan.type).toBe("patch_scan");
+
+    const install = serverToAgentMessageSchema.parse({
+      type: "patch_install",
+      operationId: "pat_1",
+      updates: [{ updateId: "11111111-1111-1111-1111-111111111111", revisionNumber: 1 }],
+      rebootMode: "if_required",
+    });
+    expect(install.type).toBe("patch_install");
+
+    const status = agentToServerMessageSchema.parse({
+      type: "patch_operation_status",
+      operationId: "pat_1",
+      status: "running",
+      stage: "downloading",
+      progress: 25,
+      message: "Downloading updates",
+    });
+    expect(status.type).toBe("patch_operation_status");
+
+    const upload = schemaPatchScanSample();
+    expect(upload.updates[0]?.isDriver).toBe(false);
   });
 
   it("validates console events", () => {

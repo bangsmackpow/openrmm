@@ -7,6 +7,7 @@ import {
   handleTerminalConnect,
 } from "#/server/gateway/agent-api";
 import { runMonitoringTick } from "#/server/monitoring/tick";
+import { runPatchTick } from "#/server/patches/tick";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
 export { Gateway } from "#/server/gateway/do";
 export { RemoteSession } from "#/server/gateway/remote-session";
@@ -62,6 +63,17 @@ export default {
         })
         .catch((error) => {
           console.error("monitoring tick failed", error);
+        }),
+    );
+    ctx.waitUntil(
+      runPatchTick(env)
+        .then((result) => {
+          if (result.dispatched || result.markedWaiting || result.markedMissed || result.markedInterrupted) {
+            console.log("patch tick", JSON.stringify(result));
+          }
+        })
+        .catch((error) => {
+          console.error("patch tick failed", error);
         }),
     );
   },

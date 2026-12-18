@@ -15,6 +15,7 @@ import { Route as SetupRouteImport } from './routes/setup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppDevicesRouteImport } from './routes/_app/devices'
 import { Route as AppMonitoringRouteImport } from './routes/_app/monitoring'
+import { Route as AppPatchesRouteImport } from './routes/_app/patches'
 import { Route as AppScriptsRouteImport } from './routes/_app/scripts'
 import { Route as AppSoftwareRouteImport } from './routes/_app/software'
 import { Route as AppDevicesIndexRouteImport } from './routes/_app/devices.index'
@@ -50,6 +51,11 @@ const AppMonitoringRoute = AppMonitoringRouteImport.update({
   path: '/monitoring',
   getParentRoute: () => AppRoute,
 } as any)
+const AppPatchesRoute = AppPatchesRouteImport.update({
+  id: '/patches',
+  path: '/patches',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppScriptsRoute = AppScriptsRouteImport.update({
   id: '/scripts',
   path: '/scripts',
@@ -82,6 +88,7 @@ export interface FileRoutesByFullPath {
   '/setup': typeof SetupRoute
   '/devices': typeof AppDevicesRouteWithChildren
   '/monitoring': typeof AppMonitoringRoute
+  '/patches': typeof AppPatchesRoute
   '/scripts': typeof AppScriptsRoute
   '/software': typeof AppSoftwareRoute
   '/devices/$deviceId': typeof AppDevicesDeviceIdRoute
@@ -92,6 +99,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/setup': typeof SetupRoute
   '/monitoring': typeof AppMonitoringRoute
+  '/patches': typeof AppPatchesRoute
   '/scripts': typeof AppScriptsRoute
   '/software': typeof AppSoftwareRoute
   '/': typeof AppIndexRoute
@@ -106,6 +114,7 @@ export interface FileRoutesById {
   '/setup': typeof SetupRoute
   '/_app/devices': typeof AppDevicesRouteWithChildren
   '/_app/monitoring': typeof AppMonitoringRoute
+  '/_app/patches': typeof AppPatchesRoute
   '/_app/scripts': typeof AppScriptsRoute
   '/_app/software': typeof AppSoftwareRoute
   '/_app/': typeof AppIndexRoute
@@ -121,6 +130,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/devices'
     | '/monitoring'
+    | '/patches'
     | '/scripts'
     | '/software'
     | '/devices/$deviceId'
@@ -131,6 +141,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/setup'
     | '/monitoring'
+    | '/patches'
     | '/scripts'
     | '/software'
     | '/'
@@ -144,6 +155,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/_app/devices'
     | '/_app/monitoring'
+    | '/_app/patches'
     | '/_app/scripts'
     | '/_app/software'
     | '/_app/'
@@ -203,6 +215,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppMonitoringRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/patches': {
+      id: '/_app/patches'
+      path: '/patches'
+      fullPath: '/patches'
+      preLoaderRoute: typeof AppPatchesRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/scripts': {
       id: '/_app/scripts'
       path: '/scripts'
@@ -258,6 +277,7 @@ const AppDevicesRouteWithChildren = AppDevicesRoute._addFileChildren(
 interface AppRouteChildren {
   AppDevicesRoute: typeof AppDevicesRouteWithChildren
   AppMonitoringRoute: typeof AppMonitoringRoute
+  AppPatchesRoute: typeof AppPatchesRoute
   AppScriptsRoute: typeof AppScriptsRoute
   AppSoftwareRoute: typeof AppSoftwareRoute
   AppIndexRoute: typeof AppIndexRoute
@@ -266,6 +286,7 @@ interface AppRouteChildren {
 const AppRouteChildren: AppRouteChildren = {
   AppDevicesRoute: AppDevicesRouteWithChildren,
   AppMonitoringRoute: AppMonitoringRoute,
+  AppPatchesRoute: AppPatchesRoute,
   AppScriptsRoute: AppScriptsRoute,
   AppSoftwareRoute: AppSoftwareRoute,
   AppIndexRoute: AppIndexRoute,

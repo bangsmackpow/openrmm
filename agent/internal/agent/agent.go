@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"builtnetwork.com/rmm/agent/internal/executor"
+	"builtnetwork.com/rmm/agent/internal/patch"
 	"builtnetwork.com/rmm/agent/internal/protocol"
 	"builtnetwork.com/rmm/agent/internal/remote"
 	"builtnetwork.com/rmm/agent/internal/software"
@@ -25,7 +26,7 @@ import (
 	"builtnetwork.com/rmm/agent/internal/terminal"
 )
 
-const AgentVersion = "0.8.0"
+const AgentVersion = "0.9.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -59,6 +60,7 @@ type Client struct {
 	telemetry *telemetry.Sender
 	remote    *remote.Manager
 	terminal  *terminal.Manager
+	patch     *patch.Manager
 }
 
 func NewClient(identity state.Identity, stateDir string, serviceMode bool, logger *slog.Logger) *Client {
@@ -112,12 +114,16 @@ func NewClient(identity state.Identity, stateDir string, serviceMode bool, logge
 			}, false)
 		},
 	})
+	client.patch = patch.New(identity, logger.With("component", "patch"), func(msg protocol.PatchOperationStatusMessage) {
+		client.send(msg, msg.Status != "running")
+	})
 	return client
 }
 
 func (c *Client) Run(ctx context.Context) error {
 	go c.software.Run(ctx)
 	go c.telemetry.Run(ctx)
+	go c.patch.Run(ctx)
 	backoff := 250 * time.Millisecond
 	for {
 		if ctx.Err() != nil {
@@ -298,6 +304,31 @@ func (c *Client) runConnection(ctx context.Context) error {
 				continue
 			}
 			c.terminal.Close(msg.TerminalID)
+		case "patch_scan":
+			c.patch.RequestScan("manual")
+		case "patch_install":
+			var msg protocol.PatchInstallMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed patch install request", "error", err)
+				continue
+			}
+			c.patch.Install(msg)
+		case "patch_cancel":
+			var msg protocol.PatchCancelMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed patch cancel request", "error", err)
+				continue
+			}
+			c.patch.Cancel(msg.OperationID)
+		case "patch_reboot":
+			var msg protocol.PatchRebootMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed patch reboot request", "error", err)
+				continue
+			}
+			c.patch.Reboot(msg.DelaySeconds)
+		case "patch_reboot_cancel":
+			c.patch.CancelReboot()
 		case "cancel":
 			var msg protocol.CancelMessage
 			if err := json.Unmarshal(data, &msg); err != nil {

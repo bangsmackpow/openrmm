@@ -235,6 +235,99 @@ export const terminalClientMessageSchema = z.discriminatedUnion("type", [
 ]);
 export type TerminalClientMessage = z.infer<typeof terminalClientMessageSchema>;
 
+/** Windows patch management: agent scan payloads, install targets, and status frames. */
+export const patchTargetSchema = z.object({
+  updateId: z.string().min(1).max(128),
+  revisionNumber: z.number().int().nonnegative(),
+});
+export type PatchTarget = z.infer<typeof patchTargetSchema>;
+
+export const patchUpdateSchema = z.object({
+  updateId: z.string().min(1).max(128),
+  revisionNumber: z.number().int().nonnegative(),
+  kbIds: z.array(z.string().max(32)).max(20).default([]),
+  title: z.string().max(500),
+  categories: z.array(z.string().max(100)).max(12).default([]),
+  severity: z.string().max(64).optional(),
+  sizeBytes: z.number().int().nonnegative().optional(),
+  rebootBehavior: z.string().max(64).optional(),
+  isDriver: z.boolean().default(false),
+  isDownloaded: z.boolean().default(false),
+});
+export type PatchUpdate = z.infer<typeof patchUpdateSchema>;
+
+export const patchInstalledSchema = z.object({
+  kbId: z.string().max(32).optional(),
+  title: z.string().max(500).optional(),
+  installedOn: z.string().max(64).optional(),
+});
+export type PatchInstalled = z.infer<typeof patchInstalledSchema>;
+
+export const patchScanUploadSchema = z.object({
+  scannedAt: z.string().min(1),
+  source: z.enum(["scheduled", "manual", "post_install"]).default("scheduled"),
+  ok: z.boolean(),
+  error: z.string().max(2000).optional(),
+  osCaption: z.string().max(200).optional(),
+  osBuild: z.string().max(64).optional(),
+  rebootRequired: z.boolean().default(false),
+  updates: z.array(patchUpdateSchema).max(500).default([]),
+  recentInstalled: z.array(patchInstalledSchema).max(20).default([]),
+});
+export type PatchScanUpload = z.infer<typeof patchScanUploadSchema>;
+
+export const patchScanMessageSchema = z.object({ type: z.literal("patch_scan") });
+export type PatchScanMessage = z.infer<typeof patchScanMessageSchema>;
+
+export const patchInstallMessageSchema = z.object({
+  type: z.literal("patch_install"),
+  operationId: z.string().min(1).max(128),
+  updates: z.array(patchTargetSchema).min(1).max(100),
+  rebootMode: z.enum(["never", "if_required"]).default("never"),
+});
+export type PatchInstallMessage = z.infer<typeof patchInstallMessageSchema>;
+
+export const patchCancelMessageSchema = z.object({
+  type: z.literal("patch_cancel"),
+  operationId: z.string().min(1).max(128),
+});
+export type PatchCancelMessage = z.infer<typeof patchCancelMessageSchema>;
+
+export const patchRebootMessageSchema = z.object({
+  type: z.literal("patch_reboot"),
+  delaySeconds: z.number().int().min(1).max(300).default(60),
+});
+export type PatchRebootMessage = z.infer<typeof patchRebootMessageSchema>;
+
+export const patchRebootCancelMessageSchema = z.object({ type: z.literal("patch_reboot_cancel") });
+export type PatchRebootCancelMessage = z.infer<typeof patchRebootCancelMessageSchema>;
+
+export const patchUpdateResultSchema = z.object({
+  updateId: z.string().min(1).max(128),
+  revisionNumber: z.number().int().nonnegative().optional(),
+  kbIds: z.array(z.string().max(32)).max(20).default([]),
+  title: z.string().max(500).optional(),
+  resultCode: z.number().int().optional(),
+  result: z.enum(["succeeded", "succeededWithErrors", "failed", "aborted", "skipped"]),
+  hresult: z.string().max(64).optional(),
+  error: z.string().max(1000).optional(),
+});
+export type PatchUpdateResult = z.infer<typeof patchUpdateResultSchema>;
+
+export const patchOperationStatusMessageSchema = z.object({
+  type: z.literal("patch_operation_status"),
+  operationId: z.string().min(1).max(128),
+  status: z.enum(["running", "succeeded", "partial", "failed", "cancelled", "interrupted"]),
+  stage: z.string().max(200).default(""),
+  progress: z.number().int().min(0).max(100).nullable().optional(),
+  message: z.string().max(1000).optional(),
+  error: z.string().max(2000).optional(),
+  rebootRequired: z.boolean().optional(),
+  rebootScheduledAt: z.string().max(64).optional(),
+  results: z.array(patchUpdateResultSchema).max(150).optional(),
+});
+export type PatchOperationStatusMessage = z.infer<typeof patchOperationStatusMessageSchema>;
+
 export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("job"),
@@ -253,6 +346,11 @@ export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   terminalInputMessageSchema,
   terminalInterruptMessageSchema,
   terminalCloseMessageSchema,
+  patchScanMessageSchema,
+  patchInstallMessageSchema,
+  patchCancelMessageSchema,
+  patchRebootMessageSchema,
+  patchRebootCancelMessageSchema,
 ]);
 export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
 
@@ -316,6 +414,7 @@ export const agentToServerMessageSchema = z.discriminatedUnion("type", [
   terminalOpenedMessageSchema,
   terminalOutputMessageSchema,
   terminalExitMessageSchema,
+  patchOperationStatusMessageSchema,
 ]);
 export type AgentToServerMessage = z.infer<typeof agentToServerMessageSchema>;
 
@@ -377,6 +476,8 @@ export const gatewayEventSchema = z.discriminatedUnion("type", [
     at: z.string(),
   }),
   z.object({ type: z.literal("software.update"), software: softwareViewSchema }),
+  z.object({ type: z.literal("patch.status"), deviceId: z.string() }),
+  z.object({ type: z.literal("patch.operation"), operationId: z.string(), deviceId: z.string() }),
 ]);
 export type GatewayEvent = z.infer<typeof gatewayEventSchema>;
 

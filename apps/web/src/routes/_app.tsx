@@ -1,5 +1,5 @@
 import { Link, Outlet, createFileRoute, redirect, useNavigate, useRouter } from "@tanstack/react-router";
-import { Activity, FileText, LayoutDashboard, LoaderCircle, LogOut, MonitorSmartphone, Package } from "lucide-react";
+import { Activity, FileText, LayoutDashboard, LoaderCircle, LogOut, MonitorSmartphone, Package, Shield } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "#/components/Brand";
 import { authClient } from "#/lib/auth-client";
@@ -66,6 +66,9 @@ function AppLayout() {
           <Link to="/scripts" activeProps={{ "data-status": "active" }} className="nav-link">
             <FileText className="h-4 w-4" /> Scripts
           </Link>
+          <Link to="/patches" activeProps={{ "data-status": "active" }} className="nav-link">
+            <Shield className="h-4 w-4" /> Patches
+          </Link>
           <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link">
             <Activity className="h-4 w-4" /> Monitoring
           </Link>
@@ -108,6 +111,9 @@ function AppLayout() {
             </Link>
             <Link to="/scripts" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <FileText className="h-4 w-4" />
+            </Link>
+            <Link to="/patches" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <Shield className="h-4 w-4" />
             </Link>
             <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Activity className="h-4 w-4" />

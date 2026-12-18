@@ -12,7 +12,9 @@ import {
   Package,
   Play,
   RefreshCw,
+  RotateCcw,
   Server,
+  Shield,
   Terminal,
   Wifi,
   WifiOff,
@@ -21,6 +23,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { InteractiveTerminal } from "#/components/InteractiveTerminal";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
+import { PatchRebootCountdown } from "#/components/PatchRebootBanner";
 import {
   firstLine,
   formatDateTime,
@@ -32,7 +35,15 @@ import {
 } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import { cancelJobFn, getDeviceDetailFn, getJobOutputFn, runCommandFn } from "#/server/functions/devices";
+import {
+  cancelPatchRebootFn,
+  getDevicePatchFn,
+  requestPatchRebootFn,
+  requestPatchScanFn,
+  type DevicePatchData,
+} from "#/server/functions/patches";
 import { getSoftwarePageFn } from "#/server/functions/software";
+import { isPatchOperationActive } from "#/server/patches/shared";
 
 const SAMPLE_WINDOWS_SCRIPT = `Get-Process
   | Sort-Object CPU -Descending
@@ -49,12 +60,13 @@ export const Route = createFileRoute("/_app/devices/$deviceId")({
     return {};
   },
   loader: async ({ params }) => {
-    const [result, software] = await Promise.all([
+    const [result, software, patch] = await Promise.all([
       getDeviceDetailFn({ data: { deviceId: params.deviceId } }),
       getSoftwarePageFn(),
+      getDevicePatchFn({ data: { deviceId: params.deviceId } }),
     ]);
     if (!result) throw notFound();
-    return { ...result, software };
+    return { ...result, software, patch };
   },
   component: DeviceDetailPage,
 });
@@ -80,6 +92,12 @@ function DeviceDetailPage() {
 
   const [device, setDevice] = useState(initial.device);
   const [softwareData, setSoftwareData] = useState(initial.software);
+  const [patchData, setPatchData] = useState<DevicePatchData | null>(initial.patch);
+  const [patchNotice, setPatchNotice] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
+  const [patchScanning, setPatchScanning] = useState(false);
+  const [patchCancelingReboot, setPatchCancelingReboot] = useState(false);
+  const [patchRebootConfirm, setPatchRebootConfirm] = useState(false);
+  const [patchRebootSubmitting, setPatchRebootSubmitting] = useState(false);
   const [jobs, setJobs] = useState<JobView[]>(sortJobs(initial.jobs));
   const [selectedJobId, setSelectedJobId] = useState<string | null>(initial.jobs[0]?.id ?? null);
   const selectedJobIdRef = useRef<string | null>(selectedJobId);
@@ -124,15 +142,28 @@ function DeviceDetailPage() {
     });
   }
 
+  async function refreshPatchData() {
+    try {
+      const fresh = await getDevicePatchFn({ data: { deviceId } });
+      setPatchData(fresh);
+    } catch {
+      // Keep the last known patch card when a background refresh fails.
+    }
+  }
+
   async function refreshDetail(showSpinner = false) {
     if (showSpinner) {
       setRefreshing(true);
       setRefreshError(null);
     }
     try {
-      const fresh = await getDeviceDetailFn({ data: { deviceId } });
+      const [fresh, patchFresh] = await Promise.all([
+        getDeviceDetailFn({ data: { deviceId } }),
+        getDevicePatchFn({ data: { deviceId } }),
+      ]);
       if (!fresh) return;
       setDevice(fresh.device);
+      setPatchData(patchFresh);
       setJobs((prev) => {
         const merged = new Map(prev.map((job) => [job.id, job]));
         for (const job of fresh.jobs) {
@@ -170,6 +201,11 @@ function DeviceDetailPage() {
       return;
     }
 
+    if ((event.type === "patch.status" || event.type === "patch.operation") && event.deviceId === deviceId) {
+      void refreshPatchData();
+      return;
+    }
+
     if (event.type === "job.output") {
       if (event.deviceId === deviceId && selectedJobIdRef.current === event.jobId) {
         setLiveOutput((prev) => prev + event.data);
@@ -178,6 +214,12 @@ function DeviceDetailPage() {
   }
 
   const { connected } = useGatewayEvents(handleGatewayEvent);
+
+  // Refresh the patch card on mount: router loader data can be cached from an earlier visit.
+  useEffect(() => {
+    void refreshPatchData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deviceId]);
 
   // On first connect or reconnect, reconcile with D1 so no presence/state change is missed.
   useEffect(() => {
@@ -275,6 +317,55 @@ function DeviceDetailPage() {
     }
   }
 
+  async function handlePatchScan() {
+    setPatchScanning(true);
+    setPatchNotice(null);
+    try {
+      await requestPatchScanFn({ data: { deviceId } });
+      setPatchNotice({
+        tone: "ok",
+        text: "Scan requested. Missing updates will refresh when the endpoint finishes.",
+      });
+    } catch (cause) {
+      setPatchNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setPatchScanning(false);
+    }
+  }
+
+  async function handleCancelPatchReboot() {
+    setPatchCancelingReboot(true);
+    setPatchNotice(null);
+    try {
+      await cancelPatchRebootFn({ data: { deviceId } });
+      setPatchNotice({ tone: "ok", text: "Scheduled restart canceled." });
+      await refreshPatchData();
+    } catch (cause) {
+      setPatchNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setPatchCancelingReboot(false);
+    }
+  }
+
+  async function submitPatchReboot() {
+    setPatchRebootSubmitting(true);
+    setPatchNotice(null);
+    try {
+      await requestPatchRebootFn({ data: { deviceId } });
+      setPatchNotice({
+        tone: "ok",
+        text: "Restart scheduled. A 60-second countdown is now active; you can cancel it from this card.",
+      });
+      setPatchRebootConfirm(false);
+      await refreshPatchData();
+    } catch (cause) {
+      setPatchNotice({ tone: "error", text: friendlyError(cause) });
+      setPatchRebootConfirm(false);
+    } finally {
+      setPatchRebootSubmitting(false);
+    }
+  }
+
   const selectedActive = selectedJob ? !isTerminal(selectedJob.status) : false;
   const loadedFullOutput = selectedJob && fullOutput?.jobId === selectedJob.id ? fullOutput.text : null;
   const outputText = selectedJob
@@ -296,6 +387,15 @@ function DeviceDetailPage() {
       !["pending", "downloading", "verifying", "installing"].includes(deployment.status),
   );
   const installableSoftware = softwareRows.filter(({ deployment }) => deployment === null);
+  const patchCard = patchData?.patch ?? null;
+  const activePatchOperation =
+    patchData?.operations.find((operation) => isPatchOperationActive(operation.status)) ?? null;
+  const patchNoticeClass =
+    patchNotice?.tone === "error"
+      ? "border-red-400/25 bg-red-400/10 text-red-200"
+      : patchNotice?.tone === "warn"
+        ? "border-amber-400/20 bg-amber-400/[0.07] text-amber-100"
+        : "border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100";
 
   return (
     <div className="fade-in space-y-6">
@@ -700,6 +800,126 @@ function DeviceDetailPage() {
             </div>
           </section>
 
+          <section className="panel overflow-hidden" data-testid="device-patch-card">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-4">
+              <div className="flex items-center gap-2">
+                <Shield className="h-4 w-4 text-mist-500" />
+                <h2 className="text-sm font-semibold text-mist-100">Windows updates</h2>
+              </div>
+              <Link
+                to="/patches"
+                search={{ device: deviceId }}
+                className="text-[11px] font-medium text-brand-300 no-underline hover:text-brand-200"
+              >
+                View patches
+              </Link>
+            </div>
+            <div className="space-y-3 px-5 py-4 text-[12.5px]">
+              {patchNotice && (
+                <div role="status" className={`rounded-lg border px-3 py-2 text-[11.5px] ${patchNoticeClass}`}>
+                  {patchNotice.text}
+                </div>
+              )}
+              {!patchCard ? (
+                <p className="text-[11.5px] leading-relaxed text-mist-500">
+                  No Windows Update scan has been reported yet. Use Scan now to inventory missing updates.
+                </p>
+              ) : (
+                <>
+                  {patchCard.state === "error" && (
+                    <div className="rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-[11.5px] leading-relaxed text-red-200">
+                      Last scan failed: {patchCard.error ?? "unknown error"}
+                    </div>
+                  )}
+                  <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs">
+                    <dt className="text-mist-500">Last scan</dt>
+                    <dd className="text-right text-mist-200" suppressHydrationWarning>
+                      {patchCard.scannedAt ? formatRelativeTime(patchCard.scannedAt) : "Never"}
+                    </dd>
+                    {patchCard.osBuild && (
+                      <>
+                        <dt className="text-mist-500">OS build</dt>
+                        <dd className="truncate text-right font-mono text-[11px] text-mist-300" title={patchCard.osBuild}>
+                          {patchCard.osBuild}
+                        </dd>
+                      </>
+                    )}
+                    <dt className="text-mist-500">Missing updates</dt>
+                    <dd className="text-right font-semibold tabular-nums text-mist-100">
+                      {patchCard.missingCount}
+                    </dd>
+                    <dt className="text-mist-500">Security / critical</dt>
+                    <dd className="text-right tabular-nums text-mist-200">
+                      <span className="text-amber-200">{patchCard.securityCount}</span> /{" "}
+                      <span className="text-red-200">{patchCard.criticalCount}</span>
+                    </dd>
+                    <dt className="text-mist-500">Drivers / other</dt>
+                    <dd className="text-right tabular-nums text-mist-200">
+                      {patchCard.driverCount} / {patchCard.otherCount}
+                    </dd>
+                    <dt className="text-mist-500">Reboot required</dt>
+                    <dd className="text-right">
+                      {patchCard.rebootRequired ? (
+                        <span className="badge badge-warn">
+                          <RotateCcw className="h-3 w-3" /> Yes
+                        </span>
+                      ) : (
+                        <span className="text-emerald-300">No</span>
+                      )}
+                    </dd>
+                  </dl>
+                  <PatchRebootCountdown
+                    rebootScheduledAt={patchCard.rebootScheduledAt}
+                    canceling={patchCancelingReboot}
+                    onCancel={() => void handleCancelPatchReboot()}
+                  />
+                  {activePatchOperation && (
+                    <p className="rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2 text-[11.5px] leading-relaxed text-mist-400">
+                      Patch operation {activePatchOperation.status.replace(/_/g, " ")}
+                      {activePatchOperation.scheduledFor
+                        ? ` for ${formatDateTime(activePatchOperation.scheduledFor)}`
+                        : activePatchOperation.stage
+                          ? ` · ${activePatchOperation.stage.replace(/_/g, " ")}`
+                          : ""}
+                      .{" "}
+                      <Link to="/patches" search={{ device: deviceId }} className="text-brand-300 no-underline">
+                        Open patches
+                      </Link>
+                    </p>
+                  )}
+                </>
+              )}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handlePatchScan()}
+                  disabled={!device.online || patchScanning}
+                  title={device.online ? "Ask the agent to scan Windows Update now" : "Scan requires an online device"}
+                  data-testid="device-patch-scan"
+                >
+                  {patchScanning ? (
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  Scan now
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setPatchRebootConfirm(true)}
+                  disabled={!device.online}
+                  title={device.online ? "Restart the endpoint with a 60-second countdown" : "Restart requires an online device"}
+                  data-testid="device-patch-reboot"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Restart device
+                </button>
+              </div>
+            </div>
+          </section>
+
           <section className="panel overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-4">
               <div className="flex items-center gap-2">
@@ -753,6 +973,53 @@ function DeviceDetailPage() {
           </section>
         </aside>
       </div>
+
+      {patchRebootConfirm && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+          <div className="panel w-full max-w-md p-5" data-testid="device-reboot-dialog">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-amber-300">Restart endpoint</p>
+                <h2 className="mt-1 text-base font-semibold text-mist-100">Restart {device.name}?</h2>
+              </div>
+              <button
+                type="button"
+                className="rounded p-1 text-mist-500 hover:text-mist-100"
+                onClick={() => setPatchRebootConfirm(false)}
+                disabled={patchRebootSubmitting}
+                aria-label="Close restart dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-mist-400">
+              Windows will notify signed-in users and restart in <strong className="text-mist-100">60 seconds</strong>.
+              You can cancel the countdown from the Windows updates card while it is active. Save work on the endpoint
+              first.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setPatchRebootConfirm(false)}
+                disabled={patchRebootSubmitting}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void submitPatchReboot()}
+                disabled={patchRebootSubmitting}
+                data-testid="device-confirm-reboot"
+              >
+                {patchRebootSubmitting && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                Restart in 60 seconds
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

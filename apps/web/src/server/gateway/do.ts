@@ -8,6 +8,7 @@ import {
   type GatewayEvent,
   type JobView,
   type ProtocolJob,
+  type PatchOperationStatusMessage,
   type RemoteSessionStart,
   type RemoteSessionStatusMessage,
   type SoftwareApp,
@@ -19,6 +20,12 @@ import {
 } from "@rmm/protocol";
 import { DurableObject } from "cloudflare:workers";
 import { getMonitoringPolicy } from "#/server/monitoring/policy";
+import {
+  isPatchOperationTerminal,
+  parseJsonArray,
+  PATCH_MAX_TARGETS,
+  type PatchOperationRow,
+} from "#/server/patches/shared";
 import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
 import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, rowToJobView, stripAnsi, type JobRow } from "./shared";
 
@@ -297,6 +304,251 @@ export class Gateway extends DurableObject<Env> {
     }
   }
 
+  /** RPC: request an on-demand Windows Update scan on a connected device. */
+  async requestPatchScan(tenantId: string, deviceId: string): Promise<{ delivered: boolean; reason?: string }> {
+    const target = this.findAgentSocket(deviceId, tenantId);
+    if (!target) return { delivered: false, reason: "Device is offline; patch scan requires a live agent connection." };
+    try {
+      target.send(JSON.stringify({ type: "patch_scan" }));
+      return { delivered: true };
+    } catch {
+      return { delivered: false, reason: "Agent connection closed before the patch scan request could be sent." };
+    }
+  }
+
+  /** RPC: push a queued/scheduled patch install operation to the device agent. */
+  async dispatchPatchOperation(
+    tenantId: string,
+    operationId: string,
+  ): Promise<{ delivered: boolean; reason?: string }> {
+    const row = await this.env.DB.prepare("SELECT * FROM patch_operations WHERE id = ? AND tenant_id = ?")
+      .bind(operationId, tenantId)
+      .first<PatchOperationRow>();
+    if (!row) return { delivered: false, reason: "Patch operation not found." };
+    if (isPatchOperationTerminal(row.status)) return { delivered: false, reason: "Patch operation already finished." };
+    if (row.status !== "queued" && row.status !== "scheduled" && row.status !== "waiting") {
+      return { delivered: false, reason: "Patch operation is already dispatched or running." };
+    }
+
+    const target = this.findAgentSocket(row.device_id, tenantId);
+    if (!target) return { delivered: false, reason: "Device is offline." };
+
+    const targets = parseJsonArray<{ updateId?: string; revisionNumber?: number }>(row.targets_json);
+    const updates = targets
+      .filter((item) => typeof item.updateId === "string" && item.updateId.length > 0)
+      .slice(0, PATCH_MAX_TARGETS)
+      .map((item) => ({
+        updateId: String(item.updateId),
+        revisionNumber: typeof item.revisionNumber === "number" ? item.revisionNumber : 0,
+      }));
+    if (updates.length === 0) return { delivered: false, reason: "Patch operation has no update targets." };
+
+    const now = isoNow();
+    const claimed = await this.env.DB.prepare(
+      `UPDATE patch_operations
+          SET status = 'dispatched', dispatched_at = COALESCE(dispatched_at, ?), updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'scheduled', 'waiting')`,
+    )
+      .bind(now, now, row.id, tenantId)
+      .run();
+    if ((claimed.meta.changes ?? 0) === 0) {
+      return { delivered: false, reason: "Patch operation is already dispatched or finished." };
+    }
+
+    try {
+      target.send(
+        JSON.stringify({
+          type: "patch_install",
+          operationId: row.id,
+          updates,
+          rebootMode: row.reboot_mode === "if_required" ? "if_required" : "never",
+        }),
+      );
+    } catch {
+      await this.env.DB.prepare(
+        `UPDATE patch_operations
+            SET status = 'failed', error = ?, completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND status = 'dispatched'`,
+      )
+        .bind("Agent connection closed before the patch operation could be sent.", now, now, row.id, tenantId)
+        .run();
+      this.broadcast(tenantId, { type: "patch.operation", operationId: row.id, deviceId: row.device_id });
+      return { delivered: false, reason: "Agent connection closed before the patch operation could be sent." };
+    }
+
+    this.broadcast(tenantId, { type: "patch.operation", operationId: row.id, deviceId: row.device_id });
+    return { delivered: true };
+  }
+
+  /** RPC: cancel a scheduled or running patch operation. */
+  async cancelPatchOperation(
+    tenantId: string,
+    operationId: string,
+  ): Promise<{ delivered: boolean; reason?: string }> {
+    const row = await this.env.DB.prepare("SELECT * FROM patch_operations WHERE id = ? AND tenant_id = ?")
+      .bind(operationId, tenantId)
+      .first<PatchOperationRow>();
+    if (!row) return { delivered: false, reason: "Patch operation not found." };
+    if (isPatchOperationTerminal(row.status)) return { delivered: false, reason: "Patch operation already finished." };
+
+    const now = isoNow();
+    if (row.status === "scheduled" || row.status === "waiting" || row.status === "queued") {
+      await this.env.DB.prepare(
+        `UPDATE patch_operations
+            SET status = 'cancelled', error = 'Canceled by operator.', completed_at = ?, updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND status IN ('scheduled', 'waiting', 'queued')`,
+      )
+        .bind(now, now, row.id, tenantId)
+        .run();
+      this.broadcast(tenantId, { type: "patch.operation", operationId: row.id, deviceId: row.device_id });
+      return { delivered: true };
+    }
+
+    const target = this.findAgentSocket(row.device_id, tenantId);
+    if (!target) {
+      const message = "Device connection lost before the patch operation could be canceled.";
+      await this.env.DB.prepare(
+        `UPDATE patch_operations
+            SET status = 'interrupted', error = ?, completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND status IN ('dispatched', 'running', 'cancelling')`,
+      )
+        .bind(message, now, now, row.id, tenantId)
+        .run();
+      this.broadcast(tenantId, { type: "patch.operation", operationId: row.id, deviceId: row.device_id });
+      return { delivered: false, reason: message };
+    }
+
+    const claimed = await this.env.DB.prepare(
+      `UPDATE patch_operations
+          SET status = 'cancelling', updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND status IN ('dispatched', 'running', 'cancelling')`,
+    )
+      .bind(now, row.id, tenantId)
+      .run();
+    if ((claimed.meta.changes ?? 0) === 0) {
+      return { delivered: false, reason: "Patch operation already finished." };
+    }
+    try {
+      target.send(JSON.stringify({ type: "patch_cancel", operationId: row.id }));
+    } catch {
+      return { delivered: false, reason: "Agent connection closed before the cancel could be sent." };
+    }
+    this.broadcast(tenantId, { type: "patch.operation", operationId: row.id, deviceId: row.device_id });
+    return { delivered: true };
+  }
+
+  /** RPC: schedule a Windows restart on a connected device. */
+  async requestPatchReboot(
+    tenantId: string,
+    deviceId: string,
+    delaySeconds: number,
+  ): Promise<{ delivered: boolean; reason?: string }> {
+    const target = this.findAgentSocket(deviceId, tenantId);
+    if (!target) return { delivered: false, reason: "Device is offline; a restart cannot be scheduled." };
+    try {
+      target.send(JSON.stringify({ type: "patch_reboot", delaySeconds }));
+      return { delivered: true };
+    } catch {
+      return { delivered: false, reason: "Agent connection closed before the restart request could be sent." };
+    }
+  }
+
+  /** RPC: cancel a pending restart countdown on a connected device. */
+  async cancelPatchReboot(tenantId: string, deviceId: string): Promise<{ delivered: boolean; reason?: string }> {
+    const target = this.findAgentSocket(deviceId, tenantId);
+    if (!target) {
+      return { delivered: false, reason: "Device is offline; the scheduled restart cannot be canceled until the agent reconnects." };
+    }
+    try {
+      target.send(JSON.stringify({ type: "patch_reboot_cancel" }));
+      return { delivered: true };
+    } catch {
+      return { delivered: false, reason: "Agent connection closed before the restart cancel could be sent." };
+    }
+  }
+
+  /** RPC: notify console sockets that a device's patch inventory changed. */
+  async broadcastPatchStatus(tenantId: string, deviceId: string): Promise<void> {
+    this.broadcast(tenantId, { type: "patch.status", deviceId });
+  }
+
+  /** RPC: notify console sockets that a patch operation changed. */
+  async broadcastPatchOperation(tenantId: string, deviceId: string, operationId: string): Promise<void> {
+    this.broadcast(tenantId, { type: "patch.operation", operationId, deviceId });
+  }
+
+  private async handlePatchOperationStatus(
+    att: AgentAttachment,
+    msg: PatchOperationStatusMessage,
+  ): Promise<void> {
+    const row = await this.env.DB.prepare("SELECT * FROM patch_operations WHERE id = ? AND tenant_id = ?")
+      .bind(msg.operationId, att.tenantId)
+      .first<PatchOperationRow>();
+    if (!row || row.device_id !== att.deviceId) return;
+    if (isPatchOperationTerminal(row.status)) return;
+
+    const now = isoNow();
+    if (msg.status === "running") {
+      await this.env.DB.prepare(
+        `UPDATE patch_operations
+            SET status = CASE WHEN status = 'cancelling' THEN 'cancelling' ELSE 'running' END,
+                stage = ?, progress = COALESCE(?, progress), message = ?, error = NULL,
+                started_at = COALESCE(started_at, ?), dispatched_at = COALESCE(dispatched_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ?`,
+      )
+        .bind(
+          msg.stage || row.stage,
+          msg.progress ?? null,
+          msg.message ?? row.message,
+          now,
+          now,
+          now,
+          row.id,
+          row.tenant_id,
+        )
+        .run();
+    } else {
+      const resultsJson = msg.results ? JSON.stringify(msg.results) : row.results_json;
+      await this.env.DB.prepare(
+        `UPDATE patch_operations
+            SET status = ?, stage = ?, progress = COALESCE(?, progress), message = ?, error = ?, results_json = ?,
+                reboot_required = ?, started_at = COALESCE(started_at, ?), dispatched_at = COALESCE(dispatched_at, ?),
+                completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ?`,
+      )
+        .bind(
+          msg.status,
+          msg.stage || row.stage,
+          msg.progress ?? null,
+          msg.message ?? row.message,
+          msg.error ?? null,
+          resultsJson,
+          msg.rebootRequired !== undefined ? (msg.rebootRequired ? 1 : 0) : row.reboot_required,
+          now,
+          now,
+          now,
+          now,
+          row.id,
+          row.tenant_id,
+        )
+        .run();
+
+      if (msg.rebootScheduledAt) {
+        await this.env.DB.prepare(
+          `INSERT INTO device_patch_status (device_id, tenant_id, reboot_scheduled_at, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(device_id) DO UPDATE SET
+             reboot_scheduled_at = excluded.reboot_scheduled_at,
+             updated_at = excluded.updated_at`,
+        )
+          .bind(att.deviceId, att.tenantId, msg.rebootScheduledAt, now)
+          .run();
+        await this.broadcastPatchStatus(att.tenantId, att.deviceId);
+      }
+    }
+    this.broadcast(att.tenantId, { type: "patch.operation", operationId: row.id, deviceId: row.device_id });
+  }
+
   /** RPC: ask an online agent to start an on-demand remote VNC session. */
   async startRemoteSession(session: RemoteSessionStart & { deviceId: string; tenantId: string }): Promise<{ delivered: boolean }> {
     const target = this.findAgentSocket(session.deviceId, session.tenantId);
@@ -520,6 +772,10 @@ export class Gateway extends DurableObject<Env> {
     }
     if (msg.type === "terminal_opened" || msg.type === "terminal_output" || msg.type === "terminal_exit") {
       this.routeTerminalFromAgent(att, msg);
+      return;
+    }
+    if (msg.type === "patch_operation_status") {
+      await this.handlePatchOperationStatus(att, msg);
       return;
     }
 

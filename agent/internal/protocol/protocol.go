@@ -232,6 +232,84 @@ type TerminalExitMessage struct {
 	Error      string `json:"error,omitempty"`
 }
 
+// Windows patch management frames.
+type PatchTarget struct {
+	UpdateID       string `json:"updateId"`
+	RevisionNumber int    `json:"revisionNumber"`
+}
+
+type PatchInstallMessage struct {
+	Type        string        `json:"type"`
+	OperationID string        `json:"operationId"`
+	Updates     []PatchTarget `json:"updates"`
+	RebootMode  string        `json:"rebootMode"`
+}
+
+type PatchCancelMessage struct {
+	Type        string `json:"type"`
+	OperationID string `json:"operationId"`
+}
+
+type PatchRebootMessage struct {
+	Type         string `json:"type"`
+	DelaySeconds int    `json:"delaySeconds"`
+}
+
+type PatchUpdate struct {
+	UpdateID       string   `json:"updateId"`
+	RevisionNumber int      `json:"revisionNumber"`
+	KBIDs          []string `json:"kbIds"`
+	Title          string   `json:"title"`
+	Categories     []string `json:"categories"`
+	Severity       string   `json:"severity,omitempty"`
+	SizeBytes      int64    `json:"sizeBytes,omitempty"`
+	RebootBehavior string   `json:"rebootBehavior,omitempty"`
+	IsDriver       bool     `json:"isDriver"`
+	IsDownloaded   bool     `json:"isDownloaded"`
+}
+
+type PatchInstalled struct {
+	KBID        string `json:"kbId,omitempty"`
+	Title       string `json:"title,omitempty"`
+	InstalledOn string `json:"installedOn,omitempty"`
+}
+
+type PatchScanUpload struct {
+	ScannedAt       string           `json:"scannedAt"`
+	Source          string           `json:"source"`
+	OK              bool             `json:"ok"`
+	Error           string           `json:"error,omitempty"`
+	OSCaption       string           `json:"osCaption,omitempty"`
+	OSBuild         string           `json:"osBuild,omitempty"`
+	RebootRequired  bool             `json:"rebootRequired"`
+	Updates         []PatchUpdate    `json:"updates"`
+	RecentInstalled []PatchInstalled `json:"recentInstalled"`
+}
+
+type PatchUpdateResult struct {
+	UpdateID       string   `json:"updateId"`
+	RevisionNumber int      `json:"revisionNumber,omitempty"`
+	KBIDs          []string `json:"kbIds,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	ResultCode     int      `json:"resultCode,omitempty"`
+	Result         string   `json:"result"`
+	HResult        string   `json:"hresult,omitempty"`
+	Error          string   `json:"error,omitempty"`
+}
+
+type PatchOperationStatusMessage struct {
+	Type              string              `json:"type"`
+	OperationID       string              `json:"operationId"`
+	Status            string              `json:"status"`
+	Stage             string              `json:"stage"`
+	Progress          *int                `json:"progress,omitempty"`
+	Message           string              `json:"message,omitempty"`
+	Error             string              `json:"error,omitempty"`
+	RebootRequired    *bool               `json:"rebootRequired,omitempty"`
+	RebootScheduledAt string              `json:"rebootScheduledAt,omitempty"`
+	Results           []PatchUpdateResult `json:"results,omitempty"`
+}
+
 type AckMessage struct {
 	Type   string `json:"type"`
 	JobID  string `json:"jobId"`

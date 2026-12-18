@@ -173,6 +173,7 @@ async function main() {
     agentProcess = spawn(AGENT_BIN, ["run", "--server", BASE, "--state-dir", stateDir], {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      env: { ...process.env, RMM_PATCH_TEST: "1" },
     });
     agentProcess.stdout.on("data", (chunk) => agentLogs.push(String(chunk)));
     agentProcess.stderr.on("data", (chunk) => agentLogs.push(String(chunk)));
@@ -392,7 +393,106 @@ async function main() {
     console.log("   Interactive PowerShell ran stateful commands, restarted on interrupt, and disconnected cleanly.");
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-terminal.png"), fullPage: true });
 
-    console.log("13. Checking on-demand remote VNC session and relay");
+    console.log("13. Checking Windows patch inventory, install, schedule, reboot, and device card");
+    await page.getByRole("link", { name: "Patches", exact: true }).first().click();
+    await waitForPath(page, (url) => url.pathname === "/patches", { label: "patches page" });
+    await page.getByRole("heading", { name: "Windows patches", exact: true }).waitFor({ timeout: 20_000 });
+    const patchRow = page.locator("tbody tr").filter({ hasText: deviceName }).first();
+    await patchRow.waitFor({ timeout: 15_000 });
+    await page.getByTestId(`patch-view-${deviceId}`).click();
+    const patchPanel = page.getByTestId("patch-device-panel");
+    await patchPanel.waitFor({ timeout: 15_000 });
+    await waitUntil(async () => (await patchPanel.innerText()).includes("Security Update for Windows (test)"), {
+      timeout: 30_000,
+      label: "patch scan inventory with fake security update",
+    });
+    const initialPanelText = await patchPanel.innerText();
+    assert.ok(initialPanelText.includes("Definition Update for Microsoft Defender (test)"), "definition update should be listed");
+    assert.ok(initialPanelText.includes("Network Adapter Driver (test)"), "driver update should be listed separately");
+    assert.ok(/Drivers\s+1/.test(initialPanelText) || initialPanelText.includes("Hardware-specific"), "driver section should be separate");
+
+    // Select security & critical (should pick only the security update) and install now without restart.
+    await page.getByTestId("patch-select-security").click();
+    await page.getByTestId("patch-install-selected").filter({ hasText: "(1)" }).waitFor({ timeout: 10_000 });
+    await page.getByTestId("patch-install-selected").click();
+    await page.getByTestId("patch-install-dialog").waitFor({ timeout: 10_000 });
+    await page.getByTestId("patch-confirm-install").click();
+    await waitUntil(async () => {
+      const remaining = await page.getByTestId("patch-update-checkbox-11111111-1111-1111-1111-111111111111").count();
+      return remaining === 0 && (await patchPanel.innerText()).includes("Reboot required");
+    }, { timeout: 30_000, label: "security update install to finish and rescan" });
+
+    // Explicit restart request with 60-second countdown, then cancel before it fires.
+    await patchPanel.getByRole("button", { name: "Restart device" }).click();
+    await page.getByTestId("patch-reboot-dialog").waitFor({ timeout: 10_000 });
+    await page.getByTestId("patch-confirm-reboot").click();
+    await page.getByTestId("patch-cancel-reboot").waitFor({ timeout: 10_000 });
+    await page.getByTestId("patch-cancel-reboot").click();
+    await page.getByTestId("patch-cancel-reboot").waitFor({ state: "detached", timeout: 10_000 });
+
+    // Schedule the remaining definition update for a few seconds ahead, then invoke
+    // the Worker's minute cron locally so the scheduler dispatches it automatically.
+    await page.getByTestId("patch-update-checkbox-22222222-2222-2222-2222-222222222222").check();
+    await page.getByTestId("patch-schedule-selected").click();
+    await page.getByTestId("patch-schedule-time").waitFor({ timeout: 10_000 });
+    const scheduleDate = new Date(Date.now() + 10_000);
+    const pad2 = (value) => String(value).padStart(2, "0");
+    const scheduleValue = `${scheduleDate.getFullYear()}-${pad2(scheduleDate.getMonth() + 1)}-${pad2(scheduleDate.getDate())}T${pad2(scheduleDate.getHours())}:${pad2(scheduleDate.getMinutes())}:${pad2(scheduleDate.getSeconds())}`;
+    await page.getByTestId("patch-schedule-time").fill(scheduleValue);
+    await page.getByTestId("patch-confirm-install").click();
+    const activeOps = page.getByTestId("patch-active-operations");
+    await activeOps.waitFor({ timeout: 15_000 });
+    await waitUntil(async () => (await activeOps.innerText()).includes("Scheduled"), {
+      timeout: 15_000,
+      label: "scheduled patch operation to appear",
+    });
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, scheduleDate.getTime() - Date.now() + 800)));
+    const cronResponse = await fetch(`${BASE}/cdn-cgi/local/explorer/api/local/scheduled?worker=openrmm`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cron: "* * * * *" }),
+    });
+    if (!cronResponse.ok) {
+      throw new Error(`local scheduled trigger failed HTTP ${cronResponse.status}: ${await cronResponse.text()}`);
+    }
+    await waitUntil(async () => {
+      return (await page.getByTestId("patch-update-checkbox-22222222-2222-2222-2222-222222222222").count()) === 0;
+    }, { timeout: 30_000, label: "scheduled definition update to be dispatched by the minute cron" });
+
+    // Schedule the driver update and cancel the scheduled operation before it runs.
+    await page.getByTestId("patch-update-checkbox-33333333-3333-3333-3333-333333333333").check();
+    await page.getByTestId("patch-schedule-selected").click();
+    await page.getByTestId("patch-schedule-time").waitFor({ timeout: 10_000 });
+    await page.getByTestId("patch-confirm-install").click();
+    await waitUntil(async () => (await page.getByTestId("patch-active-operations").innerText()).includes("Scheduled"), {
+      timeout: 15_000,
+      label: "driver schedule operation to appear",
+    });
+    page.once("dialog", (dialog) => void dialog.accept());
+    await page.getByTestId("patch-active-operations").getByTestId("patch-cancel-operation").first().click();
+    await waitUntil(async () => {
+      const count = await page.getByTestId("patch-active-operations").count();
+      return count === 0;
+    }, { timeout: 15_000, label: "scheduled patch operation to cancel" });
+    assert.equal(
+      await page.getByTestId("patch-update-checkbox-33333333-3333-3333-3333-333333333333").count(),
+      1,
+      "cancelled driver update should remain missing",
+    );
+
+    // Device detail page surfaces the patch summary card and links back to the Patches page.
+    await patchPanel.getByRole("link", { name: "Device page" }).click();
+    await waitForPath(page, (url) => url.pathname.startsWith("/devices/dev_"), { label: "device page from patches" });
+    const devicePatchCard = page.getByTestId("device-patch-card");
+    await devicePatchCard.waitFor({ timeout: 20_000 });
+    await waitUntil(async () => (await devicePatchCard.innerText()).includes("Missing updates"), {
+      timeout: 15_000,
+      label: "device patch summary card",
+    });
+    console.log("   Windows patch scan, manual install, scheduled install, cancel, restart countdown, and device card all worked.");
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-patches.png"), fullPage: true });
+
+    console.log("14. Checking on-demand remote VNC session and relay");
     await page.getByRole("link", { name: "Devices", exact: true }).first().click();
     await waitForPath(page, (url) => url.pathname === "/devices", { label: "devices page for remote" });
     await page.locator('[data-hydrated="true"]').waitFor({ timeout: 20_000 });

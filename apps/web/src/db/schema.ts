@@ -293,6 +293,69 @@ export const remoteSessions = sqliteTable(
   (table) => [index("remote_sessions_tenant_created_idx").on(table.tenantId, table.createdAt)],
 );
 
+/**
+ * Latest Windows Update scan per device: one row per device, overwritten as
+ * scans upload. Failed scans keep the previous successful inventory and only
+ * set state='error' so operators can still see the last known missing list.
+ */
+export const devicePatchStatus = sqliteTable(
+  "device_patch_status",
+  {
+    deviceId: text("device_id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    state: text("state").notNull().default("ok"),
+    error: text("error"),
+    source: text("source").notNull().default("scheduled"),
+    scannedAt: text("scanned_at"),
+    uploadedAt: text("uploaded_at"),
+    osCaption: text("os_caption"),
+    osBuild: text("os_build"),
+    rebootRequired: integer("reboot_required").notNull().default(0),
+    rebootScheduledAt: text("reboot_scheduled_at"),
+    missingCount: integer("missing_count").notNull().default(0),
+    securityCount: integer("security_count").notNull().default(0),
+    criticalCount: integer("critical_count").notNull().default(0),
+    driverCount: integer("driver_count").notNull().default(0),
+    otherCount: integer("other_count").notNull().default(0),
+    missingJson: text("missing_json").notNull().default("[]"),
+    recentInstalledJson: text("recent_installed_json").notNull().default("[]"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("device_patch_status_tenant_idx").on(table.tenantId)],
+);
+
+/** Patch install/schedule operations and their agent-reported results. */
+export const patchOperations = sqliteTable(
+  "patch_operations",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    requestedBy: text("requested_by"),
+    action: text("action").notNull().default("install"),
+    status: text("status").notNull().default("queued"),
+    scheduledFor: text("scheduled_for"),
+    rebootMode: text("reboot_mode").notNull().default("never"),
+    targetsJson: text("targets_json").notNull().default("[]"),
+    stage: text("stage"),
+    progress: integer("progress"),
+    resultsJson: text("results_json"),
+    message: text("message"),
+    error: text("error"),
+    rebootRequired: integer("reboot_required").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    dispatchedAt: text("dispatched_at"),
+    startedAt: text("started_at"),
+    completedAt: text("completed_at"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("patch_operations_tenant_created_idx").on(table.tenantId, table.createdAt),
+    index("patch_operations_device_created_idx").on(table.deviceId, table.createdAt),
+    index("patch_operations_status_scheduled_idx").on(table.status, table.scheduledFor),
+  ],
+);
+
 export const auditEvents = sqliteTable(
   "audit_events",
   {
