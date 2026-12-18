@@ -1510,7 +1510,7 @@ namespace GoVnc
             }
 
             string wireText = NormalizeClipboardForWire(localText);
-            if (wireText.Length > RfbClient.MaxClipboardBytes)
+            if (Encoding.UTF8.GetByteCount(wireText) > RfbClient.MaxClipboardBytes)
             {
                 lastSyncedClipboard = localText;
                 view.ShowToast("Clipboard text is too large to send (1 MB limit).", 2500);
@@ -1564,7 +1564,7 @@ namespace GoVnc
                 return;
             }
             string wireText = NormalizeClipboardForWire(localText);
-            if (wireText.Length > RfbClient.MaxClipboardBytes)
+            if (Encoding.UTF8.GetByteCount(wireText) > RfbClient.MaxClipboardBytes)
             {
                 view.ShowToast("Clipboard text is too large to send (1 MB limit).", 2500);
                 return;

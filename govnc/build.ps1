@@ -51,6 +51,8 @@ $serverArgs = @(
     ('/out:' + $serverOut),
     '/reference:System.dll', '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
     (Join-Path $root 'src\WsStream.cs'),
+    (Join-Path $root 'server\ZrleEncoder.cs'),
+    (Join-Path $root 'server\CursorCapture.cs'),
     (Join-Path $root 'server\GoVncServer.cs')
 )
 Invoke-Csc $serverArgs

@@ -70,6 +70,258 @@ function killTree(child) {
   }
 }
 
+class RelayReader {
+  constructor(url) {
+    this.ws = new WebSocket(url);
+    this.ws.binaryType = "arraybuffer";
+    this.buffer = Buffer.alloc(0);
+    this.waiters = [];
+    this.closedReason = null;
+    this.opened = new Promise((resolve, reject) => {
+      this.ws.addEventListener("open", () => resolve());
+      this.ws.addEventListener("error", () => reject(new Error("viewer relay WebSocket error")));
+    });
+    this.ws.addEventListener("message", (event) => {
+      this.buffer = Buffer.concat([this.buffer, Buffer.from(event.data)]);
+      this.pump();
+    });
+    this.ws.addEventListener("close", (event) => {
+      this.closedReason = event.reason || "closed";
+      this.pump();
+    });
+  }
+
+  pump() {
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters[0];
+      if (this.buffer.length >= waiter.n) {
+        this.waiters.shift();
+        const out = this.buffer.subarray(0, waiter.n);
+        this.buffer = this.buffer.subarray(waiter.n);
+        clearTimeout(waiter.timer);
+        waiter.resolve(out);
+      } else if (this.closedReason !== null) {
+        this.waiters.shift();
+        clearTimeout(waiter.timer);
+        waiter.reject(new Error(`relay closed: ${this.closedReason}`));
+      } else {
+        break;
+      }
+    }
+  }
+
+  async readExact(n, timeout = 15000) {
+    await this.opened;
+    if (this.buffer.length >= n) {
+      const out = this.buffer.subarray(0, n);
+      this.buffer = this.buffer.subarray(n);
+      return out;
+    }
+    if (this.closedReason !== null) throw new Error(`relay closed before ${n} bytes were available: ${this.closedReason}`);
+    return new Promise((resolve, reject) => {
+      const waiter = { n, resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        const index = this.waiters.indexOf(waiter);
+        if (index >= 0) this.waiters.splice(index, 1);
+        reject(new Error(`timed out reading ${n} bytes from relay`));
+      }, timeout);
+      this.waiters.push(waiter);
+      this.pump();
+    });
+  }
+
+  write(data) {
+    this.ws.send(data);
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function readRfbMessage(reader, timeout = 20000) {
+  const type = (await reader.readExact(1, timeout))[0];
+  if (type === 0) {
+    const head = await reader.readExact(3);
+    const count = head.readUInt16BE(1);
+    const rects = [];
+    for (let i = 0; i < count; i++) {
+      const h = await reader.readExact(12);
+      const x = h.readUInt16BE(0);
+      const y = h.readUInt16BE(2);
+      const w = h.readUInt16BE(4);
+      const height = h.readUInt16BE(6);
+      const encoding = h.readInt32BE(8);
+      if (encoding === 0) {
+        const size = w * height * 4;
+        if (size > 0) await reader.readExact(size, 60000);
+        rects.push({ x, y, w, h: height, encoding, size });
+      } else if (encoding === 16) {
+        const length = (await reader.readExact(4)).readUInt32BE(0);
+        if (length > 0) await reader.readExact(length, 60000);
+        rects.push({ x, y, w, h: height, encoding, size: length });
+      } else if (encoding === -239) {
+        const size = w * height * 4 + Math.ceil(w / 8) * height;
+        if (size > 0) await reader.readExact(size);
+        rects.push({ x, y, w, h: height, encoding, size });
+      } else if (encoding === -31001) {
+        rects.push({ x, y, w, h: height, encoding });
+      } else {
+        throw new Error(`unexpected RFB server encoding ${encoding}`);
+      }
+    }
+    return { type: "fb", rects };
+  }
+  if (type === 3) {
+    const head = await reader.readExact(7);
+    const length = head.readUInt32BE(3);
+    const data = length > 0 ? await reader.readExact(length) : Buffer.alloc(0);
+    return { type: "cut", text: data.toString("utf8") };
+  }
+  if (type === 2) return { type: "bell" };
+  throw new Error(`unexpected RFB server message type ${type}`);
+}
+
+function runPowerShell(script, input) {
+  return spawnSync("powershell.exe", ["-NoProfile", "-Command", script], {
+    input,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+}
+
+function getWindowsClipboard() {
+  const result = runPowerShell(
+    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+  );
+  if (result.status !== 0) return "";
+  let text = result.stdout ?? "";
+  if (text.endsWith("\r\n")) text = text.slice(0, -2);
+  else if (text.endsWith("\n")) text = text.slice(0, -1);
+  return text;
+}
+
+function setWindowsClipboard(text) {
+  const result = runPowerShell(
+    "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; $t=[Console]::In.ReadToEnd(); Set-Clipboard -Value $t",
+    text,
+  );
+  if (result.status !== 0) throw new Error(`Set-Clipboard failed: ${result.stderr}`);
+}
+
+async function runRfbSessionTest(relayUrl, suffix) {
+  const reader = new RelayReader(relayUrl);
+  let originalClipboard = null;
+  try {
+    await reader.opened;
+    assert.equal((await reader.readExact(12)).toString("ascii"), "RFB 003.008\n");
+    reader.write(Buffer.from("RFB 003.008\n", "ascii"));
+    const secTypes = await reader.readExact(2);
+    assert.equal(secTypes[0], 1, "expected one security type");
+    assert.equal(secTypes[1], 1, "expected security type None");
+    reader.write(Buffer.from([1]));
+    assert.equal((await reader.readExact(4)).readUInt32BE(0), 0, "security result should be OK");
+    reader.write(Buffer.from([1])); // ClientInit shared
+
+    const initHead = await reader.readExact(24);
+    const width = initHead.readUInt16BE(0);
+    const height = initHead.readUInt16BE(2);
+    const nameLength = initHead.readUInt32BE(20);
+    if (nameLength > 0) await reader.readExact(nameLength);
+
+    const pixelFormat = Buffer.alloc(20);
+    pixelFormat[0] = 0;
+    pixelFormat[4] = 32;
+    pixelFormat[5] = 24;
+    pixelFormat[7] = 1;
+    pixelFormat[10] = 255;
+    pixelFormat[12] = 255;
+    pixelFormat[14] = 255;
+    pixelFormat[16] = 16;
+    pixelFormat[17] = 8;
+    pixelFormat[18] = 0;
+    reader.write(pixelFormat);
+
+    const encodings = [-31001, -239, 16, 0];
+    const setEncodings = Buffer.alloc(4 + encodings.length * 4);
+    setEncodings[0] = 2;
+    setEncodings.writeUInt16BE(encodings.length, 2);
+    encodings.forEach((value, index) => setEncodings.writeInt32BE(value, 4 + index * 4));
+    reader.write(setEncodings);
+
+    const request = Buffer.alloc(10);
+    request[0] = 3;
+    request[1] = 0;
+    request.writeUInt16BE(width, 6);
+    request.writeUInt16BE(height, 8);
+    reader.write(request);
+
+    let ack = false;
+    let cursor = false;
+    let zrle = null;
+    const frameDeadline = Date.now() + 30000;
+    while (zrle === null && Date.now() < frameDeadline) {
+      const message = await readRfbMessage(reader);
+      if (message.type !== "fb") continue;
+      for (const rect of message.rects) {
+        if (rect.encoding === -31001) ack = true;
+        if (rect.encoding === -239) cursor = true;
+        if (rect.encoding === 16 && rect.w > 0 && rect.h > 0 && zrle === null) {
+          zrle = { width: rect.w, height: rect.h, size: rect.size, raw: rect.w * rect.h * 4 };
+        }
+      }
+    }
+    assert.ok(ack, "expected UTF-8 clipboard pseudo-encoding ack");
+    assert.ok(zrle, "expected a ZRLE framebuffer update");
+    assert.ok(zrle.size > 0 && zrle.size < zrle.raw, `expected ZRLE frame smaller than raw (${zrle.size} vs ${zrle.raw})`);
+
+    originalClipboard = getWindowsClipboard();
+    const clientText = `E2E-clipboard-café-日本語-😀-${suffix}`;
+    const serverText = `E2E-remote-copy-über-🚀-${suffix}`;
+    const clientBytes = Buffer.from(clientText, "utf8");
+    const clientCut = Buffer.alloc(8 + clientBytes.length);
+    clientCut[0] = 6;
+    clientCut.writeUInt32BE(clientBytes.length, 4);
+    clientBytes.copy(clientCut, 8);
+    reader.write(clientCut);
+    await waitUntil(() => getWindowsClipboard() === clientText, {
+      timeout: 8000,
+      interval: 200,
+      label: "UTF-8 clipboard text applied on the endpoint desktop",
+    });
+
+    setWindowsClipboard(serverText);
+    let remoteCopy = null;
+    const copyDeadline = Date.now() + 15000;
+    while (remoteCopy === null && Date.now() < copyDeadline) {
+      const message = await readRfbMessage(reader);
+      if (message.type === "cut") remoteCopy = message.text;
+    }
+    assert.equal(remoteCopy, serverText, "expected endpoint clipboard change over UTF-8 ServerCutText");
+
+    console.log(
+      `   RFB ZRLE initial frame ${zrle.size} B vs raw ${zrle.raw} B; cursor=${cursor}; Unicode clipboard round-trip passed.`,
+    );
+  } finally {
+    try {
+      reader.close();
+    } catch {
+      // ignore
+    }
+    if (originalClipboard !== null) {
+      try {
+        setWindowsClipboard(originalClipboard);
+      } catch {
+        // best-effort restore
+      }
+    }
+  }
+}
+
 async function main() {
   fs.mkdirSync(ARTIFACTS, { recursive: true });
   if (!fs.existsSync(AGENT_BIN)) {
@@ -523,28 +775,7 @@ async function main() {
       timeout: 20_000,
       label: "on-demand VNC server to connect to the relay",
     });
-    const greeting = await new Promise((resolve, reject) => {
-      const ws = new WebSocket(relayUrl);
-      ws.binaryType = "arraybuffer";
-      let received = Buffer.alloc(0);
-      const timer = setTimeout(() => {
-        try { ws.close(); } catch {}
-        reject(new Error("timed out waiting for RFB greeting from relay"));
-      }, 20_000);
-      ws.addEventListener("error", () => {
-        clearTimeout(timer);
-        reject(new Error("viewer relay WebSocket failed"));
-      });
-      ws.addEventListener("message", (event) => {
-        received = Buffer.concat([received, Buffer.from(event.data)]);
-        if (received.length >= 12) {
-          clearTimeout(timer);
-          try { ws.close(); } catch {}
-          resolve(received.subarray(0, 12).toString("ascii"));
-        }
-      });
-    });
-    assert.equal(greeting, "RFB 003.008\n");
+    await runRfbSessionTest(relayUrl, suffix);
     // Use a DOM click: the earlier govnc:// auto-launch attempt can leave the
     // headless browser's mouse input attached to its external-protocol prompt.
     await page.evaluate(() => document.querySelector('[data-testid="remote-close"]')?.click());

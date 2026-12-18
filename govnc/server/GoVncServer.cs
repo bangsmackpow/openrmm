@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -149,6 +150,13 @@ namespace GoVnc.Server
         private int left;
         private int top;
         private DateTime lastFailureLog;
+        private DateTime lastCursorPoll;
+        private volatile CursorSnapshot currentCursor;
+
+        public CursorSnapshot CurrentCursor
+        {
+            get { return currentCursor; }
+        }
 
         public ScreenCapture()
         {
@@ -181,7 +189,8 @@ namespace GoVnc.Server
                 bounds = new Rectangle(x, y, w, h);
                 bitmap = new Bitmap(w, h, PixelFormat.Format32bppRgb);
                 graphics = Graphics.FromImage(bitmap);
-                byte[] frame = CaptureWorker();
+                byte[] frame = new byte[w * h * 4];
+                CaptureWorker(frame, true);
                 InitialCapture result = new InitialCapture();
                 result.Bounds = bounds;
                 result.Frame = frame;
@@ -190,14 +199,19 @@ namespace GoVnc.Server
             });
         }
 
-        public byte[] CaptureFrame()
+        public void CaptureFrame(byte[] destination)
         {
-            return Invoke(delegate
+            Invoke<object>(delegate
             {
                 if (bitmap == null) throw new ScreenCaptureException("Capture worker is not initialized.");
+                if (destination == null || destination.Length < width * height * 4)
+                {
+                    throw new ScreenCaptureException("Capture destination buffer is too small.");
+                }
                 try
                 {
-                    return CaptureWorker();
+                    CaptureWorker(destination, false);
+                    return null;
                 }
                 catch (Exception ex)
                 {
@@ -211,7 +225,7 @@ namespace GoVnc.Server
             });
         }
 
-        private byte[] CaptureWorker()
+        private void CaptureWorker(byte[] destination, bool forceCursor)
         {
             DesktopSwitcher.EnsureActiveDesktop();
             string gdiError = null;
@@ -270,17 +284,41 @@ namespace GoVnc.Server
             try
             {
                 int rowBytes = width * 4;
-                byte[] pixels = new byte[rowBytes * height];
                 for (int row = 0; row < height; row++)
                 {
                     IntPtr rowPtr = new IntPtr(data.Scan0.ToInt64() + (long)row * data.Stride);
-                    Marshal.Copy(rowPtr, pixels, row * rowBytes, rowBytes);
+                    Marshal.Copy(rowPtr, destination, row * rowBytes, rowBytes);
                 }
-                return pixels;
             }
             finally
             {
                 bitmap.UnlockBits(data);
+            }
+            UpdateCursor(forceCursor);
+        }
+
+        private void UpdateCursor(bool force)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (!force && (now - lastCursorPoll).TotalMilliseconds < 80) return;
+            lastCursorPoll = now;
+            try
+            {
+                int previousKey = currentCursor != null ? currentCursor.Key : int.MinValue;
+                int key;
+                CursorSnapshot snapshot;
+                if (CursorCapture.TryCapture(previousKey, out key, out snapshot))
+                {
+                    currentCursor = snapshot;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (lastFailureLog == DateTime.MinValue || (DateTime.UtcNow - lastFailureLog).TotalSeconds > 5)
+                {
+                    lastFailureLog = DateTime.UtcNow;
+                    Log.Write("cursor capture failed: " + ex.Message);
+                }
             }
         }
 
@@ -326,6 +364,19 @@ namespace GoVnc.Server
 
         public void Dispose()
         {
+            if (Thread.CurrentThread != thread && !stopping)
+            {
+                try
+                {
+                    Invoke<object>(delegate
+                    {
+                        if (graphics != null) { graphics.Dispose(); graphics = null; }
+                        if (bitmap != null) { bitmap.Dispose(); bitmap = null; }
+                        return null;
+                    });
+                }
+                catch (Exception) { }
+            }
             stopping = true;
             wake.Set();
             if (Thread.CurrentThread != thread)
@@ -356,19 +407,38 @@ namespace GoVnc.Server
     internal sealed class RfbServer
     {
         private const int TileSize = 64;
+        private const int EncodingRaw = 0;
+        private const int EncodingZrle = 16;
+        private const int EncodingCursor = -239;
+        private const int EncodingClipboardUtf8 = -31001;
+        private const int MaxClipboardBytes = 1024 * 1024;
         private readonly Stream stream;
         private readonly ScreenCapture capture;
         private readonly int maxSeconds;
         private readonly DateTime expiresAt;
         private readonly object requestLock = new object();
-        private readonly ConcurrentQueue<byte[]> clientClipboard = new ConcurrentQueue<byte[]>();
+        private readonly ConcurrentQueue<string> clientClipboard = new ConcurrentQueue<string>();
         private readonly object writeLock = new object();
+        private readonly AutoResetEvent requestEvent = new AutoResetEvent(false);
+        private readonly Stopwatch statsClock = Stopwatch.StartNew();
 
         private int width;
         private int height;
         private int left;
         private int top;
+        private int protocolMinor = 8;
         private byte[] lastFrame;
+        private byte[] captureBuffer;
+        private volatile int selectedEncoding = EncodingRaw;
+        private bool utf8AckSent;
+        private ZlibDeflateStreamEncoder zrleStream;
+        private volatile bool clientSupportsCursor;
+        private volatile bool clientSupportsUtf8Clipboard;
+        private volatile bool encodingsParsed;
+        private int lastCursorSentKey = int.MinValue;
+        private long bytesWritten;
+        private long bytesIn;
+        private long updateCount;
         private bool requestPending;
         private bool requestFull;
         private int requestX;
@@ -390,6 +460,7 @@ namespace GoVnc.Server
             width = bounds.Width;
             height = bounds.Height;
             lastFrame = initialFrame;
+            captureBuffer = new byte[width * height * 4];
         }
 
         public void Run()
@@ -406,6 +477,7 @@ namespace GoVnc.Server
             }
             int minor = 8;
             int.TryParse(versionText.Substring(8, 3), out minor);
+            protocolMinor = minor;
 
             if (minor >= 7)
             {
@@ -478,67 +550,122 @@ namespace GoVnc.Server
 
         private void UpdateLoop()
         {
-            int iteration = 0;
-            while (!stop)
+            try
             {
-                if (DateTime.UtcNow >= expiresAt)
+                while (!stop)
                 {
-                    Log.Write("session reached max duration");
-                    break;
-                }
-
-                bool full;
-                int rx, ry, rw, rh;
-                lock (requestLock)
-                {
-                    full = requestPending;
-                    rx = requestX;
-                    ry = requestY;
-                    rw = requestWidth;
-                    rh = requestHeight;
-                    full = full && requestFull;
-                }
-
-                bool pending;
-                lock (requestLock) { pending = requestPending; if (pending) { full = requestFull; rx = requestX; ry = requestY; rw = requestWidth; rh = requestHeight; } }
-
-                if (pending)
-                {
-                    byte[] current = CaptureScreen();
-                    if (current != null)
+                    if (DateTime.UtcNow >= expiresAt)
                     {
-                        if (full)
+                        Log.Write("session reached max duration");
+                        break;
+                    }
+                    MaybeSendCursor();
+
+                    bool pending, full;
+                    int rx, ry, rw, rh;
+                    lock (requestLock)
+                    {
+                        pending = requestPending;
+                        full = requestFull;
+                        rx = requestX;
+                        ry = requestY;
+                        rw = requestWidth;
+                        rh = requestHeight;
+                    }
+                    if (!pending)
+                    {
+                        requestEvent.WaitOne(25);
+                        continue;
+                    }
+                    if (!TryCaptureScreen())
+                    {
+                        Thread.Sleep(30);
+                        continue;
+                    }
+                    bool sent = false;
+                    if (full)
+                    {
+                        List<Rectangle> fullRects = new List<Rectangle>(1);
+                        fullRects.Add(new Rectangle(0, 0, width, height));
+                        SendFramebufferUpdate(captureBuffer, fullRects);
+                        Array.Copy(captureBuffer, lastFrame, captureBuffer.Length);
+                        lock (requestLock) { requestPending = false; requestFull = false; }
+                        sent = true;
+                    }
+                    else
+                    {
+                        List<Rectangle> tiles = FindChangedTiles(captureBuffer, rx, ry, rw, rh);
+                        if (tiles.Count > 0)
                         {
-                            SendFullUpdate(current);
-                            Array.Copy(current, lastFrame, current.Length);
-                            lock (requestLock) { requestPending = false; requestFull = false; }
-                        }
-                        else
-                        {
-                            List<Rectangle> tiles = FindChangedTiles(current, rx, ry, rw, rh);
-                            if (tiles.Count > 0)
-                            {
-                                SendTileUpdate(current, tiles);
-                                Array.Copy(current, lastFrame, current.Length);
-                                lock (requestLock) { requestPending = false; }
-                            }
+                            SendFramebufferUpdate(captureBuffer, tiles);
+                            Array.Copy(captureBuffer, lastFrame, captureBuffer.Length);
+                            lock (requestLock) { requestPending = false; }
+                            sent = true;
                         }
                     }
+                    if (sent) updateCount++;
+                    Thread.Sleep(sent ? 8 : 20);
                 }
-                iteration++;
-                Thread.Sleep(pending ? 80 : 60);
             }
-            stop = true;
-            try { stream.Dispose(); } catch (Exception) { }
+            finally
+            {
+                stop = true;
+                try { stream.Dispose(); } catch (Exception) { }
+                Log.Write("session stats: duration=" + statsClock.Elapsed.TotalSeconds.ToString("F1") +
+                          "s updates=" + updateCount + " bytesOut=" + Interlocked.Read(ref bytesWritten) +
+                          " bytesIn=" + Interlocked.Read(ref bytesIn) + " encoding=" + EncodingName(selectedEncoding) +
+                          " clipboardUtf8=" + clientSupportsUtf8Clipboard);
+            }
+        }
+
+        private static string EncodingName(int encoding)
+        {
+            return encoding == EncodingZrle ? "ZRLE" : "Raw";
+        }
+
+        private void MaybeSendCursor()
+        {
+            if (!clientSupportsCursor) return;
+            CursorSnapshot cursor = capture.CurrentCursor;
+            if (cursor == null || cursor.Key == lastCursorSentKey) return;
+            lock (writeLock)
+            {
+                if (cursor.Key == lastCursorSentKey) return;
+                lastCursorSentKey = cursor.Key;
+                using (MemoryStream output = new MemoryStream())
+                {
+                    byte[] updateHeader = new byte[4];
+                    WriteU16(updateHeader, 2, 1);
+                    output.Write(updateHeader, 0, 4);
+                    byte[] rectHeader = new byte[12];
+                    WriteU16(rectHeader, 0, (ushort)cursor.HotspotX);
+                    WriteU16(rectHeader, 2, (ushort)cursor.HotspotY);
+                    WriteU16(rectHeader, 4, (ushort)cursor.Width);
+                    WriteU16(rectHeader, 6, (ushort)cursor.Height);
+                    WriteU32(rectHeader, 8, unchecked((uint)EncodingCursor));
+                    output.Write(rectHeader, 0, 12);
+                    if (cursor.Width > 0 && cursor.Height > 0 && cursor.Pixels != null && cursor.Mask != null)
+                    {
+                        output.Write(cursor.Pixels, 0, cursor.Pixels.Length);
+                        output.Write(cursor.Mask, 0, cursor.Mask.Length);
+                    }
+                    Write(output.ToArray());
+                }
+            }
         }
 
         private void ClipboardLoop()
         {
             DesktopSwitcher.AttachThreadToDefault();
             string lastClipboard = null;
+            uint lastSequence = 0;
             try
             {
-                if (!DesktopSwitcher.IsInputDesktopSecure()) lastClipboard = Clipboard.GetText();
+                if (!DesktopSwitcher.IsInputDesktopSecure())
+                {
+                    lastClipboard = Clipboard.GetText();
+                    lastSequence = GetClipboardSequenceNumber();
+                }
             }
             catch (Exception) { }
             while (!stop)
@@ -549,55 +676,116 @@ namespace GoVnc.Server
                     // is active so lock-screen credentials can never enter sync.
                     if (DesktopSwitcher.IsInputDesktopSecure())
                     {
-                        byte[] ignored;
+                        string ignored;
                         while (clientClipboard.TryDequeue(out ignored)) { }
                         lastClipboard = null;
+                        lastSequence = 0;
                     }
                     else
                     {
-                        byte[] clipBytes;
-                        while (clientClipboard.TryDequeue(out clipBytes))
+                        if (protocolMinor >= 7 && !encodingsParsed)
                         {
-                            string text = Encoding.GetEncoding("ISO-8859-1").GetString(clipBytes);
-                            if (text.Length > 0)
+                            Thread.Sleep(50);
+                            continue;
+                        }
+                        string incoming;
+                        while (clientClipboard.TryDequeue(out incoming))
+                        {
+                            if (!string.IsNullOrEmpty(incoming))
                             {
-                                Clipboard.SetText(text);
-                                lastClipboard = text;
+                                try
+                                {
+                                    Clipboard.SetText(incoming);
+                                    lastClipboard = incoming;
+                                    lastSequence = GetClipboardSequenceNumber();
+                                }
+                                catch (Exception ex)
+                                {
+                                    LogClipboardError("clipboard set failed: " + ex.Message);
+                                }
                             }
                         }
-
-                        string currentClip = Clipboard.ContainsText() ? Clipboard.GetText() : null;
-                        if (currentClip != null && currentClip.Length > 0 && currentClip != lastClipboard)
+                        uint sequence = GetClipboardSequenceNumber();
+                        if (sequence != lastSequence)
                         {
-                            lastClipboard = currentClip;
-                            byte[] textBytes = Encoding.GetEncoding("ISO-8859-1").GetBytes(currentClip);
-                            int sendLength = Math.Min(textBytes.Length, 256 * 1024);
-                            byte[] header = new byte[8];
-                            header[0] = 3; // ServerCutText
-                            WriteU32(header, 4, (uint)sendLength);
-                            lock (writeLock)
+                            lastSequence = sequence;
+                            string current = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+                            if (!string.IsNullOrEmpty(current) && current != lastClipboard)
                             {
-                                Write(header);
-                                if (sendLength > 0)
+                                if (SendClipboardText(current))
                                 {
-                                    byte[] body = new byte[sendLength];
-                                    Buffer.BlockCopy(textBytes, 0, body, 0, sendLength);
-                                    Write(body);
+                                    lastClipboard = current;
                                 }
+                            }
+                            else if (string.IsNullOrEmpty(current))
+                            {
+                                lastClipboard = null;
                             }
                         }
                     }
                 }
                 catch (Exception ex)
                 {
-                    if (lastClipboardLog == DateTime.MinValue || (DateTime.UtcNow - lastClipboardLog).TotalSeconds > 5)
-                    {
-                        lastClipboardLog = DateTime.UtcNow;
-                        Log.Write("clipboard sync failed: " + ex.Message);
-                    }
+                    LogClipboardError("clipboard sync failed: " + ex.Message);
                 }
-                Thread.Sleep(300);
+                Thread.Sleep(100);
             }
+        }
+
+        private void LogClipboardError(string message)
+        {
+            if (lastClipboardLog == DateTime.MinValue || (DateTime.UtcNow - lastClipboardLog).TotalSeconds > 5)
+            {
+                lastClipboardLog = DateTime.UtcNow;
+                Log.Write(message);
+            }
+        }
+
+        private bool SendClipboardText(string text)
+        {
+            bool utf8 = clientSupportsUtf8Clipboard;
+            Encoding encoding = utf8 ? Encoding.UTF8 : Encoding.GetEncoding("ISO-8859-1");
+            byte[] bytes = encoding.GetBytes(text);
+            if (bytes.Length > MaxClipboardBytes)
+            {
+                text = TrimTextToByteLimit(text, encoding, MaxClipboardBytes);
+                bytes = encoding.GetBytes(text);
+            }
+            if (bytes.Length == 0) return false;
+            byte[] header = new byte[8];
+            header[0] = 3; // ServerCutText
+            WriteU32(header, 4, (uint)bytes.Length);
+            lock (writeLock)
+            {
+                Write(header);
+                Write(bytes);
+            }
+            return true;
+        }
+
+        private static string TrimTextToByteLimit(string text, Encoding encoding, int maxBytes)
+        {
+            int length = text.Length;
+            while (length > 0)
+            {
+                string candidate = text.Substring(0, length);
+                int byteCount = encoding.GetByteCount(candidate);
+                if (byteCount <= maxBytes) return candidate;
+                int excess = byteCount - maxBytes;
+                int step = Math.Max(1, (excess + 3) / 4);
+                if (step > length) step = length;
+                length -= step;
+            }
+            return "";
+        }
+
+        private void SendUtf8ClipboardAck()
+        {
+            byte[] ack = new byte[16];
+            ack[0] = 0; // FramebufferUpdate
+            WriteU16(ack, 2, 1); // one pseudo-rectangle
+            WriteU32(ack, 12, unchecked((uint)EncodingClipboardUtf8));
+            Write(ack);
         }
 
         private void ReadLoop()
@@ -606,7 +794,7 @@ namespace GoVnc.Server
             {
                 while (!stop)
                 {
-                    int type = stream.ReadByte();
+                    int type = ReadByte();
                     if (type < 0) break;
                     switch (type)
                     {
@@ -618,7 +806,45 @@ namespace GoVnc.Server
                                 ReadExact(1);
                                 byte[] countBytes = ReadExact(2);
                                 int count = (countBytes[0] << 8) | countBytes[1];
-                                if (count > 0) ReadExact(count * 4);
+                                if (count < 0 || count > 4096) throw new IOException("Client sent too many encodings.");
+                                byte[] encodingBytes = count > 0 ? ReadExact(count * 4) : new byte[0];
+                                bool zrle = false;
+                                bool cursor = false;
+                                bool utf8 = false;
+                                for (int i = 0; i < count; i++)
+                                {
+                                    int encoding = (encodingBytes[i * 4] << 24) | (encodingBytes[i * 4 + 1] << 16) |
+                                                   (encodingBytes[i * 4 + 2] << 8) | encodingBytes[i * 4 + 3];
+                                    if (encoding == EncodingZrle) zrle = true;
+                                    else if (encoding == EncodingCursor) cursor = true;
+                                    else if (encoding == EncodingClipboardUtf8) utf8 = true;
+                                }
+                                bool sendAck = false;
+                                lock (requestLock)
+                                {
+                                    selectedEncoding = zrle ? EncodingZrle : EncodingRaw;
+                                    clientSupportsCursor = cursor;
+                                    if (utf8)
+                                    {
+                                        clientSupportsUtf8Clipboard = true;
+                                        if (!utf8AckSent)
+                                        {
+                                            utf8AckSent = true;
+                                            sendAck = true;
+                                        }
+                                    }
+                                }
+                                if (sendAck)
+                                {
+                                    lock (writeLock)
+                                    {
+                                        SendUtf8ClipboardAck();
+                                    }
+                                }
+                                lock (requestLock)
+                                {
+                                    encodingsParsed = true;
+                                }
                             }
                             break;
                         case 3: // FramebufferUpdateRequest
@@ -637,7 +863,9 @@ namespace GoVnc.Server
                                     requestY = y;
                                     requestWidth = w;
                                     requestHeight = h;
+                                    encodingsParsed = true;
                                 }
+                                requestEvent.Set();
                             }
                             break;
                         case 4: // KeyEvent
@@ -662,8 +890,15 @@ namespace GoVnc.Server
                                 ReadExact(3);
                                 byte[] lenBytes = ReadExact(4);
                                 uint len = ((uint)lenBytes[0] << 24) | ((uint)lenBytes[1] << 16) | ((uint)lenBytes[2] << 8) | lenBytes[3];
-                                if (len > 1024 * 1024) throw new IOException("Client clipboard text is too large.");
-                                if (len > 0) clientClipboard.Enqueue(ReadExact((int)len));
+                                if (len > MaxClipboardBytes) throw new IOException("Client clipboard text is too large.");
+                                if (len > 0)
+                                {
+                                    byte[] textBytes = ReadExact((int)len);
+                                    string text = clientSupportsUtf8Clipboard
+                                        ? Encoding.UTF8.GetString(textBytes)
+                                        : Encoding.GetEncoding("ISO-8859-1").GetString(textBytes);
+                                    if (text.Length > 0) clientClipboard.Enqueue(text);
+                                }
                             }
                             break;
                         default:
@@ -682,11 +917,12 @@ namespace GoVnc.Server
             }
         }
 
-        private byte[] CaptureScreen()
+        private bool TryCaptureScreen()
         {
             try
             {
-                return capture.CaptureFrame();
+                capture.CaptureFrame(captureBuffer);
+                return true;
             }
             catch (Exception ex)
             {
@@ -695,53 +931,64 @@ namespace GoVnc.Server
                     lastCaptureLog = DateTime.UtcNow;
                     Log.Write("capture failed: " + ex.Message);
                 }
-                return null;
+                return false;
             }
         }
 
-        private void SendFullUpdate(byte[] current)
+        private void SendFramebufferUpdate(byte[] current, List<Rectangle> rects)
         {
-            lock (writeLock)
+            int encoding = selectedEncoding;
+            byte[] payload;
+            using (MemoryStream output = new MemoryStream())
             {
-                byte[] header = new byte[16];
-                header[0] = 0; // FramebufferUpdate
-                WriteU16(header, 2, 1);
-                WriteU16(header, 4, 0);
-                WriteU16(header, 6, 0);
-                WriteU16(header, 8, (ushort)width);
-                WriteU16(header, 10, (ushort)height);
-                WriteU32(header, 12, 0);
-                Write(header);
-                Write(current);
-            }
-        }
-
-        private void SendTileUpdate(byte[] current, List<Rectangle> tiles)
-        {
-            lock (writeLock)
-            {
-                byte[] header = new byte[4];
-                header[0] = 0;
-                WriteU16(header, 2, (ushort)tiles.Count);
-                Write(header);
-                int stride = width * 4;
-                foreach (Rectangle tile in tiles)
+                byte[] updateHeader = new byte[4];
+                updateHeader[0] = 0; // FramebufferUpdate
+                WriteU16(updateHeader, 2, (ushort)rects.Count);
+                output.Write(updateHeader, 0, 4);
+                foreach (Rectangle rect in rects)
                 {
                     byte[] rectHeader = new byte[12];
-                    WriteU16(rectHeader, 0, (ushort)tile.X);
-                    WriteU16(rectHeader, 2, (ushort)tile.Y);
-                    WriteU16(rectHeader, 4, (ushort)tile.Width);
-                    WriteU16(rectHeader, 6, (ushort)tile.Height);
-                    WriteU32(rectHeader, 8, 0); // Raw encoding
-                    Write(rectHeader);
-                    for (int row = 0; row < tile.Height; row++)
+                    WriteU16(rectHeader, 0, (ushort)rect.X);
+                    WriteU16(rectHeader, 2, (ushort)rect.Y);
+                    WriteU16(rectHeader, 4, (ushort)rect.Width);
+                    WriteU16(rectHeader, 6, (ushort)rect.Height);
+                    WriteU32(rectHeader, 8, unchecked((uint)encoding));
+                    output.Write(rectHeader, 0, 12);
+                    if (encoding == EncodingZrle)
                     {
-                        int offset = (tile.Y + row) * stride + tile.X * 4;
-                        byte[] line = new byte[tile.Width * 4];
-                        Buffer.BlockCopy(current, offset, line, 0, line.Length);
-                        Write(line);
+                        WriteZrleRect(output, current, rect);
+                    }
+                    else
+                    {
+                        WriteRawRect(output, current, rect);
                     }
                 }
+                payload = output.ToArray();
+            }
+            lock (writeLock)
+            {
+                Write(payload);
+            }
+        }
+
+        private void WriteZrleRect(MemoryStream output, byte[] current, Rectangle rect)
+        {
+            byte[] raw = ZrleEncoder.EncodeRectangle(current, width, rect);
+            if (zrleStream == null) zrleStream = new ZlibDeflateStreamEncoder();
+            byte[] compressed = zrleStream.CompressRectangle(raw, 0, raw.Length);
+            byte[] length = new byte[4];
+            WriteU32(length, 0, (uint)compressed.Length);
+            output.Write(length, 0, 4);
+            output.Write(compressed, 0, compressed.Length);
+        }
+
+        private void WriteRawRect(MemoryStream output, byte[] current, Rectangle rect)
+        {
+            int stride = width * 4;
+            for (int row = 0; row < rect.Height; row++)
+            {
+                int offset = (rect.Y + row) * stride + rect.X * 4;
+                output.Write(current, offset, rect.Width * 4);
             }
         }
 
@@ -782,6 +1029,13 @@ namespace GoVnc.Server
             return tiles;
         }
 
+        private int ReadByte()
+        {
+            int value = stream.ReadByte();
+            if (value >= 0) Interlocked.Increment(ref bytesIn);
+            return value;
+        }
+
         private byte[] ReadExact(int count)
         {
             byte[] buffer = new byte[count];
@@ -792,14 +1046,19 @@ namespace GoVnc.Server
                 if (read <= 0) throw new IOException("Relay stream closed.");
                 offset += read;
             }
+            Interlocked.Add(ref bytesIn, count);
             return buffer;
         }
 
         private void Write(byte[] data)
         {
+            Interlocked.Add(ref bytesWritten, data.Length);
             stream.Write(data, 0, data.Length);
             stream.Flush();
         }
+
+        [DllImport("user32.dll")]
+        private static extern uint GetClipboardSequenceNumber();
 
         private static void WriteU16(byte[] buffer, int offset, ushort value)
         {

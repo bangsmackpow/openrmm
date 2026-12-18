@@ -178,14 +178,17 @@ namespace GoVnc
         private const int EncodingDesktopSize = -223;
         private const int EncodingLastRect = -224;
         private const int EncodingCursor = -239;
+        // GoVNC/OpenRMM extension: server confirms UTF-8 cut text with a zero-size
+        // rectangle carrying this pseudo-encoding, then both sides use UTF-8.
+        private const int EncodingClipboardUtf8 = -31001;
 
-        /// <summary>Largest clipboard text GoVNC will send to a server (bytes in ISO-8859-1).</summary>
+        /// <summary>Largest clipboard text GoVNC will send to a server (bytes).</summary>
         public const int MaxClipboardBytes = 1024 * 1024;
 
         private static readonly int[] AdvertisedEncodings = new int[]
         {
             EncodingZrle, EncodingHextile, EncodingCopyRect, EncodingRre, EncodingRaw,
-            EncodingDesktopSize, EncodingCursor
+            EncodingDesktopSize, EncodingCursor, EncodingClipboardUtf8
         };
 
         private readonly RfbClientOptions options;
@@ -220,6 +223,7 @@ namespace GoVnc
 
         private volatile bool closing;
         private volatile bool connected;
+        private volatile bool utf8ClipboardSupported;
 
         private string desktopName = "";
         private string lastEncoding = "";
@@ -298,6 +302,7 @@ namespace GoVnc
         public void Connect()
         {
             if (closing) throw new VncConnectException("Connection cancelled.");
+            utf8ClipboardSupported = false;
 
             TcpClient client = null;
             Stream networkStream;
@@ -1160,6 +1165,9 @@ namespace GoVnc
                     case EncodingCursor:
                         cursor = ReadCursor(x, y, w, h);
                         break;
+                    case EncodingClipboardUtf8:
+                        utf8ClipboardSupported = true;
+                        break;
                     case EncodingLastRect:
                         // Not advertised, but if a server sends it, it marks the end of the update.
                         i = rectangleCount;
@@ -1420,7 +1428,10 @@ namespace GoVnc
             uint length = reader.ReadU32();
             if (length > 16 * 1024 * 1024) throw new VncProtocolException("Server sent an oversized clipboard text.");
             byte[] data = reader.ReadBytes((int)length);
-            RaiseClipboardReceived(DecodeLatin1(data));
+            string text = utf8ClipboardSupported
+                ? Encoding.UTF8.GetString(data)
+                : DecodeLatin1(data);
+            RaiseClipboardReceived(text);
         }
 
         // ------------------------------------------------------------------
@@ -1526,16 +1537,17 @@ namespace GoVnc
 
         /// <summary>
         /// Sends ClientCutText (message type 6) to update the server-side clipboard.
-        /// RFB 3.x defines cut text as ISO-8859-1 with '\n' line endings; the caller
-        /// should normalize line endings and keep the text within MaxClipboardBytes.
-        /// Characters outside Latin-1 are replaced with '?' by the encoder.
+        /// Newer GoVNC servers negotiate UTF-8 via EncodingClipboardUtf8; older
+        /// RFB servers fall back to ISO-8859-1. Callers normalize line endings to
+        /// '\n' and keep the encoded text within MaxClipboardBytes.
         /// Returns false when not connected, when the text is too large, or on a send error.
         /// </summary>
         public bool SendClientCutText(string text)
         {
             if (!IsConnected) return false;
             if (text == null) text = "";
-            byte[] data = Encoding.GetEncoding(28591).GetBytes(text);
+            Encoding encoding = utf8ClipboardSupported ? Encoding.UTF8 : Encoding.GetEncoding(28591);
+            byte[] data = encoding.GetBytes(text);
             if (data.Length > MaxClipboardBytes) return false;
 
             byte[] message = new byte[8 + data.Length];
