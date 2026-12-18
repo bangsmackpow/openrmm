@@ -40,9 +40,22 @@ type Result struct {
 	Error    string
 }
 
-type Executor struct{}
+type Executor struct {
+	agentPath   string
+	stateDir    string
+	serviceMode bool
+}
 
 func New() *Executor { return &Executor{} }
+
+// ConfigureAgentContext exposes the running agent's executable path, state
+// directory, and service mode to scripts through environment variables so
+// maintenance runbooks (such as Update RMM agent) can invoke the installed CLI.
+func (e *Executor) ConfigureAgentContext(agentPath, stateDir string, serviceMode bool) {
+	e.agentPath = agentPath
+	e.stateDir = stateDir
+	e.serviceMode = serviceMode
+}
 
 // DetectCapabilities probes which script engines are installed. This is best-effort:
 // missing engines are reported as empty strings.
@@ -114,12 +127,24 @@ func (e *Executor) Run(parent context.Context, job protocol.Job, hooks Hooks) Re
 	if engine.Kind == "powershell" && runtime.GOOS == "windows" {
 		baseEnv = winenv.ForWindowsPowerShell(baseEnv)
 	}
-	cmd.Env = append(baseEnv,
-		"RMM_JOB_ID="+job.ID,
-		"RMM_DEVICE_ID="+job.DeviceID,
-		"RMM_TENANT_ID="+job.TenantID,
-		"RMM_SCRIPT_ENGINE="+engine.Kind,
-	)
+	jobEnv := []string{
+		"RMM_JOB_ID=" + job.ID,
+		"RMM_DEVICE_ID=" + job.DeviceID,
+		"RMM_TENANT_ID=" + job.TenantID,
+		"RMM_SCRIPT_ENGINE=" + engine.Kind,
+	}
+	if e.agentPath != "" {
+		jobEnv = append(jobEnv, "RMM_AGENT_PATH="+e.agentPath)
+	}
+	if e.stateDir != "" {
+		jobEnv = append(jobEnv, "RMM_STATE_DIR="+e.stateDir)
+	}
+	serviceModeValue := "0"
+	if e.serviceMode {
+		serviceModeValue = "1"
+	}
+	jobEnv = append(jobEnv, "RMM_AGENT_SERVICE_MODE="+serviceModeValue)
+	cmd.Env = append(baseEnv, jobEnv...)
 	configureCommand(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

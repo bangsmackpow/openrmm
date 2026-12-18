@@ -23,8 +23,12 @@ const usageText = `rmm-agent — BuiltNetwork RMM endpoint agent
 Usage:
   rmm-agent enroll --server <url> --token <token> [--name <display name>] [--state-dir <dir>] [--force]
   rmm-agent run    [--server <url>] [--state-dir <dir>]
+  rmm-agent update [--state-dir <dir>] [--delay-seconds <n>]
   rmm-agent status [--state-dir <dir>]
   rmm-agent version
+
+"update" checks the server for a newer agent build, verifies and stages it, and
+restarts the installed OpenRMMAgent service after a short delay.
 
 On Windows, "run" starts as a console process when launched from a terminal and
 as the OpenRMMAgent Windows service when launched by the Service Control Manager.
@@ -44,6 +48,8 @@ func main() {
 		err = runEnroll(os.Args[2:])
 	case "run":
 		err = runAgent(os.Args[2:])
+	case "update":
+		err = runUpdate(os.Args[2:])
 	case "status":
 		err = runStatus(os.Args[2:])
 	case "apply-update":
@@ -142,6 +148,46 @@ func runAgent(args []string) error {
 	// Auto-update applies only to the installed Windows service; console runs
 	// (development, E2E) should not replace the local test binary.
 	return runDaemon(ctx, stateDir, *serverFlag, logger, false)
+}
+
+func runUpdate(args []string) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	stateDirFlag := fs.String("state-dir", "", "directory for agent identity")
+	delaySeconds := fs.Int("delay-seconds", 8, "seconds to wait before stopping the service")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	stateDir := state.ResolveStateDir(*stateDirFlag)
+	identity, err := state.Load(stateDir)
+	if err != nil {
+		return fmt.Errorf("load agent identity: %w", err)
+	}
+	delay := *delaySeconds
+	if delay < 0 {
+		delay = 0
+	}
+	if delay > 120 {
+		delay = 120
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	result, err := updater.New(identity.Server, agent.AgentVersion, stateDir, logger).CheckAndStageUpdate(ctx, delay)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Current version: %s\n", result.CurrentVersion)
+	fmt.Printf("Latest version:  %s\n", result.LatestVersion)
+	if !result.UpdateAvailable {
+		fmt.Println("Agent is already up to date.")
+		return nil
+	}
+	if result.Staged {
+		fmt.Printf("Staged agent %s (sha256 %s).\n", result.LatestVersion, result.SHA256)
+		fmt.Printf("OpenRMMAgent will restart in about %d seconds to finish the update.\n", delay)
+	}
+	return nil
 }
 
 func runStatus(args []string) error {

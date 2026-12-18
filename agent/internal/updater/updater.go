@@ -50,9 +50,19 @@ type Updater struct {
 	initialDelay  time.Duration
 
 	// Test seams.
-	executablePath string
-	applyFn        func(ctx context.Context, stagedPath, targetPath, stateDir string) error
-	verifyFn       func(ctx context.Context, stagedPath, expectedVersion string) error
+	executablePath  string
+	applyFn         func(ctx context.Context, stagedPath, targetPath, stateDir string) error
+	applyDetachedFn func(ctx context.Context, stagedPath, targetPath, stateDir string, delaySeconds int) error
+	verifyFn        func(ctx context.Context, stagedPath, expectedVersion string) error
+}
+
+// UpdateResult reports a one-shot update check triggered from the console.
+type UpdateResult struct {
+	CurrentVersion  string `json:"currentVersion"`
+	LatestVersion   string `json:"latestVersion"`
+	UpdateAvailable bool   `json:"updateAvailable"`
+	Staged          bool   `json:"staged"`
+	SHA256          string `json:"sha256,omitempty"`
 }
 
 func New(server, currentVersion, stateDir string, logger *slog.Logger) *Updater {
@@ -165,6 +175,77 @@ func (u *Updater) CheckAndApply(ctx context.Context, stop func()) (bool, error) 
 		stop()
 	}
 	return true, nil
+}
+
+// CheckAndStageUpdate performs a one-shot manifest check from a separate CLI
+// process. When a newer build is available it downloads, verifies, and stages
+// it, then launches the detached helper that waits (delaySeconds) and stops the
+// OpenRMMAgent service, swaps the binary, and starts the service again. It does
+// not cancel the caller, so the job that invoked it can report its result first.
+func (u *Updater) CheckAndStageUpdate(ctx context.Context, delaySeconds int) (UpdateResult, error) {
+	result := UpdateResult{CurrentVersion: u.currentVersion}
+	if u.server == "" {
+		return result, errors.New("updater: server URL is empty")
+	}
+	manifest, err := u.fetchManifest(ctx)
+	if err != nil {
+		return result, err
+	}
+	result.LatestVersion = manifest.Version
+	result.SHA256 = manifest.SHA256
+	if compareVersions(manifest.Version, u.currentVersion) <= 0 {
+		return result, nil
+	}
+	result.UpdateAvailable = true
+
+	target := u.executablePath
+	if target == "" {
+		exe, exeErr := os.Executable()
+		if exeErr != nil {
+			return result, fmt.Errorf("resolve executable path: %w", exeErr)
+		}
+		target = exe
+	}
+	if abs, absErr := filepath.Abs(target); absErr == nil {
+		target = abs
+	}
+	staged := filepath.Join(filepath.Dir(target), stagedFilename)
+
+	if err := u.downloadBinary(ctx, manifest, staged); err != nil {
+		return result, err
+	}
+	verify := u.verifyFn
+	if verify == nil {
+		verify = verifyStagedVersion
+	}
+	if err := verify(ctx, staged, manifest.Version); err != nil {
+		_ = os.Remove(staged)
+		return result, fmt.Errorf("verify downloaded agent version: %w", err)
+	}
+
+	apply := u.applyDetachedFn
+	if apply == nil {
+		apply = launchStandaloneUpdateHelper
+	}
+	if delaySeconds < 0 {
+		delaySeconds = 0
+	}
+	if delaySeconds > 120 {
+		delaySeconds = 120
+	}
+	if err := apply(ctx, staged, target, u.stateDir, delaySeconds); err != nil {
+		_ = os.Remove(staged)
+		return result, fmt.Errorf("launch update helper: %w", err)
+	}
+
+	u.logger.Info("agent update staged via update command",
+		"currentVersion", u.currentVersion,
+		"nextVersion", manifest.Version,
+		"sha256", manifest.SHA256,
+		"delaySeconds", delaySeconds,
+	)
+	result.Staged = true
+	return result, nil
 }
 
 func (u *Updater) fetchManifest(ctx context.Context) (Manifest, error) {

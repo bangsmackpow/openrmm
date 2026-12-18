@@ -179,6 +179,96 @@ func TestCheckAndApplyRejectsChecksumMismatch(t *testing.T) {
 	}
 }
 
+func TestCheckAndStageUpdateStagesAndLaunchesDetachedHelper(t *testing.T) {
+	newBinary := []byte("new-agent-binary")
+	sum := sha256.Sum256(newBinary)
+	manifestBody := `{"version":"0.10.0","sha256":"` + hex.EncodeToString(sum[:]) + `","size":` +
+		itoa(len(newBinary)) + `}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/download/rmm-agent.json":
+			_, _ = io.WriteString(w, manifestBody)
+		case "/download/rmm-agent.exe":
+			_, _ = w.Write(newBinary)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	targetDir := t.TempDir()
+	target := filepath.Join(targetDir, "rmm-agent.exe")
+	if err := os.WriteFile(target, []byte("old-agent"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	updater, stateDir := newTestUpdater(t, server.URL)
+	updater.executablePath = target
+	updater.verifyFn = func(context.Context, string, string) error { return nil }
+
+	var (
+		called      bool
+		gotStaged   string
+		gotTarget   string
+		gotStateDir string
+		gotDelay    int
+	)
+	updater.applyDetachedFn = func(_ context.Context, stagedPath, targetPath, sd string, delaySeconds int) error {
+		called = true
+		gotStaged = stagedPath
+		gotTarget = targetPath
+		gotStateDir = sd
+		gotDelay = delaySeconds
+		return nil
+	}
+
+	result, err := updater.CheckAndStageUpdate(context.Background(), 8)
+	if err != nil {
+		t.Fatalf("CheckAndStageUpdate: %v", err)
+	}
+	if !result.UpdateAvailable || !result.Staged || result.LatestVersion != "0.10.0" {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if result.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("unexpected sha256: %q", result.SHA256)
+	}
+	if !called || gotStaged != filepath.Join(targetDir, stagedFilename) || gotTarget != target || gotStateDir != stateDir || gotDelay != 8 {
+		t.Fatalf("unexpected detached helper args: called=%v staged=%q target=%q stateDir=%q delay=%d", called, gotStaged, gotTarget, gotStateDir, gotDelay)
+	}
+	stagedBytes, err := os.ReadFile(gotStaged)
+	if err != nil {
+		t.Fatalf("read staged file: %v", err)
+	}
+	if string(stagedBytes) != string(newBinary) {
+		t.Fatalf("staged content mismatch: %q", stagedBytes)
+	}
+}
+
+func TestCheckAndStageUpdateNoopWhenCurrent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/download/rmm-agent.json" {
+			_, _ = io.WriteString(w, `{"version":"0.5.0","sha256":"`+hex.EncodeToString(make([]byte, 32))+`"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	updater, _ := newTestUpdater(t, server.URL)
+	updater.executablePath = filepath.Join(t.TempDir(), "rmm-agent.exe")
+	called := false
+	updater.applyDetachedFn = func(context.Context, string, string, string, int) error {
+		called = true
+		return nil
+	}
+	result, err := updater.CheckAndStageUpdate(context.Background(), 8)
+	if err != nil {
+		t.Fatalf("CheckAndStageUpdate: %v", err)
+	}
+	if result.UpdateAvailable || result.Staged || result.LatestVersion != "0.5.0" || called {
+		t.Fatalf("unexpected no-op result: %+v called=%v", result, called)
+	}
+}
+
 func itoa(value int) string {
 	if value == 0 {
 		return "0"

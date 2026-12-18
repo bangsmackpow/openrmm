@@ -366,6 +366,50 @@ foreach ($key in @('HKLM\SAM', 'HKLM\SYSTEM', 'HKLM\SOFTWARE')) {
 }`,
   },
   {
+    id: "update-rmm-agent",
+    name: "Update RMM agent",
+    description:
+      "Checks the server for a newer agent build, downloads and SHA-256-verifies it, then swaps the installed binary and restarts OpenRMMAgent after a short delay (about 8 seconds). Any other job running on this endpoint may be interrupted.",
+    category: "maintenance",
+    engine: "auto",
+    timeoutSeconds: 180,
+    mutates: true,
+    script: String.raw`$ErrorActionPreference = 'Stop'
+$serviceName = 'OpenRMMAgent'
+$stateDir = if ($env:RMM_STATE_DIR) { $env:RMM_STATE_DIR } else { Join-Path $env:ProgramData 'OpenRMM' }
+$exe = $env:RMM_AGENT_PATH
+if ([string]::IsNullOrWhiteSpace($exe)) {
+    $imagePath = (Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$serviceName" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+    if ($imagePath -match '^\s*"([^"]+)"') {
+        $exe = $Matches[1]
+    } elseif ($imagePath) {
+        $exe = ($imagePath -split '\s+')[0]
+    } else {
+        $programFiles = $env:ProgramW6432
+        if ([string]::IsNullOrWhiteSpace($programFiles)) { $programFiles = $env:ProgramFiles }
+        $exe = Join-Path (Join-Path $programFiles 'OpenRMM') 'rmm-agent.exe'
+    }
+}
+if (-not (Test-Path -LiteralPath $exe)) {
+    throw "Installed rmm-agent.exe was not found at $exe. Reinstall the agent from the console."
+}
+if ($env:RMM_AGENT_SERVICE_MODE -ne '0' -and -not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
+    throw "The $serviceName Windows service is not installed. Reinstall the agent from the console first."
+}
+$installed = (& $exe version 2>&1 | Out-String).Trim()
+"Installed agent: $installed"
+$output = & $exe update --state-dir $stateDir --delay-seconds 8 2>&1
+$code = $LASTEXITCODE
+$output | ForEach-Object { "$_" }
+if ($code -ne 0) {
+    if (($output | Out-String) -match 'unknown command') {
+        throw 'This endpoint agent is older than 0.10.0 and does not include the update command yet. Wait for the automatic 6-hour update poll or reinstall the agent, then retry.'
+    }
+    throw "rmm-agent update exited with code $code."
+}
+"The update check finished. If a newer agent build was staged, $serviceName restarts in about 8 seconds and reconnects with the new version."`,
+  },
+  {
     id: "spooler-clear-restart",
     name: "Clear print queue and restart Spooler",
     description: "Stops the Print Spooler, deletes queued jobs, and starts the service again.",

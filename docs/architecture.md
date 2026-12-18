@@ -209,6 +209,10 @@ GoVNC is vendored under `govnc/` (MIT, originally a portable WinForms .NET Frame
 
 Integration direction: keep the screen-sharing data plane separate from the command gateway. Share RMM device identity/enrollment, RBAC, session tickets, and audit. Do not route remote-desktop media through the command Gateway DO. Decide later whether it ships as a companion service or a module inside the OpenRMM agent.
 
+## Agent self-update command and built-in runbook
+
+Agent 0.10.0 adds `rmm-agent update [--state-dir <dir>] [--delay-seconds <n>]` and the built-in **Update RMM agent** maintenance script. The command loads `identity.json`, fetches `/download/rmm-agent.json` with `Cache-Control: no-cache`, exits 0 when already current, or downloads and SHA-256/version-verifies `rmm-agent.update.exe`, then spawns the staged binary as a detached `apply-update` helper. In one-shot mode the helper waits for the CLI process to exit, delays ~8 seconds (so the invoking console job can finish and report its result), stops `OpenRMMAgent`, swaps `rmm-agent.exe` (keeping `.old` backup), starts the service, and rolls back/restarts the old binary if the new service fails to start. The existing service auto-update path is unchanged (it stops itself and uses the helper without `--stop-service`/`--delay-seconds`). Job scripts receive `RMM_AGENT_PATH`, `RMM_STATE_DIR`, and `RMM_AGENT_SERVICE_MODE` environment variables from the agent so the runbook can locate the binary/state dir and skip the service check in console/E2E mode.
+
 ## Future split (own infrastructure / microservices)
 
 When the product outgrows one Worker, natural boundaries are: auth/tenancy, devices/presence, command gateway, scripts/schedules, software catalog/reconciler, telemetry/alerting, notifications, audit. The Go agent speaks a versioned JSON WebSocket protocol independent of Cloudflare, so the gateway can be replaced by a self-hosted Go/container service; D1 can move to Postgres behind repositories; R2 is S3-compatible. Do not split until scaling or compliance forces it.

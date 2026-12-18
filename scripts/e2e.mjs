@@ -292,6 +292,16 @@ async function main() {
     });
     console.log("   Built-in System summary script ran successfully.");
 
+    await page.locator("#script-library").selectOption("update-rmm-agent");
+    await page.getByRole("button", { name: "Run script" }).click();
+    await page.getByRole("button", { name: "Run anyway" }).click();
+    await waitUntil(async () => (await scriptOutput.innerText()).includes("Agent is already up to date."), {
+      timeout: 30_000,
+      label: "built-in Update RMM agent script output",
+    });
+    console.log("   Built-in Update RMM agent script ran and confirmed the agent is current.");
+    await page.locator("#script-library").selectOption("system-summary");
+
     const cancelScript = `Write-Output "cancel-test-${suffix}"; Start-Sleep -Seconds 120; Write-Output "should-not-finish"`;
     await page.locator("#script-editor").fill(cancelScript);
     await page.getByRole("button", { name: "Run script" }).click();

@@ -32,6 +32,7 @@ describe("built-in scripts", () => {
       "dism-restore-health",
       "spooler-restart",
       "spooler-clear-restart",
+      "update-rmm-agent",
     ]) {
       expect(ids.has(id)).toBe(true);
     }

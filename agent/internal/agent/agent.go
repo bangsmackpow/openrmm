@@ -26,7 +26,7 @@ import (
 	"builtnetwork.com/rmm/agent/internal/terminal"
 )
 
-const AgentVersion = "0.9.0"
+const AgentVersion = "0.10.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -74,6 +74,11 @@ func NewClient(identity state.Identity, stateDir string, serviceMode bool, logge
 		logger:       logger.With("deviceId", identity.DeviceID),
 		seen:         make(map[string]time.Time),
 		activeJobs:   make(map[string]context.CancelFunc),
+	}
+	if exe, err := os.Executable(); err == nil {
+		client.executor.ConfigureAgentContext(exe, stateDir, serviceMode)
+	} else {
+		client.executor.ConfigureAgentContext("", stateDir, serviceMode)
 	}
 	client.software = software.New(client.send, logger.With("component", "software"))
 	client.telemetry = telemetry.New(identity, logger.With("component", "telemetry"))

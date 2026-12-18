@@ -79,6 +79,51 @@ func launchApplyHelper(ctx context.Context, stagedPath, targetPath, stateDir str
 	return nil
 }
 
+// launchStandaloneUpdateHelper starts the staged agent binary as a detached
+// helper for the one-shot `rmm-agent update` command. The helper waits for the
+// one-shot process to exit, delays briefly (so the console job can report its
+// result), stops OpenRMMAgent, swaps the binary, and starts the service again.
+func launchStandaloneUpdateHelper(ctx context.Context, stagedPath, targetPath, stateDir string, delaySeconds int) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	manager, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("connect to service manager: %w", err)
+	}
+	defer manager.Disconnect()
+	service, err := manager.OpenService(applyHelperServiceName)
+	if err != nil {
+		return fmt.Errorf("open service %s (install the agent service first): %w", applyHelperServiceName, err)
+	}
+	_ = service.Close()
+
+	logPath := filepath.Join(stateDir, "update.log")
+	args := []string{
+		"apply-update",
+		"--wait-pid", fmt.Sprintf("%d", os.Getpid()),
+		"--target", targetPath,
+		"--staged", stagedPath,
+		"--service", applyHelperServiceName,
+		"--log", logPath,
+		"--stop-service",
+		"--delay-seconds", fmt.Sprintf("%d", delaySeconds),
+	}
+	cmd := exec.Command(stagedPath, args...)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow | createNewProcessGroup,
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
+}
+
 // RunApplyUpdate implements the hidden `apply-update` subcommand executed by
 // the staged helper binary. All arguments are treated as paths/literals from
 // the parent agent; no shell is involved.
@@ -90,6 +135,8 @@ func RunApplyUpdate(args []string) error {
 	staged := fs.String("staged", "", "staged executable path")
 	service := fs.String("service", "", "Windows service name to restart")
 	logPath := fs.String("log", "", "update log file")
+	stopService := fs.Bool("stop-service", false, "stop the service before swapping (one-shot update)")
+	delaySeconds := fs.Int("delay-seconds", 0, "seconds to wait before stopping the service")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -114,6 +161,21 @@ func RunApplyUpdate(args []string) error {
 	if err := waitForProcessExit(*waitPID, 120*time.Second); err != nil {
 		logLine("parent wait failed: %v", err)
 		return err
+	}
+	if *delaySeconds > 0 {
+		delay := *delaySeconds
+		if delay > 120 {
+			delay = 120
+		}
+		logLine("delaying service stop/swap by %d seconds", delay)
+		time.Sleep(time.Duration(delay) * time.Second)
+	}
+	if *stopService && *service != "" {
+		logLine("stopping service %s before swap", *service)
+		if err := stopServiceAndWait(*service, 30*time.Second); err != nil {
+			logLine("stop service failed: %v", err)
+			return err
+		}
 	}
 	logLine("swapping %s -> %s", *staged, *target)
 	if err := swapExecutable(*staged, *target); err != nil {
@@ -188,6 +250,46 @@ func swapExecutable(stagedPath, targetPath string) error {
 		return fmt.Errorf("move staged executable into place: %w", err)
 	}
 	return nil
+}
+
+func stopServiceAndWait(name string, timeout time.Duration) error {
+	manager, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("connect to service manager: %w", err)
+	}
+	defer manager.Disconnect()
+	service, err := manager.OpenService(name)
+	if err != nil {
+		return fmt.Errorf("open service %s: %w", name, err)
+	}
+	defer service.Close()
+
+	status, err := service.Query()
+	if err != nil {
+		return fmt.Errorf("query service %s: %w", name, err)
+	}
+	if status.State == svc.Stopped {
+		return nil
+	}
+	if _, err := service.Control(svc.Stop); err != nil {
+		status, queryErr := service.Query()
+		if queryErr != nil || (status.State != svc.StopPending && status.State != svc.Stopped) {
+			return fmt.Errorf("stop service %s: %w", name, err)
+		}
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		status, queryErr := service.Query()
+		if queryErr == nil && status.State == svc.Stopped {
+			// Let SCM finish releasing the old executable before swapping it.
+			time.Sleep(500 * time.Millisecond)
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("service %s did not stop within %s", name, timeout)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 }
 
 func startAndWaitService(name string, timeout time.Duration) error {
