@@ -25,10 +25,13 @@ const (
 type Identity struct {
 	Server       string `json:"server"`
 	DeviceID     string `json:"deviceId"`
-	DeviceSecret string `json:"deviceSecret"`
-	TenantID     string `json:"tenantId"`
-	Name         string `json:"name"`
-	EnrolledAt   string `json:"enrolledAt"`
+	DeviceSecret string `json:"deviceSecret,omitempty"`
+	// ProtectedSecret holds the device credential encrypted with Windows DPAPI
+	// (current service account scope). Legacy plaintext files are migrated on load.
+	ProtectedSecret string `json:"deviceSecretProtected,omitempty"`
+	TenantID        string `json:"tenantId"`
+	Name            string `json:"name"`
+	EnrolledAt      string `json:"enrolledAt"`
 }
 
 func DefaultStateDir() string {
@@ -59,13 +62,29 @@ func IdentityPath(dir string) string {
 }
 
 func Save(dir string, identity Identity) error {
-	if identity.DeviceID == "" || identity.DeviceSecret == "" || identity.Server == "" {
+	if identity.DeviceID == "" || identity.Server == "" {
+		return errors.New("refusing to save incomplete identity")
+	}
+	if identity.DeviceSecret == "" && identity.ProtectedSecret == "" {
 		return errors.New("refusing to save incomplete identity")
 	}
 	if err := os.MkdirAll(dir, dirPermissions); err != nil {
 		return fmt.Errorf("create state directory: %w", err)
 	}
-	data, err := json.MarshalIndent(identity, "", "  ")
+	stored := identity
+	if dpapiAvailable() && stored.DeviceSecret != "" {
+		protected, err := protectDeviceSecret(stored.DeviceSecret)
+		if err != nil {
+			return fmt.Errorf("protect device secret with DPAPI: %w", err)
+		}
+		stored.ProtectedSecret = protected
+		stored.DeviceSecret = ""
+	} else if stored.ProtectedSecret != "" {
+		// Re-saving an already-protected identity (without loading it) keeps the
+		// protected value instead of writing an incomplete record.
+		stored.DeviceSecret = ""
+	}
+	data, err := json.MarshalIndent(stored, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -91,8 +110,27 @@ func Load(dir string) (Identity, error) {
 	if err := json.Unmarshal(data, &identity); err != nil {
 		return Identity{}, fmt.Errorf("parse identity: %w", err)
 	}
+	wasProtected := false
+	if identity.ProtectedSecret != "" {
+		if !dpapiAvailable() {
+			return Identity{}, fmt.Errorf("identity at %s uses Windows DPAPI protection; load it on Windows", path)
+		}
+		secret, err := unprotectDeviceSecret(identity.ProtectedSecret)
+		if err != nil {
+			return Identity{}, fmt.Errorf("unprotect device secret: %w", err)
+		}
+		identity.DeviceSecret = secret
+		identity.ProtectedSecret = ""
+		wasProtected = true
+	}
 	if identity.DeviceID == "" || identity.DeviceSecret == "" || identity.Server == "" {
 		return Identity{}, fmt.Errorf("identity at %s is incomplete; enroll again", path)
+	}
+	if dpapiAvailable() && !wasProtected {
+		// Transparently migrate pre-DPAPI plaintext identities in place.
+		if err := Save(dir, identity); err != nil {
+			return Identity{}, fmt.Errorf("migrate identity to DPAPI: %w", err)
+		}
 	}
 	return identity, nil
 }

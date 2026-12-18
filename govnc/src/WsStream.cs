@@ -46,10 +46,40 @@ namespace GoVnc
             this.socket = socket;
         }
 
+        public static string StripFragment(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return "";
+            int fragment = url.IndexOf('#');
+            return fragment >= 0 ? url.Substring(0, fragment) : url;
+        }
+
+        public static string GetFragmentParam(string url, string name)
+        {
+            if (string.IsNullOrEmpty(url)) return "";
+            int fragment = url.IndexOf('#');
+            if (fragment < 0 || fragment == url.Length - 1) return "";
+            string raw = url.Substring(fragment + 1);
+            foreach (string pair in raw.Split('&'))
+            {
+                if (pair.Length == 0) continue;
+                int eq = pair.IndexOf('=');
+                string key = eq >= 0 ? pair.Substring(0, eq) : pair;
+                string value = eq >= 0 ? pair.Substring(eq + 1) : "";
+                if (string.Equals(Uri.UnescapeDataString(key), name, StringComparison.OrdinalIgnoreCase))
+                    return Uri.UnescapeDataString(value);
+            }
+            return "";
+        }
+
         public static WebSocketStream Connect(string url, string bearerToken, int timeoutMs)
         {
+            string cleanUrl = StripFragment(url ?? "");
+            if (string.IsNullOrEmpty(bearerToken))
+            {
+                bearerToken = GetFragmentParam(url ?? "", "ticket");
+            }
             Uri uri;
-            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) ||
+            if (!Uri.TryCreate(cleanUrl, UriKind.Absolute, out uri) ||
                 (uri.Scheme != "ws" && uri.Scheme != "wss"))
             {
                 throw new ArgumentException("Relay URL must start with ws:// or wss://.", "url");

@@ -1,0 +1,1 @@
+ALTER TABLE `remote_sessions` ADD `tls_fingerprint` text;

@@ -34,7 +34,10 @@ export function useGatewayEvents(onEvent: (event: GatewayEvent) => void): { conn
         // production, localhost in dev) so zone security rules cannot interrupt it.
         const base = new URL(realtimeOrigin || window.location.origin, window.location.origin);
         const scheme = base.protocol === "https:" ? "wss" : "ws";
-        const ws = new WebSocket(`${scheme}://${base.host}/realtime/connect?ticket=${encodeURIComponent(ticket)}`);
+        const ws = new WebSocket(`${scheme}://${base.host}/realtime/connect`, [
+          "rmm.v1",
+          `rmm.ticket.${ticket}`,
+        ]);
         socket = ws;
 
         ws.onopen = () => {

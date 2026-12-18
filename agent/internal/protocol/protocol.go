@@ -27,6 +27,7 @@ type JobMessage struct {
 	Type            string `json:"type"`
 	ProtocolVersion int    `json:"protocolVersion"`
 	Job             Job    `json:"job"`
+	Signature       string `json:"signature,omitempty"`
 }
 
 type Capabilities struct {
@@ -180,10 +181,11 @@ type RemoteSessionMessage struct {
 }
 
 type RemoteSessionStatusMessage struct {
-	Type      string `json:"type"`
-	SessionID string `json:"sessionId"`
-	Status    string `json:"status"`
-	Message   string `json:"message,omitempty"`
+	Type        string `json:"type"`
+	SessionID   string `json:"sessionId"`
+	Status      string `json:"status"`
+	Message     string `json:"message,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // Terminal frames drive an interactive PowerShell/Bash shell over the control socket.

@@ -6,7 +6,8 @@ import * as schema from "#/db/schema";
 import { getAuth } from "#/lib/auth";
 import { getDb } from "#/lib/db";
 import { isoNow } from "#/server/gateway/shared";
-import { rowToJobView, type JobRow } from "#/server/gateway/shared";
+import type { JobRow } from "#/server/gateway/shared";
+import { decryptJobRow, sealText } from "#/server/security/data-crypto";
 import type { JobView } from "@rmm/protocol";
 
 export type AppRole = "owner" | "admin" | "member";
@@ -23,6 +24,18 @@ export interface AppContext {
   tenant: WorkspaceMembership | null;
   role: string | null;
   workspaces: WorkspaceMembership[];
+  platformAdmin: boolean;
+}
+
+export function isPlatformAdminEmail(email: string | null | undefined): boolean {
+  const configured = env.PLATFORM_ADMIN_EMAILS?.trim();
+  if (!configured || !email) return false;
+  const normalized = email.trim().toLowerCase();
+  return configured
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean)
+    .includes(normalized);
 }
 
 export function isAdminRole(role: string | null | undefined): boolean {
@@ -64,6 +77,7 @@ export async function getAppContext(): Promise<AppContext | null> {
     tenant: active,
     role: active?.role ?? null,
     workspaces,
+    platformAdmin: isPlatformAdminEmail(session.user.email),
   };
 }
 
@@ -90,6 +104,13 @@ export async function requireAdmin(): Promise<AdminContext> {
   return ctx as AdminContext;
 }
 
+export async function requirePlatformAdmin(): Promise<AppContext> {
+  const ctx = await getAppContext();
+  if (!ctx) throw new Error("You must sign in.");
+  if (!ctx.platformAdmin) throw new Error("Platform administrator permission is required.");
+  return ctx;
+}
+
 export async function writeAudit(input: {
   tenantId: string;
   actorUserId: string | null;
@@ -107,7 +128,8 @@ export async function writeAudit(input: {
       action: input.action,
       targetType: input.targetType ?? null,
       targetId: input.targetId ?? null,
-      metadataJson: input.metadata === undefined ? null : JSON.stringify(input.metadata),
+      metadataJson:
+        input.metadata === undefined ? null : await sealText(env, JSON.stringify(input.metadata)),
       createdAt: isoNow(),
     });
 }
@@ -116,7 +138,7 @@ export async function getTenantJob(tenantId: string, jobId: string): Promise<Job
   const row = await env.DB.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?")
     .bind(jobId, tenantId)
     .first<JobRow>();
-  return row ? rowToJobView(row) : null;
+  return row ? await decryptJobRow(env, row) : null;
 }
 
 export { eq };

@@ -11,13 +11,17 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AcceptInvitationRouteImport } from './routes/accept-invitation'
+import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppAdminRouteImport } from './routes/_app/admin'
 import { Route as AppDevicesRouteImport } from './routes/_app/devices'
 import { Route as AppMonitoringRouteImport } from './routes/_app/monitoring'
 import { Route as AppPatchesRouteImport } from './routes/_app/patches'
 import { Route as AppScriptsRouteImport } from './routes/_app/scripts'
+import { Route as AppSecurityRouteImport } from './routes/_app/security'
 import { Route as AppSoftwareRouteImport } from './routes/_app/software'
 import { Route as AppTeamRouteImport } from './routes/_app/team'
 import { Route as AppDevicesIndexRouteImport } from './routes/_app/devices.index'
@@ -33,9 +37,19 @@ const AcceptInvitationRoute = AcceptInvitationRouteImport.update({
   path: '/accept-invitation',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
+  id: '/forgot-password',
+  path: '/forgot-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ResetPasswordRoute = ResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SetupRoute = SetupRouteImport.update({
@@ -46,6 +60,11 @@ const SetupRoute = SetupRouteImport.update({
 const AppIndexRoute = AppIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppAdminRoute = AppAdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
   getParentRoute: () => AppRoute,
 } as any)
 const AppDevicesRoute = AppDevicesRouteImport.update({
@@ -66,6 +85,11 @@ const AppPatchesRoute = AppPatchesRouteImport.update({
 const AppScriptsRoute = AppScriptsRouteImport.update({
   id: '/scripts',
   path: '/scripts',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSecurityRoute = AppSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSoftwareRoute = AppSoftwareRouteImport.update({
@@ -97,12 +121,16 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/accept-invitation': typeof AcceptInvitationRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/setup': typeof SetupRoute
+  '/admin': typeof AppAdminRoute
   '/devices': typeof AppDevicesRouteWithChildren
   '/monitoring': typeof AppMonitoringRoute
   '/patches': typeof AppPatchesRoute
   '/scripts': typeof AppScriptsRoute
+  '/security': typeof AppSecurityRoute
   '/software': typeof AppSoftwareRoute
   '/team': typeof AppTeamRoute
   '/devices/$deviceId': typeof AppDevicesDeviceIdRoute
@@ -111,11 +139,15 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/accept-invitation': typeof AcceptInvitationRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/setup': typeof SetupRoute
+  '/admin': typeof AppAdminRoute
   '/monitoring': typeof AppMonitoringRoute
   '/patches': typeof AppPatchesRoute
   '/scripts': typeof AppScriptsRoute
+  '/security': typeof AppSecurityRoute
   '/software': typeof AppSoftwareRoute
   '/team': typeof AppTeamRoute
   '/': typeof AppIndexRoute
@@ -127,12 +159,16 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/accept-invitation': typeof AcceptInvitationRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/setup': typeof SetupRoute
+  '/_app/admin': typeof AppAdminRoute
   '/_app/devices': typeof AppDevicesRouteWithChildren
   '/_app/monitoring': typeof AppMonitoringRoute
   '/_app/patches': typeof AppPatchesRoute
   '/_app/scripts': typeof AppScriptsRoute
+  '/_app/security': typeof AppSecurityRoute
   '/_app/software': typeof AppSoftwareRoute
   '/_app/team': typeof AppTeamRoute
   '/_app/': typeof AppIndexRoute
@@ -145,12 +181,16 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/accept-invitation'
+    | '/forgot-password'
     | '/login'
+    | '/reset-password'
     | '/setup'
+    | '/admin'
     | '/devices'
     | '/monitoring'
     | '/patches'
     | '/scripts'
+    | '/security'
     | '/software'
     | '/team'
     | '/devices/$deviceId'
@@ -159,11 +199,15 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/accept-invitation'
+    | '/forgot-password'
     | '/login'
+    | '/reset-password'
     | '/setup'
+    | '/admin'
     | '/monitoring'
     | '/patches'
     | '/scripts'
+    | '/security'
     | '/software'
     | '/team'
     | '/'
@@ -174,12 +218,16 @@ export interface FileRouteTypes {
     | '__root__'
     | '/_app'
     | '/accept-invitation'
+    | '/forgot-password'
     | '/login'
+    | '/reset-password'
     | '/setup'
+    | '/_app/admin'
     | '/_app/devices'
     | '/_app/monitoring'
     | '/_app/patches'
     | '/_app/scripts'
+    | '/_app/security'
     | '/_app/software'
     | '/_app/team'
     | '/_app/'
@@ -191,7 +239,9 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   AcceptInvitationRoute: typeof AcceptInvitationRoute
+  ForgotPasswordRoute: typeof ForgotPasswordRoute
   LoginRoute: typeof LoginRoute
+  ResetPasswordRoute: typeof ResetPasswordRoute
   SetupRoute: typeof SetupRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
@@ -212,11 +262,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AcceptInvitationRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/forgot-password': {
+      id: '/forgot-password'
+      path: '/forgot-password'
+      fullPath: '/forgot-password'
+      preLoaderRoute: typeof ForgotPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reset-password': {
+      id: '/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof ResetPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/setup': {
@@ -231,6 +295,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/admin': {
+      id: '/_app/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AppAdminRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/devices': {
@@ -259,6 +330,13 @@ declare module '@tanstack/react-router' {
       path: '/scripts'
       fullPath: '/scripts'
       preLoaderRoute: typeof AppScriptsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/security': {
+      id: '/_app/security'
+      path: '/security'
+      fullPath: '/security'
+      preLoaderRoute: typeof AppSecurityRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/software': {
@@ -314,20 +392,24 @@ const AppDevicesRouteWithChildren = AppDevicesRoute._addFileChildren(
 )
 
 interface AppRouteChildren {
+  AppAdminRoute: typeof AppAdminRoute
   AppDevicesRoute: typeof AppDevicesRouteWithChildren
   AppMonitoringRoute: typeof AppMonitoringRoute
   AppPatchesRoute: typeof AppPatchesRoute
   AppScriptsRoute: typeof AppScriptsRoute
+  AppSecurityRoute: typeof AppSecurityRoute
   AppSoftwareRoute: typeof AppSoftwareRoute
   AppTeamRoute: typeof AppTeamRoute
   AppIndexRoute: typeof AppIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppAdminRoute: AppAdminRoute,
   AppDevicesRoute: AppDevicesRouteWithChildren,
   AppMonitoringRoute: AppMonitoringRoute,
   AppPatchesRoute: AppPatchesRoute,
   AppScriptsRoute: AppScriptsRoute,
+  AppSecurityRoute: AppSecurityRoute,
   AppSoftwareRoute: AppSoftwareRoute,
   AppTeamRoute: AppTeamRoute,
   AppIndexRoute: AppIndexRoute,
@@ -338,7 +420,9 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   AcceptInvitationRoute: AcceptInvitationRoute,
+  ForgotPasswordRoute: ForgotPasswordRoute,
   LoginRoute: LoginRoute,
+  ResetPasswordRoute: ResetPasswordRoute,
   SetupRoute: SetupRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }

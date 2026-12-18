@@ -46,7 +46,10 @@ export class RemoteSession extends DurableObject<Env> {
     } else {
       await this.attachViewer(server, sessionId);
     }
-    return new Response(null, { status: 101, webSocket: client });
+    const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
+    const responseHeaders = new Headers();
+    if (protocol) responseHeaders.set("Sec-WebSocket-Protocol", protocol);
+    return new Response(null, { status: 101, webSocket: client, headers: responseHeaders });
   }
 
   private attachServer(socket: WebSocket, sessionId: string): void {

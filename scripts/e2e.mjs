@@ -3,6 +3,8 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Duplex } from "node:stream";
+import { connect as tlsConnect } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
@@ -70,24 +72,116 @@ function killTree(child) {
   }
 }
 
+class ExactStreamReader {
+  constructor(stream, onClose) {
+    this.stream = stream;
+    this.onClose = onClose;
+    this.buffer = Buffer.alloc(0);
+    this.waiters = [];
+    this.closedReason = null;
+    stream.on("data", (chunk) => {
+      this.buffer = Buffer.concat([this.buffer, Buffer.from(chunk)]);
+      this.pump();
+    });
+    stream.on("close", () => {
+      this.closedReason = this.closedReason ?? "TLS stream closed";
+      this.pump();
+    });
+    stream.on("error", (error) => {
+      this.closedReason = this.closedReason ?? error.message;
+      this.pump();
+    });
+  }
+
+  pump() {
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters[0];
+      if (this.buffer.length >= waiter.n) {
+        this.waiters.shift();
+        const out = this.buffer.subarray(0, waiter.n);
+        this.buffer = this.buffer.subarray(waiter.n);
+        clearTimeout(waiter.timer);
+        waiter.resolve(out);
+      } else if (this.closedReason !== null) {
+        this.waiters.shift();
+        clearTimeout(waiter.timer);
+        waiter.reject(new Error(this.closedReason));
+      } else {
+        break;
+      }
+    }
+  }
+
+  async readExact(n, timeout = 15000) {
+    if (this.buffer.length >= n) {
+      const out = this.buffer.subarray(0, n);
+      this.buffer = this.buffer.subarray(n);
+      return out;
+    }
+    if (this.closedReason !== null) throw new Error(this.closedReason);
+    return new Promise((resolve, reject) => {
+      const waiter = { n, resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        const index = this.waiters.indexOf(waiter);
+        if (index >= 0) this.waiters.splice(index, 1);
+        reject(new Error(`timed out reading ${n} bytes from TLS stream`));
+      }, timeout);
+      this.waiters.push(waiter);
+      this.pump();
+    });
+  }
+
+  write(data) {
+    this.stream.write(data);
+  }
+
+  close() {
+    try {
+      this.stream.destroy();
+    } catch {
+      // ignore
+    }
+    try {
+      this.onClose?.();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 class RelayReader {
   constructor(url) {
-    this.ws = new WebSocket(url);
+    const parsed = new URL(url);
+    const fragment = new URLSearchParams(parsed.hash.replace(/^#/, ""));
+    const ticket = fragment.get("ticket") ?? "";
+    this.expectedFingerprint = (fragment.get("fingerprint") ?? "").toLowerCase();
+    parsed.hash = "";
+    this.ws = new WebSocket(parsed.toString(), ["rmm.v1", `rmm.ticket.${ticket}`]);
     this.ws.binaryType = "arraybuffer";
     this.buffer = Buffer.alloc(0);
     this.waiters = [];
     this.closedReason = null;
+    this.tlsDuplex = null;
     this.opened = new Promise((resolve, reject) => {
       this.ws.addEventListener("open", () => resolve());
       this.ws.addEventListener("error", () => reject(new Error("viewer relay WebSocket error")));
     });
     this.ws.addEventListener("message", (event) => {
-      this.buffer = Buffer.concat([this.buffer, Buffer.from(event.data)]);
+      const data = Buffer.from(event.data);
+      if (this.tlsDuplex) {
+        this.tlsDuplex.push(data);
+        return;
+      }
+      this.buffer = Buffer.concat([this.buffer, data]);
       this.pump();
     });
     this.ws.addEventListener("close", (event) => {
-      this.closedReason = event.reason || "closed";
-      this.pump();
+      this.closedReason = this.closedReason ?? (event.reason || "closed");
+      if (this.tlsDuplex) {
+        this.tlsDuplex.push(null);
+      } else {
+        this.pump();
+      }
     });
   }
 
@@ -134,7 +228,55 @@ class RelayReader {
     this.ws.send(data);
   }
 
+  async startTls() {
+    const duplex = new Duplex({
+      read() {},
+      write: (chunk, _encoding, callback) => {
+        try {
+          this.ws.send(chunk);
+          callback();
+        } catch (error) {
+          callback(error);
+        }
+      },
+      destroy: (error, callback) => {
+        try {
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+        callback(error);
+      },
+    });
+    duplex.on("error", () => {});
+    this.tlsDuplex = duplex;
+    const tlsSocket = tlsConnect({
+      socket: duplex,
+      rejectUnauthorized: false,
+      minVersion: "TLSv1.2",
+      maxVersion: "TLSv1.2",
+    });
+    await new Promise((resolve, reject) => {
+      tlsSocket.once("secureConnect", resolve);
+      tlsSocket.once("error", reject);
+    });
+    const cert = tlsSocket.getPeerCertificate();
+    const presented = String(cert?.fingerprint256 ?? "").replace(/:/g, "").toLowerCase();
+    assert.ok(presented.length === 64, "expected the GoVNC server to present a TLS certificate");
+    if (this.expectedFingerprint) {
+      assert.equal(presented, this.expectedFingerprint, "viewer-pinned VeNCrypt TLS fingerprint mismatch");
+    }
+    return new ExactStreamReader(tlsSocket, () => this.close());
+  }
+
   close() {
+    if (this.tlsDuplex) {
+      try {
+        this.tlsDuplex.destroy();
+      } catch {
+        // ignore
+      }
+    }
     try {
       this.ws.close();
     } catch {
@@ -289,7 +431,7 @@ function setWindowsCursorPosition(x, y) {
 }
 
 async function runRfbSessionTest(relayUrl, suffix) {
-  const reader = new RelayReader(relayUrl);
+  let reader = new RelayReader(relayUrl);
   let originalClipboard = null;
   try {
     await reader.opened;
@@ -297,8 +439,21 @@ async function runRfbSessionTest(relayUrl, suffix) {
     reader.write(Buffer.from("RFB 003.008\n", "ascii"));
     const secTypes = await reader.readExact(2);
     assert.equal(secTypes[0], 1, "expected one security type");
-    assert.equal(secTypes[1], 1, "expected security type None");
-    reader.write(Buffer.from([1]));
+    assert.equal(secTypes[1], 19, "expected VeNCrypt security type");
+    reader.write(Buffer.from([19]));
+
+    const vencryptVersion = await reader.readExact(2);
+    assert.deepEqual([...vencryptVersion], [0, 2], "expected VeNCrypt 0.2");
+    reader.write(Buffer.from([0, 2]));
+    assert.equal((await reader.readExact(1))[0], 0, "expected VeNCrypt version ack");
+    assert.equal((await reader.readExact(1))[0], 1, "expected one VeNCrypt subtype");
+    assert.equal((await reader.readExact(4)).readUInt32BE(0), 260, "expected X509None (260)");
+    const subtypeChoice = Buffer.alloc(4);
+    subtypeChoice.writeUInt32BE(260, 0);
+    reader.write(subtypeChoice);
+    assert.equal((await reader.readExact(1))[0], 1, "expected VeNCrypt TLS ack");
+
+    reader = await reader.startTls();
     assert.equal((await reader.readExact(4)).readUInt32BE(0), 0, "security result should be OK");
     reader.write(Buffer.from([1])); // ClientInit shared
 

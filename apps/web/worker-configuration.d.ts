@@ -11,6 +11,10 @@ interface __BaseEnv_Env {
 	AGENT_ORIGIN: string;
 	ALERT_EMAIL_FROM: string;
 	ALERT_EMAIL_TO: string;
+	AUTH_EMAIL_FROM?: string;
+	PLATFORM_ADMIN_EMAILS?: string;
+	DATA_ENCRYPTION_KEY?: string;
+	JOB_SIGNING_PRIVATE_KEY?: string;
 	GATEWAY: DurableObjectNamespace<import("./src/server").Gateway>;
 	REMOTE_SESSION: DurableObjectNamespace<import("./src/server").RemoteSession>;
 }
@@ -26,7 +30,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "BETTER_AUTH_SECRET" | "REALTIME_TICKET_SECRET" | "BETTER_AUTH_URL" | "AGENT_ORIGIN" | "ALERT_EMAIL_FROM" | "ALERT_EMAIL_TO">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "BETTER_AUTH_SECRET" | "REALTIME_TICKET_SECRET" | "BETTER_AUTH_URL" | "AGENT_ORIGIN" | "ALERT_EMAIL_FROM" | "ALERT_EMAIL_TO" | "AUTH_EMAIL_FROM" | "PLATFORM_ADMIN_EMAILS" | "DATA_ENCRYPTION_KEY" | "JOB_SIGNING_PRIVATE_KEY">> {}
 }
 declare module "*.txt" {
 	const value: string;

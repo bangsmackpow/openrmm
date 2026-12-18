@@ -92,11 +92,16 @@ function AcceptInvitationPage() {
     try {
       const result =
         mode === "signup"
-          ? await authClient.signUp.email({
-              name: name.trim(),
-              email: invitation.email,
-              password,
-            })
+          ? await authClient.signUp.email(
+              {
+                name: name.trim(),
+                email: invitation.email,
+                password,
+              },
+              {
+                headers: { "x-invite-id": invitation.id },
+              },
+            )
           : await authClient.signIn.email({
               email: invitation.email,
               password,

@@ -163,6 +163,8 @@ export const remoteSessionStatusMessageSchema = z.object({
   sessionId: z.string().min(1),
   status: z.enum(["started", "failed"]),
   message: z.string().max(500).optional(),
+  /** SHA-256 fingerprint of the session's ephemeral VeNCrypt TLS certificate. */
+  fingerprint: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
 });
 export type RemoteSessionStatusMessage = z.infer<typeof remoteSessionStatusMessageSchema>;
 

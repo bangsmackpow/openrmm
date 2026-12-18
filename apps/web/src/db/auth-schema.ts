@@ -135,3 +135,17 @@ export const twoFactor = sqliteTable(
   },
   (table) => [index("two_factor_user_id_idx").on(table.userId)],
 );
+
+/**
+ * Durable rate-limit / lockout buckets. Better Auth uses this table when
+ * `rateLimit.storage = "database"` (keys `ip|path`); application endpoints use
+ * namespaced keys such as `rmm:enroll:...` and `rmm:login-fail:...`.
+ */
+export const rateLimit = sqliteTable("rate_limit", {
+  // Better Auth's schema drift checker expects an `id` column on every model,
+  // even though the database rate limiter keys rows by `key` and never writes it.
+  id: text("id"),
+  key: text("key").primaryKey(),
+  count: integer("count").notNull(),
+  lastRequest: integer("last_request").notNull(),
+});

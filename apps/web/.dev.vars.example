@@ -18,3 +18,21 @@ AGENT_ORIGIN=http://localhost:3000
 # shown in Monitoring with notify_error set; local dev simulates delivery.
 # ALERT_EMAIL_FROM=OpenRMM Alerts <alerts@rmm.builtnetworks.com>
 # ALERT_EMAIL_TO=support@builtnetworks.com
+
+# Transactional auth email (password reset, email verification) also uses the
+# EMAIL binding. Falls back to ALERT_EMAIL_FROM when omitted.
+# AUTH_EMAIL_FROM=OpenRMM <no-reply@rmm.builtnetworks.com>
+
+# Comma-separated emails allowed to use the platform /admin tenant manager.
+PLATFORM_ADMIN_EMAILS=you@example.com
+
+# Application-level AES-256-GCM key for job scripts and command output stored
+# in D1/R2. Use a 32-byte random value (base64 or any long random string).
+# Changing this key makes previously sealed job text unreadable.
+DATA_ENCRYPTION_KEY=replace-with-a-random-32-byte-key
+
+# Ed25519 seed (base64 32 bytes) used to sign pushed PowerShell jobs. Its
+# public key is embedded in the agent at agent/internal/signing/signing.go.
+# Release scripts also read this via RMM_SIGNING_PRIVATE_KEY or
+# .local/artifact-signing.key to sign update manifests.
+JOB_SIGNING_PRIVATE_KEY=replace-with-the-same-signing-key-seed

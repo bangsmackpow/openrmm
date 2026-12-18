@@ -20,13 +20,14 @@ import (
 	"builtnetwork.com/rmm/agent/internal/patch"
 	"builtnetwork.com/rmm/agent/internal/protocol"
 	"builtnetwork.com/rmm/agent/internal/remote"
+	"builtnetwork.com/rmm/agent/internal/signing"
 	"builtnetwork.com/rmm/agent/internal/software"
 	"builtnetwork.com/rmm/agent/internal/state"
 	"builtnetwork.com/rmm/agent/internal/telemetry"
 	"builtnetwork.com/rmm/agent/internal/terminal"
 )
 
-const AgentVersion = "0.10.3"
+const AgentVersion = "0.11.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -83,12 +84,13 @@ func NewClient(identity state.Identity, stateDir string, serviceMode bool, logge
 	client.software = software.New(client.send, logger.With("component", "software"))
 	client.telemetry = telemetry.New(identity, logger.With("component", "telemetry"))
 	client.remote = remote.New(identity, stateDir, serviceMode, logger.With("component", "remote"),
-		func(status, sessionID, message string) {
+		func(status, sessionID, message, fingerprint string) {
 			client.send(protocol.RemoteSessionStatusMessage{
-				Type:      "remote_session_status",
-				SessionID: sessionID,
-				Status:    status,
-				Message:   message,
+				Type:        "remote_session_status",
+				SessionID:   sessionID,
+				Status:      status,
+				Message:     message,
+				Fingerprint: fingerprint,
 			}, false)
 		})
 	client.terminal = terminal.New(logger.With("component", "terminal"), terminal.Hooks{
@@ -257,6 +259,10 @@ func (c *Client) runConnection(ctx context.Context) error {
 			}
 			if msg.ProtocolVersion != protocol.Version {
 				c.logger.Warn("ignoring job with unsupported protocol version", "version", msg.ProtocolVersion)
+				continue
+			}
+			if err := signing.Verify(signing.JobPayload(msg.Job), msg.Signature); err != nil {
+				c.logger.Warn("ignoring job with invalid or missing signature", "jobId", msg.Job.ID, "error", err)
 				continue
 			}
 			c.handleJob(sessionCtx, msg.Job)

@@ -11,6 +11,16 @@ import {
   writeAudit,
   type WorkspaceMembership,
 } from "#/server/authz";
+import { sendWorkspaceInvitationEmail } from "#/server/security/email";
+import { clientIp, consumeRateLimit, hashedRateLimitKey } from "#/server/security/rate-limit";
+
+async function checkLimit(headers: Headers, scope: string, identifier: string, windowSeconds: number, max: number) {
+  const key = await hashedRateLimitKey(scope, `${clientIp(headers)}|${identifier}`);
+  const decision = await consumeRateLimit(env, key, { windowSeconds, max });
+  if (!decision.allowed) {
+    throw new Error(`Too many requests. Try again in ${decision.retryAfterSeconds} seconds.`);
+  }
+}
 
 export interface TeamMemberView {
   id: string;
@@ -145,21 +155,42 @@ export const inviteMemberFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => inviteSchema.parse(data))
   .handler(async ({ data }) => {
     const ctx = await requireAdmin();
+    await checkLimit(requestHeaders(), "invite-create", ctx.tenant.id, 60 * 60, 50);
     const email = data.email.toLowerCase();
     const invitation = await getAuth().api.createInvitation({
       body: { email, role: data.role, organizationId: ctx.tenant.id },
       headers: requestHeaders(),
     });
     if (!invitation) throw new Error("Could not create invitation.");
+    const baseUrl = (env.BETTER_AUTH_URL ?? "").trim().replace(/\/+$/, "");
+    const inviteUrl = baseUrl ? `${baseUrl}/accept-invitation?id=${encodeURIComponent(invitation.id)}` : "";
+    const emailResult = inviteUrl
+      ? await sendWorkspaceInvitationEmail(env, {
+          to: email,
+          workspaceName: ctx.tenant.name,
+          role: data.role,
+          inviterName: ctx.user.name || ctx.user.email,
+          url: inviteUrl,
+        })
+      : { sent: false, error: "BETTER_AUTH_URL is not configured." };
     await writeAudit({
       tenantId: ctx.tenant.id,
       actorUserId: ctx.user.id,
       action: "member.invited",
       targetType: "invitation",
       targetId: invitation.id,
-      metadata: { email, role: data.role, expiresAt: asIso(invitation.expiresAt) },
+      metadata: {
+        email,
+        role: data.role,
+        expiresAt: asIso(invitation.expiresAt),
+        emailSent: emailResult.sent,
+      },
     });
-    return toInvitationView(invitation);
+    return {
+      ...toInvitationView(invitation),
+      emailSent: emailResult.sent,
+      ...(emailResult.sent ? {} : { emailError: emailResult.error ?? "Email delivery is not configured." }),
+    };
   });
 
 export const revokeInvitationFn = createServerFn({ method: "POST" })
@@ -225,6 +256,8 @@ export const removeMemberFn = createServerFn({ method: "POST" })
 export const getInvitationPageFn = createServerFn({ method: "GET" })
   .validator((data: unknown) => z.object({ invitationId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
+    const headers = requestHeaders();
+    await checkLimit(headers, "invite-page", data.invitationId, 60, 60);
     const row = await env.DB.prepare(
       `SELECT i.id, i.email, i.role, i.status, i.expires_at, i.organization_id,
               o.name AS organization_name, u.email AS inviter_email
@@ -269,6 +302,7 @@ export const acceptInvitationFn = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const session = await getOptionalSession();
     if (!session) throw new Error("Sign in first.");
+    await checkLimit(requestHeaders(), "invite-accept", `${session.user.id}|${data.invitationId}`, 60 * 60, 30);
     const row = await env.DB.prepare(
       `SELECT i.id, i.email, i.role, i.status, i.expires_at, i.organization_id,
               o.name AS organization_name

@@ -64,6 +64,27 @@
       "when": 1797605414557,
       "tag": "0008_patch_management",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797629621827,
+      "tag": "0009_narrow_starfox",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797630190468,
+      "tag": "0010_wise_hedge_knight",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797630746393,
+      "tag": "0011_silent_black_bird",
+      "breakpoints": true
     }
   ]
 }

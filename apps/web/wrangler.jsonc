@@ -13,7 +13,8 @@
     }
   ],
   "vars": {
-    "AGENT_ORIGIN": "https://openrmm.curtislamasters.workers.dev"
+    "AGENT_ORIGIN": "https://openrmm.curtislamasters.workers.dev",
+    "PLATFORM_ADMIN_EMAILS": "curtis@builtnetworks.com"
   },
   "triggers": {
     "crons": ["* * * * *", "23 */6 * * *"]

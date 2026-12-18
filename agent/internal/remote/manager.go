@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetwork.com/rmm/agent/internal/signing"
 	"builtnetwork.com/rmm/agent/internal/state"
 )
 
@@ -40,8 +41,9 @@ const (
 var sha256Pattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 type govncManifest struct {
-	Version string `json:"version"`
-	Server  struct {
+	Version   string `json:"version"`
+	Signature string `json:"signature"`
+	Server    struct {
 		File   string `json:"file"`
 		SHA256 string `json:"sha256"`
 		Size   int64  `json:"size"`
@@ -54,7 +56,7 @@ type Manager struct {
 	serviceMode bool
 	logger      *slog.Logger
 	client      *http.Client
-	onStatus    func(status, sessionID, message string)
+	onStatus    func(status, sessionID, message, fingerprint string)
 
 	mu       sync.Mutex
 	active   context.CancelFunc
@@ -66,7 +68,7 @@ func New(
 	stateDir string,
 	serviceMode bool,
 	logger *slog.Logger,
-	onStatus func(status, sessionID, message string),
+	onStatus func(status, sessionID, message, fingerprint string),
 ) *Manager {
 	if logger == nil {
 		logger = slog.Default()
@@ -94,7 +96,7 @@ func (m *Manager) Start(parent context.Context, session protocol.RemoteSessionSt
 	if err != nil {
 		m.logger.Warn("remote session has invalid expiry", "sessionId", session.ID, "error", err)
 		if m.onStatus != nil {
-			m.onStatus(statusFailed, session.ID, "Invalid remote session expiry.")
+			m.onStatus(statusFailed, session.ID, "Invalid remote session expiry.", "")
 		}
 		return
 	}
@@ -102,7 +104,7 @@ func (m *Manager) Start(parent context.Context, session protocol.RemoteSessionSt
 	if remaining <= 0 {
 		m.logger.Warn("ignoring expired remote session request", "sessionId", session.ID)
 		if m.onStatus != nil {
-			m.onStatus(statusFailed, session.ID, "Remote session request had already expired.")
+			m.onStatus(statusFailed, session.ID, "Remote session request had already expired.", "")
 		}
 		return
 	}
@@ -140,7 +142,7 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 	if err != nil {
 		logger.Warn("remote VNC server download failed", "error", err)
 		if m.onStatus != nil {
-			m.onStatus(statusFailed, session.ID, truncate(err.Error(), 300))
+			m.onStatus(statusFailed, session.ID, truncate(err.Error(), 300), "")
 		}
 		return
 	}
@@ -157,6 +159,8 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 	logPath := filepath.Join(logDir, sessionLogName(session.ID))
 	_ = os.MkdirAll(logDir, 0o700)
 	_ = os.Remove(logPath)
+	fingerprintPath := logPath + ".fingerprint"
+	_ = os.Remove(fingerprintPath)
 	m.pruneLogs(logDir, 30)
 
 	env := []string{
@@ -165,6 +169,7 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 		"GOVNC_SESSION_ID=" + session.ID,
 		"GOVNC_MAX_SECONDS=" + fmt.Sprintf("%d", maxSeconds),
 		"GOVNC_LOG=" + logPath,
+		"GOVNC_TLS_FINGERPRINT_FILE=" + fingerprintPath,
 		"GOVNC_SAS_EVENT=" + sasEventName,
 	}
 	// Keep the SYSTEM Session-0 SAS bridge alive for the lifetime of this
@@ -176,13 +181,27 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 	if err != nil {
 		logger.Warn("failed to launch remote VNC server", "error", err)
 		if m.onStatus != nil {
-			m.onStatus(statusFailed, session.ID, truncate(err.Error(), 300))
+			m.onStatus(statusFailed, session.ID, truncate(err.Error(), 300), "")
 		}
 		return
 	}
 	logger.Info("remote VNC server process launched", "pid", handle.pid())
-	if m.onStatus != nil {
-		m.onStatus(statusStarted, session.ID, "")
+	fingerprint, ok := waitForFingerprint(ctx, fingerprintPath, handle.done(), 5*time.Second)
+	select {
+	case <-handle.done():
+		// The process exited early; the main select below records its reason.
+	default:
+		if !ok && ctx.Err() == nil {
+			_ = handle.kill()
+			_ = handle.wait()
+			logger.Warn("remote VNC server did not generate a TLS fingerprint")
+			if m.onStatus != nil {
+				m.onStatus(statusFailed, session.ID, "GoVNC server did not generate a TLS certificate for this session.", "")
+			}
+		}
+	}
+	if ok && ctx.Err() == nil && m.onStatus != nil {
+		m.onStatus(statusStarted, session.ID, "", fingerprint)
 	}
 
 	timeout := time.NewTimer(lifetime)
@@ -201,7 +220,31 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 		if handle.waitErr != nil && ctx.Err() == nil && m.onStatus != nil {
 			reason := remoteFailureReason(logPath, handle.waitErr)
 			logger.Warn("remote VNC server failed", "reason", reason)
-			m.onStatus(statusFailed, session.ID, truncate(reason, 300))
+			m.onStatus(statusFailed, session.ID, truncate(reason, 300), "")
+		}
+	}
+}
+
+func waitForFingerprint(ctx context.Context, path string, done <-chan struct{}, timeout time.Duration) (string, bool) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if data, err := os.ReadFile(path); err == nil {
+			value := strings.ToLower(strings.TrimSpace(string(data)))
+			if sha256Pattern.MatchString(value) {
+				return value, true
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", false
+		case <-done:
+			return "", false
+		case <-deadline.C:
+			return "", false
+		case <-ticker.C:
 		}
 	}
 }
@@ -364,6 +407,15 @@ func (m *Manager) fetchManifest(ctx context.Context) (govncManifest, error) {
 	var manifest govncManifest
 	if err := json.Unmarshal(body, &manifest); err != nil {
 		return govncManifest{}, fmt.Errorf("parse govnc manifest: %w", err)
+	}
+	payload := signing.GovncManifestPayload(
+		strings.TrimSpace(manifest.Version),
+		strings.TrimSpace(manifest.Server.File),
+		strings.ToLower(strings.TrimSpace(manifest.Server.SHA256)),
+		manifest.Server.Size,
+	)
+	if err := signing.Verify(payload, manifest.Signature); err != nil {
+		return govncManifest{}, fmt.Errorf("verify govnc manifest signature: %w", err)
 	}
 	return manifest, nil
 }

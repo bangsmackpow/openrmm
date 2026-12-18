@@ -21,7 +21,6 @@ interface RemoteSessionInfo {
   deviceId: string;
   deviceName: string;
   expiresAt: string;
-  govncUri: string;
   viewerRelayUrl: string;
   downloadUrl: string;
 }
@@ -31,6 +30,7 @@ interface RemoteSessionStatus {
   serverConnected: boolean;
   viewerConnected: boolean;
   endedReason: string | null;
+  tlsFingerprint: string | null;
 }
 
 export function useRemoteAccess() {
@@ -68,6 +68,7 @@ export function useRemoteAccess() {
         serverConnected: false,
         viewerConnected: false,
         endedReason: null,
+        tlsFingerprint: null,
       });
     } catch (cause) {
       setRemoteError(friendlyError(cause));
@@ -138,16 +139,23 @@ export function useRemoteAccess() {
           serverConnected: current.serverConnected,
           viewerConnected: current.viewerConnected,
           endedReason: current.endedReason,
+          tlsFingerprint: current.tlsFingerprint ?? null,
         });
         const ended = ["ended", "expired", "failed"].includes(current.status);
-        // Open the viewer only after the endpoint server reached the relay, so a
-        // failed server start shows the real reason in the portal instead of a
-        // misleading viewer relay error.
-        if (!ended && current.serverConnected && launchedRemoteSessionRef.current !== remoteSession.sessionId) {
+        // Open the viewer only after the endpoint server reached the relay and
+        // reported its ephemeral TLS certificate fingerprint. GoVNC pins that
+        // fingerprint for VeNCrypt end-to-end encryption inside the relay.
+        if (
+          !ended &&
+          current.serverConnected &&
+          current.tlsFingerprint &&
+          launchedRemoteSessionRef.current !== remoteSession.sessionId
+        ) {
           launchedRemoteSessionRef.current = remoteSession.sessionId;
           try {
+            const relayUrl = `${remoteSession.viewerRelayUrl}&fingerprint=${encodeURIComponent(current.tlsFingerprint)}`;
             const anchor = document.createElement("a");
-            anchor.href = remoteSession.govncUri;
+            anchor.href = `govnc://connect#relay=${encodeURIComponent(relayUrl)}`;
             anchor.rel = "noopener";
             anchor.style.display = "none";
             document.body.appendChild(anchor);
@@ -221,9 +229,15 @@ export function RemoteAccessDialog({
         ? "Session failed"
         : "Session ended"
       : status?.serverConnected
-        ? "Waiting for GoVNC viewer"
+        ? status.tlsFingerprint
+          ? "Waiting for GoVNC viewer"
+          : "Waiting for endpoint TLS certificate"
         : "Starting remote server.";
-  const command = `GoVNC.exe --relay "${remoteSession.viewerRelayUrl}"`;
+  const finalRelayUrl = `${remoteSession.viewerRelayUrl}${
+    status?.tlsFingerprint ? `&fingerprint=${encodeURIComponent(status.tlsFingerprint)}` : ""
+  }`;
+  const govncUri = `govnc://connect#relay=${encodeURIComponent(finalRelayUrl)}`;
+  const command = `GoVNC.exe --relay "${finalRelayUrl}"`;
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
@@ -267,7 +281,7 @@ export function RemoteAccessDialog({
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <a
-            href={remoteSession.govncUri}
+            href={govncUri}
             className="btn btn-primary btn-sm no-underline"
             onClick={() => remote.markRemoteLaunched(remoteSession.sessionId)}
             title={

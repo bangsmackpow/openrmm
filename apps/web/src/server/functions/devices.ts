@@ -15,8 +15,9 @@ import * as schema from "#/db/schema";
 import { getDb } from "#/lib/db";
 import { isAdminRole, requireAdmin, requireMember, writeAudit } from "#/server/authz";
 import { mintRealtimeTicket, randomToken, sha256Hex } from "#/server/gateway/crypto";
-import { isoNow, rowToJobView, type JobRow } from "#/server/gateway/shared";
+import { isoNow, type JobRow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
+import { decryptJobRow, openText, sealText } from "#/server/security/data-crypto";
 
 /**
  * Origin used by machine clients (agent, installer, downloads, realtime WSS).
@@ -265,6 +266,12 @@ export const getDashboardFn = createServerFn({ method: "GET" }).handler(async ()
   ]);
   const online = new Set(onlineIds);
   const devices = rows.map((row) => toDeviceView(row, online.has(row.id)));
+  const recentJobs = await Promise.all(
+    (recentRows.results ?? []).map(async (row) => ({
+      ...(await decryptJobRow(env, row)),
+      deviceName: row.device_name,
+    })),
+  );
   return {
     workspace: ctx.tenant,
     role: ctx.role,
@@ -272,10 +279,7 @@ export const getDashboardFn = createServerFn({ method: "GET" }).handler(async ()
     deviceCount: devices.length,
     onlineCount: devices.filter((device) => device.online).length,
     devices: devices.slice(0, 5),
-    recentJobs: (recentRows.results ?? []).map((row) => ({
-      ...rowToJobView(row),
-      deviceName: row.device_name,
-    })),
+    recentJobs,
   };
 });
 
@@ -385,7 +389,7 @@ export const getDeviceDetailFn = createServerFn({ method: "GET" })
 
     return {
       device: toDeviceView(row, onlineIds.includes(row.id)),
-      jobs: (jobRows.results ?? []).map(rowToJobView),
+      jobs: await Promise.all((jobRows.results ?? []).map((jobRow) => decryptJobRow(env, jobRow))),
     };
   });
 
@@ -420,7 +424,7 @@ export const runCommandFn = createServerFn({ method: "POST" })
         deviceId: data.deviceId,
         kind: "command",
         engine: data.engine,
-        script: data.script,
+        script: await sealText(env, data.script),
         timeoutSeconds,
         status: "queued",
         createdBy: ctx.user.id,
@@ -464,7 +468,7 @@ export const runCommandFn = createServerFn({ method: "POST" })
       .bind(jobId, ctx.tenant.id)
       .first<JobRow>();
     const job: JobView = jobRow
-      ? rowToJobView(jobRow)
+      ? await decryptJobRow(env, jobRow)
       : {
           id: jobId,
           tenantId: ctx.tenant.id,
@@ -498,7 +502,7 @@ export const getJobFn = createServerFn({ method: "GET" })
     const row = await env.DB.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?")
       .bind(data.jobId, ctx.tenant.id)
       .first<JobRow>();
-    return row ? rowToJobView(row) : null;
+    return row ? await decryptJobRow(env, row) : null;
   });
 
 export const listDeviceJobsFn = createServerFn({ method: "GET" })
@@ -514,7 +518,7 @@ export const listDeviceJobsFn = createServerFn({ method: "GET" })
     )
       .bind(ctx.tenant.id, data.deviceId)
       .all<JobRow>();
-    return { jobs: (rows.results ?? []).map(rowToJobView) };
+    return { jobs: await Promise.all((rows.results ?? []).map((row) => decryptJobRow(env, row))) };
   });
 
 /** Requests cancellation of an active job on a connected agent. */
@@ -548,11 +552,11 @@ export const getJobOutputFn = createServerFn({ method: "GET" })
     if (row.output_r2_key) {
       const object = await env.OUTPUTS.get(row.output_r2_key);
       if (!object) {
-        return { output: row.output ?? "", outputTruncated: true, unavailable: true };
+        return { output: await openText(env, row.output ?? ""), outputTruncated: true, unavailable: true };
       }
-      return { output: await object.text(), outputTruncated: false, unavailable: false };
+      return { output: await openText(env, await object.text()), outputTruncated: false, unavailable: false };
     }
-    return { output: row.output ?? "", outputTruncated: false, unavailable: false };
+    return { output: await openText(env, row.output ?? ""), outputTruncated: false, unavailable: false };
   });
 
 export const mintRealtimeTicketFn = createServerFn({ method: "POST" }).handler(async () => {

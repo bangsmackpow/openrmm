@@ -21,6 +21,7 @@ interface RemoteSessionRow {
   started_at: string | null;
   ended_at: string | null;
   ended_reason: string | null;
+  tls_fingerprint: string | null;
 }
 
 function agentOrigin(): string {
@@ -116,15 +117,17 @@ export const startRemoteSessionFn = createServerFn({ method: "POST" })
     }
 
     // Viewer tickets are redeemed immediately by GoVNC; keep the leakage window
-    // short even though the server-side session lasts longer.
+    // short even though the server-side session lasts longer. The ticket lives
+    // in the URL fragment (never sent in an HTTP request) and GoVNC sends it as
+    // an Authorization header on the WebSocket upgrade. The TLS fingerprint is
+    // appended by the portal once the endpoint reports it.
     const ttlSeconds = Math.min(300, Math.max(30, Math.floor((expiresAtMs - nowMs) / 1000)));
     const ticket = await mintRemoteTicket(
       env.REALTIME_TICKET_SECRET,
       { sessionId, tenantId: ctx.tenant.id, userId: ctx.user.id },
       ttlSeconds,
     );
-    const viewerRelayUrl = `${websocketOrigin()}/remote/connect?ticket=${encodeURIComponent(ticket)}`;
-    const govncUri = `govnc://connect?relay=${encodeURIComponent(viewerRelayUrl)}`;
+    const viewerRelayUrl = `${websocketOrigin()}/remote/connect#ticket=${encodeURIComponent(ticket)}`;
 
     await writeAudit({
       tenantId: ctx.tenant.id,
@@ -140,7 +143,6 @@ export const startRemoteSessionFn = createServerFn({ method: "POST" })
       deviceId: device.id,
       deviceName: device.name,
       expiresAt,
-      govncUri,
       viewerRelayUrl,
       downloadUrl: "/govnc/GoVNC.exe",
     };
@@ -186,7 +188,7 @@ export const getRemoteSessionFn = createServerFn({ method: "GET" })
     const ctx = await requireMember();
     const row = await env.DB.prepare(
       `SELECT r.id, r.tenant_id, r.device_id, d.name AS device_name, r.status, r.expires_at, r.created_at,
-              r.started_at, r.ended_at, r.ended_reason
+              r.started_at, r.ended_at, r.ended_reason, r.tls_fingerprint
          FROM remote_sessions r
          LEFT JOIN devices d ON d.id = r.device_id AND d.tenant_id = r.tenant_id
         WHERE r.id = ? AND r.tenant_id = ?`,
@@ -213,6 +215,7 @@ export const getRemoteSessionFn = createServerFn({ method: "GET" })
       startedAt: row.started_at,
       endedAt: row.ended_at,
       endedReason: row.ended_reason,
+      tlsFingerprint: row.tls_fingerprint,
       serverConnected,
       viewerConnected,
     };

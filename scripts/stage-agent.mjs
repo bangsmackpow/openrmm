@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentManifestPayload, signPayload } from "./signing.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const AGENT_DIR = path.join(ROOT, "agent");
@@ -54,9 +55,11 @@ if (!versionMatch) {
   throw new Error(`Could not find AgentVersion in ${AGENT_SOURCE}`);
 }
 const version = versionMatch[1];
-fs.writeFileSync(
-  MANIFEST_FILE,
-  `${JSON.stringify({ version, sha256: digest, size: bytes.length }, null, 2)}\n`,
-  "utf8",
-);
+const manifest = {
+  version,
+  sha256: digest,
+  size: bytes.length,
+  signature: signPayload(agentManifestPayload(version, digest, bytes.length)),
+};
+fs.writeFileSync(MANIFEST_FILE, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 console.log(`Staged agent ${version}: ${(bytes.length / 1024 / 1024).toFixed(2)} MiB · sha256 ${digest}`);

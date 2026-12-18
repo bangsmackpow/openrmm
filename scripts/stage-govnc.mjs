@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { govncManifestPayload, signPayload } from "./signing.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = path.join(ROOT, "govnc", "dist");
@@ -36,9 +37,12 @@ const server = describe("GoVNCServer.exe");
 fs.writeFileSync(path.join(DEST, "GoVNC.exe"), client.bytes);
 fs.writeFileSync(path.join(DEST, "GoVNCServer.exe"), server.bytes);
 const manifest = {
-  version: "1.3.5",
+  version: "1.3.6",
   client: client.meta,
   server: server.meta,
+  signature: signPayload(
+    govncManifestPayload("1.3.6", server.meta.file, server.meta.sha256, server.meta.size),
+  ),
 };
 fs.writeFileSync(path.join(DEST, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-console.log(`Staged GoVNC 1.3.5 · client ${client.meta.size} B · server ${server.meta.size} B`);
+console.log(`Staged GoVNC 1.3.6 · client ${client.meta.size} B · server ${server.meta.size} B`);

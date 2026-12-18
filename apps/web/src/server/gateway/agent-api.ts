@@ -12,6 +12,7 @@ import {
   verifyRemoteTicket,
   verifyTerminalTicket,
 } from "./crypto";
+import { clientIp, consumeRateLimit, hashedRateLimitKey, tooManyRequests } from "#/server/security/rate-limit";
 import { isoNow } from "./shared";
 
 interface DeviceAuthRow {
@@ -64,8 +65,21 @@ async function handleEnroll(request: Request, env: Env): Promise<Response> {
   const input = parsed.data;
   if (!input.token.startsWith(ENROLLMENT_TOKEN_PREFIX)) return errorJson("invalid_token", 401);
 
-  const now = new Date().toISOString();
+  const ipLimit = await consumeRateLimit(
+    env,
+    await hashedRateLimitKey("enroll-ip", clientIp(request)),
+    { windowSeconds: 60, max: 30 },
+  );
+  if (!ipLimit.allowed) return tooManyRequests(ipLimit, "Too many enrollment attempts. Try again shortly.");
   const tokenHash = await sha256Hex(input.token);
+  const tokenLimit = await consumeRateLimit(
+    env,
+    `rmm:enroll-token:${tokenHash}`,
+    { windowSeconds: 10 * 60, max: 20 },
+  );
+  if (!tokenLimit.allowed) return tooManyRequests(tokenLimit, "Too many enrollment attempts for this token.");
+
+  const now = new Date().toISOString();
   const deviceId = `dev_${crypto.randomUUID()}`;
   const deviceSecret = randomToken(32);
   const secretHash = await sha256Hex(deviceSecret);
@@ -193,14 +207,38 @@ function remoteSessionOpen(row: RemoteSessionRow | null, now: string): row is Re
 }
 
 /** Handles /agent/v1/remote/connect?session=... for the on-demand GoVNC server process. */
+function bearerToken(request: Request): string {
+  const header = request.headers.get("Authorization");
+  if (!header?.startsWith("Bearer ")) return "";
+  return header.slice("Bearer ".length).trim();
+}
+
+function offeredProtocols(request: Request): string[] {
+  return (request.headers.get("sec-websocket-protocol") ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+/** Browser WebSockets cannot set Authorization headers, so ticket-bearing
+ * tokens travel in Sec-WebSocket-Protocol instead of the URL query string. */
+function websocketTicket(request: Request): { ticket: string; selectedProtocol: string } {
+  const protocols = offeredProtocols(request);
+  const selectedProtocol = protocols.includes("rmm.v1") ? "rmm.v1" : protocols[0] && !protocols[0].startsWith("rmm.ticket.") ? protocols[0] : "";
+  for (const protocol of protocols) {
+    if (protocol.startsWith("rmm.ticket.")) {
+      return { ticket: protocol.slice("rmm.ticket.".length), selectedProtocol };
+    }
+  }
+  return { ticket: bearerToken(request), selectedProtocol };
+}
+
 export async function handleAgentRemoteConnect(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
   const url = new URL(request.url);
   const sessionId = url.searchParams.get("session")?.trim();
-  const header = request.headers.get("Authorization");
-  if (!sessionId || !header?.startsWith("Bearer ")) return errorJson("unauthorized", 401);
-  const token = header.slice("Bearer ".length).trim();
-  if (!token) return errorJson("unauthorized", 401);
+  const token = bearerToken(request);
+  if (!sessionId || !token) return errorJson("unauthorized", 401);
 
   const row = await env.DB.prepare(
     "SELECT id, tenant_id, server_token_hash, status, expires_at FROM remote_sessions WHERE id = ?",
@@ -227,11 +265,12 @@ export async function handleAgentRemoteConnect(request: Request, env: Env): Prom
   );
 }
 
-/** Handles /remote/connect?ticket=... for an authenticated console operator viewer. */
+/** Handles /remote/connect for an authenticated console operator viewer.
+ * GoVNC sends the ticket in the Authorization: Bearer header (never query). */
 export async function handleRemoteViewerConnect(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
-  const url = new URL(request.url);
-  const ticket = url.searchParams.get("ticket");
+  const offered = websocketTicket(request);
+  const ticket = bearerToken(request) || offered.ticket;
   if (!ticket) return errorJson("ticket_required", 401);
   const claims = await verifyRemoteTicket(env.REALTIME_TICKET_SECRET, ticket);
   if (!claims) return errorJson("invalid_ticket", 401);
@@ -249,6 +288,9 @@ export async function handleRemoteViewerConnect(request: Request, env: Env): Pro
   headers.delete("x-rmm-session-id");
   headers.delete("x-rmm-tenant-id");
   headers.delete("x-rmm-user-id");
+  headers.delete("authorization");
+  headers.delete("sec-websocket-protocol");
+  if (offered.selectedProtocol) headers.set("sec-websocket-protocol", offered.selectedProtocol);
   headers.set("x-rmm-remote-role", "viewer");
   headers.set("x-rmm-session-id", row.id);
   headers.set("x-rmm-tenant-id", row.tenant_id);
@@ -261,11 +303,10 @@ export async function handleRemoteViewerConnect(request: Request, env: Env): Pro
   );
 }
 
-/** Handles /terminal/connect?ticket=... for an authenticated interactive terminal socket. */
+/** Handles /terminal/connect for an authenticated interactive terminal socket. */
 export async function handleTerminalConnect(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
-  const url = new URL(request.url);
-  const ticket = url.searchParams.get("ticket");
+  const { ticket, selectedProtocol } = websocketTicket(request);
   if (!ticket) return errorJson("ticket_required", 401);
   const claims = await verifyTerminalTicket(env.REALTIME_TICKET_SECRET, ticket);
   if (!claims) return errorJson("invalid_ticket", 401);
@@ -276,6 +317,9 @@ export async function handleTerminalConnect(request: Request, env: Env): Promise
   headers.delete("x-rmm-device-id");
   headers.delete("x-rmm-tenant-id");
   headers.delete("x-rmm-user-id");
+  headers.delete("authorization");
+  headers.delete("sec-websocket-protocol");
+  if (selectedProtocol) headers.set("sec-websocket-protocol", selectedProtocol);
   headers.set("x-rmm-terminal-id", claims.terminalId);
   headers.set("x-rmm-terminal-engine", claims.engine);
   headers.set("x-rmm-device-id", claims.deviceId);
@@ -287,11 +331,10 @@ export async function handleTerminalConnect(request: Request, env: Env): Promise
   return gatewayStub(env).fetch(new Request(target.toString(), { method: "GET", headers }));
 }
 
-/** Handles /realtime/connect?ticket=... for authenticated console subscribers. */
+/** Handles /realtime/connect for authenticated console subscribers. */
 export async function handleRealtimeConnect(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return errorJson("upgrade_required", 426);
-  const url = new URL(request.url);
-  const ticket = url.searchParams.get("ticket");
+  const { ticket, selectedProtocol } = websocketTicket(request);
   if (!ticket) return errorJson("ticket_required", 401);
 
   const claims = await verifyRealtimeTicket(env.REALTIME_TICKET_SECRET, ticket);
@@ -300,6 +343,9 @@ export async function handleRealtimeConnect(request: Request, env: Env): Promise
   const headers = new Headers(request.headers);
   headers.delete("x-rmm-tenant-id");
   headers.delete("x-rmm-user-id");
+  headers.delete("authorization");
+  headers.delete("sec-websocket-protocol");
+  if (selectedProtocol) headers.set("sec-websocket-protocol", selectedProtocol);
   headers.set("x-rmm-tenant-id", claims.tenantId);
   headers.set("x-rmm-user-id", claims.userId);
 

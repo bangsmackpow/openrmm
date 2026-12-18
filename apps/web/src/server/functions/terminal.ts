@@ -13,9 +13,10 @@ function agentOrigin(): string {
 }
 
 /**
- * Issues a short-lived terminal ticket for an online device. The browser then
- * opens /terminal/connect?ticket=... to relay the interactive shell over the
- * gateway Durable Object. Terminal processes are ephemeral and not stored in D1.
+ * Issues a short-lived terminal ticket for an online device. The browser
+ * redeems it via Sec-WebSocket-Protocol (never URL query) on
+ * /terminal/connect to relay the interactive shell over the gateway Durable
+ * Object. Terminal processes are ephemeral and not stored in D1.
  */
 export const startTerminalFn = createServerFn({ method: "POST" })
   .validator((data: unknown) =>

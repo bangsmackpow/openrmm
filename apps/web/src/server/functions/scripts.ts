@@ -7,6 +7,7 @@ import { requireMember, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { BUILTIN_SCRIPTS, type BuiltInScriptView } from "#/server/scripts/builtins";
+import { openText, sealText } from "#/server/security/data-crypto";
 
 export interface CustomScriptView {
   id: string;
@@ -39,12 +40,12 @@ interface ScriptDeviceRow {
   os: string;
 }
 
-function toCustomScriptView(row: CustomScriptRow): CustomScriptView {
+async function toCustomScriptView(row: CustomScriptRow): Promise<CustomScriptView> {
   return {
     id: row.id,
     name: row.name,
     description: row.description,
-    script: row.script,
+    script: await openText(env, row.script),
     engine: row.engine as CustomScriptView["engine"],
     timeoutSeconds: row.timeout_seconds,
     createdAt: row.created_at,
@@ -77,7 +78,7 @@ export const getScriptsPageFn = createServerFn({ method: "GET" }).handler(async 
   return {
     devices,
     builtIns: [...BUILTIN_SCRIPTS],
-    customScripts: (customResult.results ?? []).map(toCustomScriptView),
+    customScripts: await Promise.all((customResult.results ?? []).map((row) => toCustomScriptView(row))),
     generatedAt: isoNow(),
   };
 });
@@ -116,7 +117,7 @@ export const saveCustomScriptFn = createServerFn({ method: "POST" })
         ctx.tenant.id,
         data.name,
         data.description?.trim() || null,
-        data.script,
+        await sealText(env, data.script),
         data.engine,
         data.timeoutSeconds,
         ctx.user.id,
@@ -138,7 +139,7 @@ export const saveCustomScriptFn = createServerFn({ method: "POST" })
       .bind(id, ctx.tenant.id)
       .first<CustomScriptRow>();
     if (!row) throw new Error("Saved script could not be loaded.");
-    return { script: toCustomScriptView(row) };
+    return { script: await toCustomScriptView(row) };
   });
 
 export const deleteCustomScriptFn = createServerFn({ method: "POST" })

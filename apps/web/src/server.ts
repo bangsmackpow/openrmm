@@ -8,19 +8,65 @@ import {
 } from "#/server/gateway/agent-api";
 import { runMonitoringTick } from "#/server/monitoring/tick";
 import { runPatchTick } from "#/server/patches/tick";
+import { runRetentionCleanup } from "#/server/security/retention";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
 export { Gateway } from "#/server/gateway/do";
 export { RemoteSession } from "#/server/gateway/remote-session";
 
 const CATALOG_CRON = "23 */6 * * *";
 
-function withSecurityHeaders(response: Response, request: Request): Response {
+function websocketOriginOf(value: string | undefined): string {
+  const raw = (value ?? "").trim();
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+    return `${url.protocol === "https:" ? "wss:" : "ws:"}//${url.host}`;
+  } catch {
+    return "";
+  }
+}
+
+function contentSecurityPolicy(env: Env, request: Request): string {
+  const connect = new Set<string>(["'self'"]);
+  for (const raw of [env.AGENT_ORIGIN, env.BETTER_AUTH_URL]) {
+    const value = (raw ?? "").trim();
+    if (!value) continue;
+    try {
+      const url = new URL(value);
+      connect.add(url.origin);
+      const ws = websocketOriginOf(url.origin);
+      if (ws) connect.add(ws);
+    } catch {
+      // Ignore malformed optional origins.
+    }
+  }
+  const directives = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "style-src 'self' 'unsafe-inline'",
+    "script-src 'self' 'unsafe-inline'",
+    `connect-src ${[...connect].join(" ")}`,
+    "worker-src 'self' blob:",
+  ];
+  if (new URL(request.url).protocol === "https:") directives.push("upgrade-insecure-requests");
+  return directives.join("; ");
+}
+
+function withSecurityHeaders(response: Response, request: Request, env: Env): Response {
   if (response.status === 101) return response;
   const headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  headers.set("Content-Security-Policy", contentSecurityPolicy(env, request));
+  headers.set("Cross-Origin-Opener-Policy", "same-origin");
   if (new URL(request.url).protocol === "https:") {
     headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }
@@ -57,8 +103,9 @@ export default {
     }
 
     // TanStack Start reads its own bindings from cloudflare:workers.
+    const workerEnv = (await import("cloudflare:workers")).env;
     const response = await handler.fetch(request);
-    return withSecurityHeaders(response, request);
+    return withSecurityHeaders(response, request, workerEnv);
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -94,5 +141,25 @@ export default {
           console.error("patch tick failed", error);
         }),
     );
+    const scheduledMs = Number.isFinite(controller.scheduledTime) ? controller.scheduledTime : Date.now();
+    if (new Date(scheduledMs).getUTCMinutes() === 17) {
+      ctx.waitUntil(
+        runRetentionCleanup(env)
+          .then((result) => {
+            if (
+              result.jobs ||
+              result.auditEvents ||
+              result.rateLimitRows ||
+              result.sessions ||
+              result.verifications
+            ) {
+              console.log("retention cleanup", JSON.stringify(result));
+            }
+          })
+          .catch((error) => {
+            console.error("retention cleanup failed", error);
+          }),
+      );
+    }
   },
 } satisfies ExportedHandler<Env>;

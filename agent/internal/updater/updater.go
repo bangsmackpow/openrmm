@@ -6,6 +6,7 @@ package updater
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"builtnetwork.com/rmm/agent/internal/signing"
 )
 
 const (
@@ -34,17 +37,19 @@ const (
 var sha256Pattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 type Manifest struct {
-	Version string `json:"version"`
-	SHA256  string `json:"sha256"`
-	Size    int64  `json:"size,omitempty"`
+	Version   string `json:"version"`
+	SHA256    string `json:"sha256"`
+	Size      int64  `json:"size,omitempty"`
+	Signature string `json:"signature"`
 }
 
 type Updater struct {
-	server         string
-	currentVersion string
-	stateDir       string
-	logger         *slog.Logger
-	client         *http.Client
+	server            string
+	currentVersion    string
+	stateDir          string
+	logger            *slog.Logger
+	client            *http.Client
+	manifestPublicKey ed25519.PublicKey
 
 	checkInterval time.Duration
 	initialDelay  time.Duration
@@ -71,12 +76,13 @@ func New(server, currentVersion, stateDir string, logger *slog.Logger) *Updater 
 	}
 	exe, _ := os.Executable()
 	return &Updater{
-		server:         strings.TrimRight(server, "/"),
-		currentVersion: currentVersion,
-		stateDir:       stateDir,
-		logger:         logger.With("component", "updater"),
-		client:         &http.Client{Timeout: 60 * time.Second},
-		checkInterval:  defaultCheckInterval,
+		server:            strings.TrimRight(server, "/"),
+		currentVersion:    currentVersion,
+		stateDir:          stateDir,
+		logger:            logger.With("component", "updater"),
+		client:            &http.Client{Timeout: 60 * time.Second},
+		manifestPublicKey: signing.DefaultPublicKey(),
+		checkInterval:     defaultCheckInterval,
 		// Spread fleet restarts and avoid competing with startup/enrollment.
 		initialDelay:   60*time.Second + time.Duration(time.Now().UnixNano()%int64(5*time.Minute)),
 		executablePath: exe,
@@ -271,10 +277,18 @@ func (u *Updater) fetchManifest(ctx context.Context) (Manifest, error) {
 	if len(body) > maxManifestBytes {
 		return Manifest{}, errors.New("update manifest is too large")
 	}
-	return parseManifest(body)
+	publicKey := u.manifestPublicKey
+	if len(publicKey) != ed25519.PublicKeySize {
+		publicKey = signing.DefaultPublicKey()
+	}
+	return parseManifestWithKey(body, publicKey)
 }
 
 func parseManifest(body []byte) (Manifest, error) {
+	return parseManifestWithKey(body, signing.DefaultPublicKey())
+}
+
+func parseManifestWithKey(body []byte, publicKey ed25519.PublicKey) (Manifest, error) {
 	var manifest Manifest
 	if err := json.Unmarshal(body, &manifest); err != nil {
 		return Manifest{}, fmt.Errorf("parse update manifest: %w", err)
@@ -289,6 +303,10 @@ func parseManifest(body []byte) (Manifest, error) {
 	}
 	if manifest.Size < 0 || manifest.Size > maxBinaryBytes {
 		return Manifest{}, errors.New("update manifest has an invalid size")
+	}
+	payload := signing.AgentManifestPayload(manifest.Version, manifest.SHA256, manifest.Size)
+	if err := signing.VerifyWithKey(publicKey, payload, manifest.Signature); err != nil {
+		return Manifest{}, fmt.Errorf("update manifest signature: %w", err)
 	}
 	return manifest, nil
 }

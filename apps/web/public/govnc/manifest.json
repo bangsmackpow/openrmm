@@ -1,13 +1,14 @@
 {
-  "version": "1.3.5",
+  "version": "1.3.6",
   "client": {
     "file": "GoVNC.exe",
-    "sha256": "b2906f4f52f7d9c77a1b72de71b4e44305b5324afd32c7aed120dbc0a3727c2b",
-    "size": 144384
+    "sha256": "757ca1d5c92a69ed07b3b03622cefeb894566c235c3b4b0af9b0b2d8c7c7124f",
+    "size": 144896
   },
   "server": {
     "file": "GoVNCServer.exe",
-    "sha256": "b6b2619509e566bce15315d0f25e92832d3441e15cd4511a0a021440ca66e547",
-    "size": 71168
-  }
+    "sha256": "f84fdd2b77594482c9d05539838384f1a6f36f7da6ac45ec6877e808b648bd4f",
+    "size": 74752
+  },
+  "signature": "x6rKwe74RO3uOCibVbxrfh8fyAZtozN0MH3pIDieiLjAnZ6sHjN9A99qBeDfRcKZggJ6aVyAci68wORitJvKDA=="
 }

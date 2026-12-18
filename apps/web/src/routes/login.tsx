@@ -1,5 +1,17 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { ArrowRight, CircleAlert, LoaderCircle, Lock, Mail, PackageCheck, ShieldCheck, Terminal, Zap } from "lucide-react";
+import { Link, createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CircleAlert,
+  KeyRound,
+  LoaderCircle,
+  Lock,
+  Mail,
+  PackageCheck,
+  ShieldCheck,
+  Terminal,
+  Zap,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { Brand } from "#/components/Brand";
 import { authClient } from "#/lib/auth-client";
@@ -11,9 +23,18 @@ export const Route = createFileRoute("/login")({
   component: LoginPage,
 });
 
+function authErrorMessage(value: unknown, fallback: string): string {
+  if (value && typeof value === "object" && "message" in value) {
+    const message = (value as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  return fallback;
+}
+
 function LoginPage() {
   const { needsSetup } = Route.useLoaderData();
   const navigate = useNavigate();
+  const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -21,14 +42,51 @@ function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [hydrated, setHydrated] = useState(false);
+  const [challenge, setChallenge] = useState<"totp" | "backup" | null>(null);
+  const [code, setCode] = useState("");
 
   useEffect(() => {
     setHydrated(true);
   }, []);
 
+  function resetChallenge() {
+    setChallenge(null);
+    setCode("");
+    setError(null);
+  }
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
+
+    if (challenge) {
+      if (!/^\d{6}$/.test(code.trim()) && challenge === "totp") {
+        setError("Enter the 6-digit code from your authenticator app.");
+        return;
+      }
+      if (!code.trim()) {
+        setError("Enter a code to continue.");
+        return;
+      }
+      setBusy(true);
+      try {
+        const result =
+          challenge === "totp"
+            ? await authClient.twoFactor.verifyTotp({ code: code.trim() })
+            : await authClient.twoFactor.verifyBackupCode({ code: code.trim() });
+        if (result.error) {
+          setError(authErrorMessage(result.error, "That verification code was not accepted."));
+          return;
+        }
+        await router.invalidate();
+        await navigate({ to: "/" });
+      } catch (cause) {
+        setError(friendlyError(cause));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
 
     if (needsSetup) {
       if (password.length < 12) {
@@ -46,16 +104,25 @@ function LoginPage() {
       if (needsSetup) {
         const result = await authClient.signUp.email({ name: name.trim(), email: email.trim(), password });
         if (result.error) {
-          setError(result.error.message ?? "Could not create the admin account.");
+          setError(authErrorMessage(result.error, "Could not create the admin account."));
           return;
         }
+        await router.invalidate();
         await navigate({ to: "/setup" });
       } else {
         const result = await authClient.signIn.email({ email: email.trim(), password });
         if (result.error) {
-          setError(result.error.message ?? "Invalid email or password.");
+          setError(authErrorMessage(result.error, "Invalid email or password."));
           return;
         }
+        const data = result.data as { twoFactorRedirect?: boolean } | undefined;
+        if (data?.twoFactorRedirect) {
+          setChallenge("totp");
+          setCode("");
+          setPassword("");
+          return;
+        }
+        await router.invalidate();
         await navigate({ to: "/" });
       }
     } catch (cause) {
@@ -64,6 +131,13 @@ function LoginPage() {
       setBusy(false);
     }
   }
+
+  const heading = challenge
+    ? "Two-factor verification"
+    : needsSetup
+      ? "Create the admin account"
+      : "Welcome back";
+  const eyebrow = challenge ? "Authenticator code" : needsSetup ? "First-run setup" : "Operator sign in";
 
   return (
     <main className="grid min-h-screen lg:grid-cols-[1.05fr_0.95fr]">
@@ -109,7 +183,7 @@ function LoginPage() {
               </span>
               <span>
                 <strong className="block font-semibold text-mist-100">Tenant isolation from day one</strong>
-                Every device, job, and token is scoped to its workspace.
+                Every device, job, and token is scoped to its workspace, with optional authenticator-app 2FA.
               </span>
             </li>
           </ul>
@@ -124,99 +198,133 @@ function LoginPage() {
           </div>
 
           <div className="panel p-7 sm:p-8">
-            <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-300">
-              {needsSetup ? "First-run setup" : "Operator sign in"}
-            </p>
-            <h2 className="mt-2 text-[26px] font-semibold leading-tight tracking-tight text-mist-100">
-              {needsSetup ? "Create the admin account" : "Welcome back"}
-            </h2>
+            <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-300">{eyebrow}</p>
+            <h2 className="mt-2 text-[26px] font-semibold leading-tight tracking-tight text-mist-100">{heading}</h2>
             <p className="mt-2 text-sm leading-relaxed text-mist-500">
-              {needsSetup
-                ? "The first account is the full administrator. After setup, owners/admins can invite technicians from Team & access."
-                : "Sign in to your BuiltNetwork RMM workspace."}
+              {challenge
+                ? "Enter the current 6-digit code from your authenticator app, or use one of your saved backup codes."
+                : needsSetup
+                  ? "The first account is the full administrator. After setup, owners/admins can invite technicians from Team & access."
+                  : "Sign in to your BuiltNetwork RMM workspace."}
             </p>
 
             <form onSubmit={handleSubmit} method="post" className="mt-7 space-y-4">
-              {needsSetup && (
+              {challenge ? (
                 <div>
-                  <label htmlFor="name" className="label">
-                    Your name
-                  </label>
-                  <input
-                    id="name"
-                    name="name"
-                    autoComplete="name"
-                    required
-                    maxLength={80}
-                    value={name}
-                    onChange={(event) => setName(event.target.value)}
-                    className="input"
-                    placeholder="Alex Morgan"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label htmlFor="email" className="label">
-                  Email
-                </label>
-                <div className="relative">
-                  <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-mist-500" />
-                  <input
-                    id="email"
-                    name="email"
-                    type="email"
-                    autoComplete="email"
-                    required
-                    value={email}
-                    onChange={(event) => setEmail(event.target.value)}
-                    className="input pl-10"
-                    placeholder="you@builtnetwork.com"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="password" className="label">
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-mist-500" />
-                  <input
-                    id="password"
-                    name="password"
-                    type="password"
-                    autoComplete={needsSetup ? "new-password" : "current-password"}
-                    required
-                    minLength={needsSetup ? 12 : 1}
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    className="input pl-10"
-                    placeholder={needsSetup ? "At least 12 characters" : "Your password"}
-                  />
-                </div>
-              </div>
-
-              {needsSetup && (
-                <div>
-                  <label htmlFor="confirm-password" className="label">
-                    Confirm password
+                  <label htmlFor="two-factor-code" className="label">
+                    {challenge === "totp" ? "Authentication code" : "Backup code"}
                   </label>
                   <div className="relative">
-                    <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-mist-500" />
+                    <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-mist-500" />
                     <input
-                      id="confirm-password"
-                      name="confirm-password"
-                      type="password"
-                      autoComplete="new-password"
+                      id="two-factor-code"
+                      name="code"
+                      inputMode={challenge === "totp" ? "numeric" : "text"}
+                      autoComplete="one-time-code"
+                      autoFocus
                       required
-                      value={confirmPassword}
-                      onChange={(event) => setConfirmPassword(event.target.value)}
-                      className="input pl-10"
-                      placeholder="Repeat your password"
+                      maxLength={challenge === "totp" ? 6 : 32}
+                      value={code}
+                      onChange={(event) => setCode(event.target.value)}
+                      className="input pl-10 font-mono tracking-[0.18em]"
+                      placeholder={challenge === "totp" ? "123456" : "abcde-12345"}
                     />
                   </div>
                 </div>
+              ) : (
+                <>
+                  {needsSetup && (
+                    <div>
+                      <label htmlFor="name" className="label">
+                        Your name
+                      </label>
+                      <input
+                        id="name"
+                        name="name"
+                        autoComplete="name"
+                        required
+                        maxLength={80}
+                        value={name}
+                        onChange={(event) => setName(event.target.value)}
+                        className="input"
+                        placeholder="Alex Morgan"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label htmlFor="email" className="label">
+                      Email
+                    </label>
+                    <div className="relative">
+                      <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-mist-500" />
+                      <input
+                        id="email"
+                        name="email"
+                        type="email"
+                        autoComplete="email"
+                        required
+                        value={email}
+                        onChange={(event) => setEmail(event.target.value)}
+                        className="input pl-10"
+                        placeholder="you@builtnetwork.com"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="password" className="label">
+                        Password
+                      </label>
+                      {!needsSetup && (
+                        <Link
+                          to="/forgot-password"
+                          className="mb-1.5 text-[11px] font-medium text-mist-400 hover:text-brand-300"
+                        >
+                          Forgot password?
+                        </Link>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-mist-500" />
+                      <input
+                        id="password"
+                        name="password"
+                        type="password"
+                        autoComplete={needsSetup ? "new-password" : "current-password"}
+                        required
+                        minLength={needsSetup ? 12 : 1}
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        className="input pl-10"
+                        placeholder={needsSetup ? "At least 12 characters" : "Your password"}
+                      />
+                    </div>
+                  </div>
+
+                  {needsSetup && (
+                    <div>
+                      <label htmlFor="confirm-password" className="label">
+                        Confirm password
+                      </label>
+                      <div className="relative">
+                        <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-mist-500" />
+                        <input
+                          id="confirm-password"
+                          name="confirm-password"
+                          type="password"
+                          autoComplete="new-password"
+                          required
+                          value={confirmPassword}
+                          onChange={(event) => setConfirmPassword(event.target.value)}
+                          className="input pl-10"
+                          placeholder="Repeat your password"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
               {error && (
@@ -238,16 +346,43 @@ function LoginPage() {
                 ) : busy ? (
                   <>
                     <LoaderCircle className="h-4 w-4 animate-spin" />
-                    {needsSetup ? "Creating account…" : "Signing in…"}
+                    {challenge
+                      ? "Verifying…"
+                      : needsSetup
+                        ? "Creating account…"
+                        : "Signing in…"}
                   </>
                 ) : (
                   <>
-                    {needsSetup ? "Create admin account" : "Sign in"}
+                    {challenge ? "Verify & sign in" : needsSetup ? "Create admin account" : "Sign in"}
                     <ArrowRight className="h-4 w-4" />
                   </>
                 )}
               </button>
             </form>
+
+            {challenge && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChallenge(challenge === "totp" ? "backup" : "totp");
+                    setCode("");
+                    setError(null);
+                  }}
+                  className="text-mist-300 hover:text-brand-300"
+                >
+                  {challenge === "totp" ? "Use a backup code instead" : "Use authenticator app instead"}
+                </button>
+                <button
+                  type="button"
+                  onClick={resetChallenge}
+                  className="inline-flex items-center gap-1 text-mist-500 hover:text-mist-300"
+                >
+                  <ArrowLeft className="h-3 w-3" /> Back to sign in
+                </button>
+              </div>
+            )}
 
             {needsSetup && (
               <p className="mt-5 text-xs leading-relaxed text-mist-500">

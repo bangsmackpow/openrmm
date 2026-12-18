@@ -39,7 +39,9 @@ namespace GoVnc
             {
                 Uri uri = new Uri(first);
                 Dictionary<string, string> query = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                string raw = uri.Query.TrimStart('?');
+                // Current links put relay/ticket material in the fragment so it is
+                // never sent in an HTTP request; keep parsing legacy query links too.
+                string raw = (uri.Fragment.TrimStart('#') + "&" + uri.Query.TrimStart('?')).Trim('&');
                 foreach (string pair in raw.Split('&'))
                 {
                     if (pair.Length == 0) continue;

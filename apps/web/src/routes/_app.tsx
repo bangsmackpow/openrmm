@@ -1,5 +1,5 @@
 import { Link, Outlet, createFileRoute, redirect, useNavigate, useRouter } from "@tanstack/react-router";
-import { Activity, FileText, LayoutDashboard, LoaderCircle, LogOut, MonitorSmartphone, Package, Shield, Users } from "lucide-react";
+import { Activity, Building2, FileText, LayoutDashboard, LoaderCircle, LogOut, MonitorSmartphone, Package, Shield, ShieldCheck, Users } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "#/components/Brand";
 import { authClient } from "#/lib/auth-client";
@@ -82,9 +82,17 @@ function AppLayout() {
           <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link">
             <Activity className="h-4 w-4" /> Monitoring
           </Link>
+          <Link to="/security" activeProps={{ "data-status": "active" }} className="nav-link">
+            <ShieldCheck className="h-4 w-4" /> Security
+          </Link>
           <Link to="/team" activeProps={{ "data-status": "active" }} className="nav-link">
             <Users className="h-4 w-4" /> Team &amp; access
           </Link>
+          {app.platformAdmin && (
+            <Link to="/admin" activeProps={{ "data-status": "active" }} className="nav-link">
+              <Building2 className="h-4 w-4" /> Platform admin
+            </Link>
+          )}
         </nav>
 
         <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
@@ -112,7 +120,7 @@ function AppLayout() {
       <div className="min-w-0 flex-1">
         <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-white/[0.07] bg-ink-950/75 px-4 py-3 backdrop-blur-xl lg:hidden">
           <Brand compact />
-          <nav className="flex items-center gap-1" aria-label="Mobile primary">
+          <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Mobile primary">
             <Link to="/" activeOptions={{ exact: true }} activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <LayoutDashboard className="h-4 w-4" />
             </Link>
@@ -131,9 +139,17 @@ function AppLayout() {
             <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Activity className="h-4 w-4" />
             </Link>
+            <Link to="/security" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <ShieldCheck className="h-4 w-4" />
+            </Link>
             <Link to="/team" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Users className="h-4 w-4" />
             </Link>
+            {app.platformAdmin && (
+              <Link to="/admin" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+                <Building2 className="h-4 w-4" />
+              </Link>
+            )}
             <button
               type="button"
               onClick={handleSignOut}

@@ -59,7 +59,9 @@ function TeamPage() {
   const [renameValue, setRenameValue] = useState(initial.workspace.name);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"member" | "admin">("member");
-  const [lastInvite, setLastInvite] = useState<TeamInvitationView | null>(null);
+  const [lastInvite, setLastInvite] = useState<
+    (TeamInvitationView & { emailSent?: boolean; emailError?: string }) | null
+  >(null);
   const [copied, setCopied] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
 
@@ -151,7 +153,13 @@ function TeamPage() {
       });
       setInviteEmail("");
       setLastInvite(invitation);
-      setNotice(`Invitation created for ${invitation.email}. Copy the link below and send it to them.`);
+      setNotice(
+        invitation.emailSent
+          ? `Invitation created for ${invitation.email} and emailed. You can also copy the link below.`
+          : `Invitation created for ${invitation.email}. Email delivery is not configured${
+              invitation.emailError ? ` (${invitation.emailError})` : ""
+            }; copy the link below and send it to them.`,
+      );
       await refresh();
     } catch (cause) {
       setError(friendlyError(cause));
@@ -337,7 +345,7 @@ function TeamPage() {
                 <div>
                   <h2 className="text-sm font-semibold text-mist-100">Invite a technician</h2>
                   <p className="mt-0.5 text-xs text-mist-500">
-                    Email delivery is not configured yet — create a one-time link and send it to them.
+                    Create a one-time link; if email delivery is configured it is also emailed.
                   </p>
                 </div>
               </div>

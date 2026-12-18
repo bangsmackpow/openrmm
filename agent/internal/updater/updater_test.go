@@ -1,9 +1,13 @@
 package updater
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,7 +15,20 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"builtnetwork.com/rmm/agent/internal/signing"
 )
+
+var testSigningKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+
+func testSigningPublicKey() ed25519.PublicKey {
+	return testSigningKey.Public().(ed25519.PublicKey)
+}
+
+func signedManifest(version, sha string, size int64) string {
+	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(testSigningKey, signing.AgentManifestPayload(version, sha, size)))
+	return fmt.Sprintf(`{"version":%q,"sha256":%q,"size":%d,"signature":%q}`, version, sha, size, signature)
+}
 
 func TestCompareVersions(t *testing.T) {
 	cases := []struct {
@@ -33,9 +50,17 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestParseManifestRejectsInvalidPayloads(t *testing.T) {
-	valid := `{"version":"0.6.0","sha256":"` + hex.EncodeToString(make([]byte, 32)) + `","size":123}`
-	if manifest, err := parseManifest([]byte(valid)); err != nil || manifest.Version != "0.6.0" {
+	valid := signedManifest("0.6.0", hex.EncodeToString(make([]byte, 32)), 123)
+	if manifest, err := parseManifestWithKey([]byte(valid), testSigningPublicKey()); err != nil || manifest.Version != "0.6.0" {
 		t.Fatalf("expected valid manifest, got %+v err=%v", manifest, err)
+	}
+	unsigned := `{"version":"0.6.0","sha256":"` + hex.EncodeToString(make([]byte, 32)) + `","size":123}`
+	if _, err := parseManifestWithKey([]byte(unsigned), testSigningPublicKey()); err == nil {
+		t.Errorf("expected unsigned manifest to fail")
+	}
+	tampered := signedManifest("0.6.1", hex.EncodeToString(make([]byte, 32)), 123)
+	if _, err := parseManifestWithKey([]byte(tampered), testSigningPublicKey()); err != nil {
+		t.Fatalf("expected correctly signed 0.6.1 manifest: %v", err)
 	}
 	for _, payload := range []string{
 		`{`,
@@ -43,7 +68,7 @@ func TestParseManifestRejectsInvalidPayloads(t *testing.T) {
 		`{"version":"0.6.0","sha256":"abc"}`,
 		`{"version":"0.6.0","sha256":"` + hex.EncodeToString(make([]byte, 32)) + `","size":999999999}`,
 	} {
-		if _, err := parseManifest([]byte(payload)); err == nil {
+		if _, err := parseManifestWithKey([]byte(payload), testSigningPublicKey()); err == nil {
 			t.Errorf("expected invalid manifest to fail: %s", payload)
 		}
 	}
@@ -55,14 +80,14 @@ func newTestUpdater(t *testing.T, serverURL string) (*Updater, string) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	updater := New(serverURL, "0.5.0", stateDir, logger)
 	updater.client = &http.Client{}
+	updater.manifestPublicKey = testSigningPublicKey()
 	return updater, stateDir
 }
 
 func TestCheckAndApplyStagesNewerVerifiedBuild(t *testing.T) {
 	newBinary := []byte("new-agent-binary")
 	sum := sha256.Sum256(newBinary)
-	manifestBody := `{"version":"0.6.0","sha256":"` + hex.EncodeToString(sum[:]) + `","size":` +
-		itoa(len(newBinary)) + `}`
+	manifestBody := signedManifest("0.6.0", hex.EncodeToString(sum[:]), int64(len(newBinary)))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/download/rmm-agent.json":
@@ -117,7 +142,7 @@ func TestCheckAndApplyStagesNewerVerifiedBuild(t *testing.T) {
 }
 
 func TestCheckAndApplyNoopWhenNotNewer(t *testing.T) {
-	manifestBody := `{"version":"0.5.0","sha256":"` + hex.EncodeToString(make([]byte, 32)) + `"}`
+	manifestBody := signedManifest("0.5.0", hex.EncodeToString(make([]byte, 32)), 32)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/download/rmm-agent.json" {
 			_, _ = io.WriteString(w, manifestBody)
@@ -146,7 +171,7 @@ func TestCheckAndApplyRejectsChecksumMismatch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/download/rmm-agent.json":
-			_, _ = io.WriteString(w, `{"version":"0.6.0","sha256":"`+hex.EncodeToString(make([]byte, 32))+`"}`)
+			_, _ = io.WriteString(w, signedManifest("0.6.0", hex.EncodeToString(make([]byte, 32)), 32))
 		case "/download/rmm-agent.exe":
 			_, _ = io.WriteString(w, "not-matching")
 		default:
@@ -182,8 +207,7 @@ func TestCheckAndApplyRejectsChecksumMismatch(t *testing.T) {
 func TestCheckAndStageUpdateStagesAndLaunchesDetachedHelper(t *testing.T) {
 	newBinary := []byte("new-agent-binary")
 	sum := sha256.Sum256(newBinary)
-	manifestBody := `{"version":"0.10.0","sha256":"` + hex.EncodeToString(sum[:]) + `","size":` +
-		itoa(len(newBinary)) + `}`
+	manifestBody := signedManifest("0.10.0", hex.EncodeToString(sum[:]), int64(len(newBinary)))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/download/rmm-agent.json":
@@ -246,7 +270,7 @@ func TestCheckAndStageUpdateStagesAndLaunchesDetachedHelper(t *testing.T) {
 func TestCheckAndStageUpdateNoopWhenCurrent(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/download/rmm-agent.json" {
-			_, _ = io.WriteString(w, `{"version":"0.5.0","sha256":"`+hex.EncodeToString(make([]byte, 32))+`"}`)
+			_, _ = io.WriteString(w, signedManifest("0.5.0", hex.EncodeToString(make([]byte, 32)), 32))
 			return
 		}
 		http.NotFound(w, r)

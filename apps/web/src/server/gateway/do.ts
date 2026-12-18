@@ -27,7 +27,9 @@ import {
   type PatchOperationRow,
 } from "#/server/patches/shared";
 import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
-import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, rowToJobView, stripAnsi, type JobRow } from "./shared";
+import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, stripAnsi, type JobRow } from "./shared";
+import { decryptJobRow, sealText } from "#/server/security/data-crypto";
+import { signJob } from "#/server/security/job-signing";
 
 type AgentAttachment = {
   kind: "agent";
@@ -157,7 +159,14 @@ export class Gateway extends DurableObject<Env> {
     const attachment: ConsoleAttachment = { kind: "console", tenantId, userId, connectedAt: isoNow() };
     server.serializeAttachment(attachment);
     this.ctx.acceptWebSocket(server);
-    return new Response(null, { status: 101, webSocket: client });
+    return this.upgradeResponse(client, request);
+  }
+
+  private upgradeResponse(client: WebSocket, request: Request): Response {
+    const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
+    const headers = new Headers();
+    if (protocol) headers.set("Sec-WebSocket-Protocol", protocol);
+    return new Response(null, { status: 101, webSocket: client, headers });
   }
 
   private acceptTerminal(request: Request): Response {
@@ -206,7 +215,7 @@ export class Gateway extends DurableObject<Env> {
         this.sendTerminalExit(server, terminalId, "Could not reach the agent control connection.");
       }
     }
-    return new Response(null, { status: 101, webSocket: client });
+    return this.upgradeResponse(client, request);
   }
 
   private sendTerminalExit(ws: WebSocket, terminalId: string, error: string, exitCode = -1): void {
@@ -549,6 +558,26 @@ export class Gateway extends DurableObject<Env> {
     this.broadcast(att.tenantId, { type: "patch.operation", operationId: row.id, deviceId: row.device_id });
   }
 
+  // RPC: force an agent to reconnect after its device moved to another tenant.
+  async evictDevice(deviceId: string): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (att?.kind === "agent" && att.deviceId === deviceId) {
+        try {
+          ws.close(4003, "Device moved to another workspace");
+        } catch {
+          // already gone
+        }
+      } else if (att?.kind === "terminal" && att.deviceId === deviceId) {
+        try {
+          ws.close(4003, "Device moved to another workspace");
+        } catch {
+          // already gone
+        }
+      }
+    }
+  }
+
   /** RPC: ask an online agent to start an on-demand remote VNC session. */
   async startRemoteSession(session: RemoteSessionStart & { deviceId: string; tenantId: string }): Promise<{ delivered: boolean }> {
     const target = this.findAgentSocket(session.deviceId, session.tenantId);
@@ -572,6 +601,21 @@ export class Gateway extends DurableObject<Env> {
   }
 
   private async handleRemoteSessionStatus(att: AgentAttachment, msg: RemoteSessionStatusMessage): Promise<void> {
+    if (msg.status === "started") {
+      if (msg.fingerprint) {
+        try {
+          await this.env.DB.prepare(
+            `UPDATE remote_sessions SET tls_fingerprint = ?
+              WHERE id = ? AND tenant_id = ? AND status NOT IN ('ended', 'expired', 'failed')`,
+          )
+            .bind(msg.fingerprint.toLowerCase(), msg.sessionId, att.tenantId)
+            .run();
+        } catch (error) {
+          console.warn("Gateway: failed to record remote session TLS fingerprint", error);
+        }
+      }
+      return;
+    }
     if (msg.status === "failed") {
       const now = isoNow();
       const message = (msg.message ?? "Agent failed to start remote session.").slice(0, 300);
@@ -626,8 +670,19 @@ export class Gateway extends DurableObject<Env> {
       .run();
     if ((updated.meta.changes ?? 0) === 0) return { delivered: false };
 
+    let signature: string;
     try {
-      target.send(JSON.stringify({ type: "job", protocolVersion: PROTOCOL_VERSION, job }));
+      signature = signJob(this.env, job);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not sign job for dispatch.";
+      console.error("Gateway: job signing failed", error);
+      const failed = await this.markDeliveryFailed(job.id, job.tenantId, message);
+      if (failed) this.broadcast(job.tenantId, { type: "job.update", job: failed });
+      return { delivered: false };
+    }
+
+    try {
+      target.send(JSON.stringify({ type: "job", protocolVersion: PROTOCOL_VERSION, job, signature }));
     } catch {
       const failed = await this.markDeliveryFailed(job.id, job.tenantId, "Agent connection closed while dispatching");
       if (failed) this.broadcast(job.tenantId, { type: "job.update", job: failed });
@@ -636,7 +691,7 @@ export class Gateway extends DurableObject<Env> {
 
     const row = await this.getJobRow(job.id);
     if (row) {
-      const view = rowToJobView(row);
+      const view = await decryptJobRow(this.env, row);
       this.broadcast(view.tenantId, { type: "job.update", job: view });
       return { delivered: true };
     }
@@ -874,7 +929,7 @@ export class Gateway extends DurableObject<Env> {
 
   private async reloadJob(jobId: string): Promise<JobView | null> {
     const row = await this.getJobRow(jobId);
-    return row ? rowToJobView(row) : null;
+    return row ? await decryptJobRow(this.env, row) : null;
   }
 
   private async handleHello(att: AgentAttachment, msg: AgentHelloMessage, ws: WebSocket): Promise<void> {
@@ -1148,7 +1203,7 @@ export class Gateway extends DurableObject<Env> {
     if (new TextEncoder().encode(cleanOutput).length > JOB_OUTPUT_PREVIEW_BYTES) {
       const key = `${row.tenant_id}/jobs/${row.id}.txt`;
       try {
-        await this.env.OUTPUTS.put(key, cleanOutput, {
+        await this.env.OUTPUTS.put(key, await sealText(this.env, cleanOutput), {
           httpMetadata: { contentType: "text/plain; charset=utf-8" },
         });
         outputR2Key = key;
@@ -1158,6 +1213,7 @@ export class Gateway extends DurableObject<Env> {
         output = truncateUtf8(cleanOutput, MAX_OUTPUT_BYTES);
       }
     }
+    output = await sealText(this.env, output);
 
     await this.env.DB.prepare(
       `UPDATE jobs

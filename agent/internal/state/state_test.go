@@ -1,6 +1,8 @@
 package state
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,5 +56,17 @@ func TestSaveLoadIdentity(t *testing.T) {
 	}
 	if err := Save(dir, Identity{}); err == nil {
 		t.Fatal("expected incomplete identity to be rejected")
+	}
+	if dpapiAvailable() {
+		raw, err := os.ReadFile(IdentityPath(dir))
+		if err != nil {
+			t.Fatalf("read raw identity: %v", err)
+		}
+		if strings.Contains(string(raw), "super-secret") {
+			t.Fatal("identity.json must not contain the plaintext device secret on Windows")
+		}
+		if !strings.Contains(string(raw), "deviceSecretProtected") {
+			t.Fatal("expected protected device secret in identity.json")
+		}
 	}
 }

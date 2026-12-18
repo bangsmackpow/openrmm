@@ -405,12 +405,19 @@ namespace GoVnc
         private Stream ConnectRelayWithRetry()
         {
             const int maxAttempts = 4;
+            string relayUrl = WebSocketStream.StripFragment(options.RelayUrl);
+            string relayTicket = WebSocketStream.GetFragmentParam(options.RelayUrl, "ticket");
+            string fragmentFingerprint = WebSocketStream.GetFragmentParam(options.RelayUrl, "fingerprint");
+            if (!string.IsNullOrEmpty(fragmentFingerprint) && string.IsNullOrEmpty(options.TrustedTlsFingerprint))
+            {
+                options.TrustedTlsFingerprint = fragmentFingerprint;
+            }
             for (int attempt = 1; ; attempt++)
             {
                 try
                 {
                     if (attempt > 1) ClientLog.Write("relay connect attempt " + attempt + " of " + maxAttempts);
-                    return WebSocketStream.Connect(options.RelayUrl, "", options.ConnectTimeoutMs);
+                    return WebSocketStream.Connect(relayUrl, relayTicket, options.ConnectTimeoutMs);
                 }
                 catch (RelayConnectionException ex)
                 {

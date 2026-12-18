@@ -96,7 +96,10 @@ export function InteractiveTerminal({
 
       const base = new URL(info.realtimeOrigin || window.location.origin, window.location.origin);
       const scheme = base.protocol === "https:" ? "wss" : "ws";
-      const socket = new WebSocket(`${scheme}://${base.host}/terminal/connect?ticket=${encodeURIComponent(info.ticket)}`);
+      const socket = new WebSocket(`${scheme}://${base.host}/terminal/connect`, [
+        "rmm.v1",
+        `rmm.ticket.${info.ticket}`,
+      ]);
       socketRef.current = socket;
 
       connectTimerRef.current = window.setTimeout(() => {

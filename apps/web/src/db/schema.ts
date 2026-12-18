@@ -285,6 +285,8 @@ export const remoteSessions = sqliteTable(
     status: text("status").notNull().default("requested"),
     serverTokenHash: text("server_token_hash").notNull(),
     expiresAt: text("expires_at").notNull(),
+    /** Pinned SHA-256 of the endpoint's ephemeral VeNCrypt TLS certificate. */
+    tlsFingerprint: text("tls_fingerprint"),
     createdAt: text("created_at").notNull(),
     startedAt: text("started_at"),
     endedAt: text("ended_at"),

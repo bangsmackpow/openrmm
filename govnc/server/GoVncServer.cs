@@ -5,8 +5,12 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Net.Security;
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
@@ -138,16 +142,52 @@ namespace GoVnc.Server
                 Log.Write("capture preflight ok: " + initial.Bounds.Width + "x" + initial.Bounds.Height +
                           " at " + initial.Bounds.Left + "," + initial.Bounds.Top + " | " + initial.Diagnostics);
 
+                // Generate a fresh TLS certificate before connecting to the relay
+                // so the gateway relay only sees ciphertext inside this session's
+                // outer WebSocket TLS. The fingerprint is handed to the agent for
+                // the portal's viewer pin (VeNCrypt X509None = TLS only).
+                X509Certificate2 tlsCertificate;
+                string tlsFingerprint;
+                try
+                {
+                    tlsCertificate = CreateEphemeralTlsCertificate(out tlsFingerprint);
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("fatal: could not create session TLS certificate: " + ex.Message);
+                    return 1;
+                }
+                Log.Write("tls-fingerprint=" + tlsFingerprint);
+                string fingerprintFile = Environment.GetEnvironmentVariable("GOVNC_TLS_FINGERPRINT_FILE");
+                if (!string.IsNullOrEmpty(fingerprintFile))
+                {
+                    try
+                    {
+                        string dir = Path.GetDirectoryName(fingerprintFile);
+                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                        string tempFile = fingerprintFile + ".tmp";
+                        File.WriteAllText(tempFile, tlsFingerprint);
+                        if (File.Exists(fingerprintFile)) File.Delete(fingerprintFile);
+                        File.Move(tempFile, fingerprintFile);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Write("fatal: could not write TLS fingerprint file: " + ex.Message);
+                        return 1;
+                    }
+                }
+
                 WebSocketStream stream = WebSocketStream.Connect(relayUrl, relayAuth, 15000);
                 Log.Write("connected to relay");
                 try
                 {
-                    RfbServer server = new RfbServer(stream, maxSeconds, capture, initial.Bounds, initial.Frame);
+                    RfbServer server = new RfbServer(stream, maxSeconds, capture, initial.Bounds, initial.Frame, tlsCertificate);
                     server.Run();
                 }
                 finally
                 {
                     try { stream.Dispose(); } catch (Exception) { }
+                    try { tlsCertificate.Dispose(); } catch (Exception) { }
                     capture.Dispose();
                 }
                 Log.Write("session ended");
@@ -158,6 +198,35 @@ namespace GoVnc.Server
                 Log.Write("fatal: " + ex.Message + " | " + DesktopSwitcher.Describe());
                 Log.Write("fatal-stack: " + ex);
                 return 1;
+            }
+        }
+
+        private static X509Certificate2 CreateEphemeralTlsCertificate(out string fingerprint)
+        {
+            using (RSA rsa = RSA.Create(2048))
+            {
+                CertificateRequest request = new CertificateRequest(
+                    "CN=OpenRMM Remote Session", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+                request.CertificateExtensions.Add(new X509KeyUsageExtension(
+                    X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, false));
+                request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+                    new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
+                using (X509Certificate2 generated = request.CreateSelfSigned(
+                    DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(12)))
+                {
+                    string password = Guid.NewGuid().ToString("N");
+                    byte[] pfx = generated.Export(X509ContentType.Pfx, password);
+                    X509Certificate2 loaded = new X509Certificate2(pfx, password, X509KeyStorageFlags.Exportable);
+                    using (SHA256 sha = SHA256.Create())
+                    {
+                        byte[] hash = sha.ComputeHash(loaded.RawData);
+                        StringBuilder builder = new StringBuilder(hash.Length * 2);
+                        for (int i = 0; i < hash.Length; i++) builder.Append(hash[i].ToString("x2"));
+                        fingerprint = builder.ToString();
+                    }
+                    return loaded;
+                }
             }
         }
     }
@@ -484,7 +553,8 @@ namespace GoVnc.Server
         private const int EncodingCursor = -239;
         private const int EncodingClipboardUtf8 = -31001;
         private const int MaxClipboardBytes = 1024 * 1024;
-        private readonly Stream stream;
+        private Stream stream;
+        private readonly X509Certificate2 tlsCertificate;
         private readonly ScreenCapture capture;
         private readonly int maxSeconds;
         private readonly DateTime expiresAt;
@@ -521,9 +591,10 @@ namespace GoVnc.Server
         private DateTime lastCaptureLog;
         private DateTime lastClipboardLog;
 
-        public RfbServer(Stream stream, int maxSeconds, ScreenCapture capture, Rectangle bounds, byte[] initialFrame)
+        public RfbServer(Stream stream, int maxSeconds, ScreenCapture capture, Rectangle bounds, byte[] initialFrame, X509Certificate2 tlsCertificate)
         {
             this.stream = stream;
+            this.tlsCertificate = tlsCertificate;
             this.capture = capture;
             this.maxSeconds = maxSeconds;
             this.expiresAt = DateTime.UtcNow.AddSeconds(maxSeconds);
@@ -551,20 +622,42 @@ namespace GoVnc.Server
             int.TryParse(versionText.Substring(8, 3), out minor);
             protocolMinor = minor;
 
-            if (minor >= 7)
+            if (minor >= 8 && tlsCertificate != null)
             {
-                // One security type: None (1). The authenticated relay tunnel is the boundary.
-                Write(new byte[] { 1, 1 });
+                // Offer ONLY VeNCrypt (19) with X509None (260). The inner TLS
+                // handshake gives the viewer end-to-end encryption and certificate
+                // pinning; the authenticated WebSocket relay only sees ciphertext.
+                Write(new byte[] { 1, 19 });
                 byte[] chosen = ReadExact(1);
-                if (chosen[0] != 1) throw new InvalidOperationException("Client did not select security type None.");
-                if (minor >= 8)
-                {
-                    Write(new byte[] { 0, 0, 0, 0 });
-                }
+                if (chosen[0] != 19) throw new InvalidOperationException("Client did not select security type VeNCrypt.");
+                // VeNCrypt 0.2 version negotiation.
+                Write(new byte[] { 0, 2 });
+                byte[] clientVersion = ReadExact(2);
+                if (clientVersion[0] != 0 || clientVersion[1] < 2)
+                    throw new InvalidOperationException("Client rejected VeNCrypt 0.2.");
+                Write(new byte[] { 0 }); // version accepted
+                Write(new byte[] { 1 }); // one subtype
+                byte[] subtype = new byte[4];
+                WriteU32(subtype, 0, 260); // X509None: TLS only, no VNC password
+                Write(subtype);
+                byte[] selectedSubtype = ReadExact(4);
+                uint selected = ((uint)selectedSubtype[0] << 24) | ((uint)selectedSubtype[1] << 16) |
+                                ((uint)selectedSubtype[2] << 8) | selectedSubtype[3];
+                if (selected != 260) throw new InvalidOperationException("Client selected unsupported VeNCrypt subtype " + selected + ".");
+                Write(new byte[] { 1 }); // TLS upgrade accepted
+                SslStream ssl = new SslStream(stream, false);
+                ssl.AuthenticateAsServer(tlsCertificate, false, SslProtocols.Tls12, false);
+                stream = ssl;
+                // RFB 3.8 SecurityResult = OK after the TLS handshake.
+                Write(new byte[] { 0, 0, 0, 0 });
+            }
+            else if (minor >= 7)
+            {
+                throw new InvalidOperationException("RFB 3.7 clients are not supported; GoVNC requires RFB 3.8 with VeNCrypt TLS.");
             }
             else
             {
-                Write(new byte[] { 0, 0, 0, 1 });
+                throw new InvalidOperationException("Unsupported RFB version: " + versionText.Trim());
             }
 
             ReadExact(1); // ClientInit shared flag
