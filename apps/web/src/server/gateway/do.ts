@@ -583,16 +583,43 @@ export class Gateway extends DurableObject<Env> {
       if (compareVersions(device.agent_version, minVersion) >= 0) continue;
       if (compareVersions(device.agent_version, "0.10.0") < 0) continue;
       const recentCutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-      const existing = await this.env.DB.prepare(
-        `SELECT id FROM jobs
-          WHERE tenant_id = ? AND device_id = ?
+      const staleCutoff = new Date(Date.now() - 60 * 1000).toISOString();
+      const recentUpdate = await this.env.DB.prepare(
+        `SELECT id, status, created_at FROM jobs
+          WHERE tenant_id = ? AND device_id = ? AND created_by = 'system:agent-update'
             AND (status NOT IN ('succeeded','failed','timed_out','cancelled','delivery_failed')
-                 OR (created_by = 'system:agent-update' AND created_at > ?))
-          LIMIT 1`,
+                 OR created_at > ?)
+          ORDER BY created_at DESC LIMIT 1`,
       )
         .bind(att.tenantId, att.deviceId, recentCutoff)
+        .first<{ id: string; status: string; created_at: string }>();
+      if (recentUpdate) {
+        const staleDispatched =
+          (recentUpdate.status === "queued" || recentUpdate.status === "dispatched") &&
+          recentUpdate.created_at <= staleCutoff;
+        if (!staleDispatched) continue;
+        await this.env.DB.prepare(
+          `UPDATE jobs SET status = 'delivery_failed', error = ?, completed_at = ?
+            WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched')`,
+        )
+          .bind(
+            "Agent disconnected before auto-update started; retrying on reconnect.",
+            isoNow(),
+            recentUpdate.id,
+            att.tenantId,
+          )
+          .run();
+      }
+      const activeOtherJob = await this.env.DB.prepare(
+        `SELECT id FROM jobs
+          WHERE tenant_id = ? AND device_id = ?
+            AND created_by IS NOT 'system:agent-update'
+            AND status NOT IN ('succeeded','failed','timed_out','cancelled','delivery_failed')
+          LIMIT 1`,
+      )
+        .bind(att.tenantId, att.deviceId)
         .first<{ id: string }>();
-      if (existing) continue;
+      if (activeOtherJob) continue;
 
       const jobId = `job_${crypto.randomUUID()}`;
       const createdAt = isoNow();
