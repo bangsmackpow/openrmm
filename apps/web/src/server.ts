@@ -14,6 +14,8 @@ export { Gateway } from "#/server/gateway/do";
 export { RemoteSession } from "#/server/gateway/remote-session";
 
 const CATALOG_CRON = "23 */6 * * *";
+/** Older online agents (>=0.10.0, which support `rmm-agent update`) are nudged by cron. */
+const MIN_AGENT_VERSION = "0.11.0";
 
 function websocketOriginOf(value: string | undefined): string {
   const raw = (value ?? "").trim();
@@ -128,6 +130,18 @@ export default {
         })
         .catch((error) => {
           console.error("monitoring tick failed", error);
+        }),
+    );
+    ctx.waitUntil(
+      env.GATEWAY.get(env.GATEWAY.idFromName("global"))
+        .nudgeOutdatedAgents(MIN_AGENT_VERSION)
+        .then((result) => {
+          if (result.dispatched > 0) {
+            console.log("agent update nudge", JSON.stringify({ minVersion: MIN_AGENT_VERSION, ...result }));
+          }
+        })
+        .catch((error) => {
+          console.error("agent update nudge failed", error);
         }),
     );
     ctx.waitUntil(

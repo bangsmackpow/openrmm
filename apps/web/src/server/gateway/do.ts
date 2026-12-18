@@ -27,6 +27,7 @@ import {
   type PatchOperationRow,
 } from "#/server/patches/shared";
 import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
+import { BUILTIN_SCRIPTS } from "#/server/scripts/builtins";
 import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, stripAnsi, type JobRow } from "./shared";
 import { decryptJobRow, sealText } from "#/server/security/data-crypto";
 import { signJob } from "#/server/security/job-signing";
@@ -556,6 +557,83 @@ export class Gateway extends DurableObject<Env> {
       }
     }
     this.broadcast(att.tenantId, { type: "patch.operation", operationId: row.id, deviceId: row.device_id });
+  }
+
+  /**
+   * RPC: push the built-in Update RMM agent job to connected agents older
+   * than minVersion (but new enough to understand the `update` command).
+   * Called by the minute cron so security/remote-protocol updates roll out
+   * promptly instead of waiting for each agent's 6-hour updater poll.
+   */
+  async nudgeOutdatedAgents(minVersion: string): Promise<{ dispatched: number }> {
+    const builtin = BUILTIN_SCRIPTS.find((entry) => entry.id === "update-rmm-agent");
+    if (!builtin) return { dispatched: 0 };
+    const seen = new Set<string>();
+    let dispatched = 0;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (att?.kind !== "agent" || ws.readyState !== 1 || seen.has(att.deviceId)) continue;
+      seen.add(att.deviceId);
+      const device = await this.env.DB.prepare(
+        "SELECT agent_version FROM devices WHERE id = ? AND tenant_id = ?",
+      )
+        .bind(att.deviceId, att.tenantId)
+        .first<{ agent_version: string }>();
+      if (!device) continue;
+      if (compareVersions(device.agent_version, minVersion) >= 0) continue;
+      if (compareVersions(device.agent_version, "0.10.0") < 0) continue;
+      const recentCutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+      const existing = await this.env.DB.prepare(
+        `SELECT id FROM jobs
+          WHERE tenant_id = ? AND device_id = ?
+            AND (status NOT IN ('succeeded','failed','timed_out','cancelled','delivery_failed')
+                 OR (created_by = 'system:agent-update' AND created_at > ?))
+          LIMIT 1`,
+      )
+        .bind(att.tenantId, att.deviceId, recentCutoff)
+        .first<{ id: string }>();
+      if (existing) continue;
+
+      const jobId = `job_${crypto.randomUUID()}`;
+      const createdAt = isoNow();
+      const job: ProtocolJob = {
+        id: jobId,
+        tenantId: att.tenantId,
+        deviceId: att.deviceId,
+        kind: "command",
+        engine: builtin.engine,
+        script: builtin.script,
+        timeoutSeconds: builtin.timeoutSeconds,
+        createdAt,
+      };
+      await this.env.DB.prepare(
+        `INSERT INTO jobs
+           (id, tenant_id, device_id, kind, engine, script, timeout_seconds, status, created_by, created_at)
+         VALUES (?, ?, ?, 'command', ?, ?, ?, 'queued', 'system:agent-update', ?)`,
+      )
+        .bind(
+          jobId,
+          att.tenantId,
+          att.deviceId,
+          builtin.engine,
+          await sealText(this.env, builtin.script),
+          builtin.timeoutSeconds,
+          createdAt,
+        )
+        .run();
+      const result = await this.dispatchJob(job);
+      if (result.delivered) {
+        dispatched += 1;
+      } else {
+        await this.env.DB.prepare(
+          `UPDATE jobs SET status = 'delivery_failed', error = ?, completed_at = ?
+            WHERE id = ? AND tenant_id = ? AND status = 'queued'`,
+        )
+          .bind("Agent connection closed before auto-update could be dispatched.", isoNow(), jobId, att.tenantId)
+          .run();
+      }
+    }
+    return { dispatched };
   }
 
   // RPC: force an agent to reconnect after its device moved to another tenant.
