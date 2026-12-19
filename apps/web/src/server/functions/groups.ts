@@ -13,6 +13,7 @@ import {
   type GroupDevice,
 } from "#/lib/groups";
 import { loadTenantGroups } from "#/server/groups";
+import { reconcileSoftwarePoliciesAndPush } from "#/server/software/policies";
 
 export interface SiteOption {
   id: string;
@@ -107,6 +108,7 @@ export const createGroupFn = createServerFn({ method: "POST" })
     )
       .bind(id, ctx.tenant.id, name, data.description?.trim() || null, data.kind, rulesJson, ctx.user.id, now, now)
       .run();
+    await reconcileSoftwarePoliciesAndPush(env, ctx.tenant.id);
     await writeAudit({
       tenantId: ctx.tenant.id,
       actorUserId: ctx.user.id,
@@ -152,6 +154,7 @@ export const updateGroupFn = createServerFn({ method: "POST" })
     )
       .bind(name, data.description?.trim() || null, rulesJson, now, data.groupId, ctx.tenant.id)
       .run();
+    await reconcileSoftwarePoliciesAndPush(env, ctx.tenant.id);
     await writeAudit({
       tenantId: ctx.tenant.id,
       actorUserId: ctx.user.id,
@@ -209,6 +212,7 @@ export const setStaticGroupMembersFn = createServerFn({ method: "POST" })
       ),
     ];
     await env.DB.batch(statements);
+    await reconcileSoftwarePoliciesAndPush(env, ctx.tenant.id);
     await writeAudit({
       tenantId: ctx.tenant.id,
       actorUserId: ctx.user.id,
@@ -231,20 +235,42 @@ export const deleteGroupFn = createServerFn({ method: "POST" })
       .bind(data.groupId, ctx.tenant.id)
       .first<{ id: string; name: string; kind: string }>();
     if (!group) throw new Error("Group not found in this workspace.");
+    const softwarePolicyCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM software_policies WHERE tenant_id = ? AND target_type = 'group' AND target_id = ?",
+    )
+      .bind(ctx.tenant.id, group.id)
+      .first<{ count: number }>();
+    const patchPolicyCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM patch_policies WHERE tenant_id = ? AND target_type = 'group' AND target_id = ?",
+    )
+      .bind(ctx.tenant.id, group.id)
+      .first<{ count: number }>();
     await env.DB.batch([
       env.DB.prepare("DELETE FROM device_group_memberships WHERE tenant_id = ? AND group_id = ?").bind(
         ctx.tenant.id,
         group.id,
       ),
+      env.DB.prepare(
+        "DELETE FROM software_policies WHERE tenant_id = ? AND target_type = 'group' AND target_id = ?",
+      ).bind(ctx.tenant.id, group.id),
+      env.DB.prepare(
+        "DELETE FROM patch_policies WHERE tenant_id = ? AND target_type = 'group' AND target_id = ?",
+      ).bind(ctx.tenant.id, group.id),
       env.DB.prepare("DELETE FROM device_groups WHERE id = ? AND tenant_id = ?").bind(group.id, ctx.tenant.id),
     ]);
+    await reconcileSoftwarePoliciesAndPush(env, ctx.tenant.id);
     await writeAudit({
       tenantId: ctx.tenant.id,
       actorUserId: ctx.user.id,
       action: "group.deleted",
       targetType: "group",
       targetId: group.id,
-      metadata: { name: group.name, kind: group.kind },
+      metadata: {
+        name: group.name,
+        kind: group.kind,
+        removedSoftwarePolicies: softwarePolicyCount?.count ?? 0,
+        removedPatchPolicies: patchPolicyCount?.count ?? 0,
+      },
     });
     return { deleted: true };
   });

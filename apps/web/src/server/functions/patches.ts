@@ -2,9 +2,10 @@ import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { requireMember, writeAudit } from "#/server/authz";
+import { isAdminRole, requireMember, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
+import { loadPatchesPageData } from "#/server/patches/page-data";
 import {
   parseJsonArray,
   PATCH_ACTIVE_STATUSES,
@@ -19,22 +20,10 @@ import {
 } from "#/server/patches/shared";
 import type { PatchUpdate } from "@rmm/protocol";
 
-export interface PatchDeviceView {
-  id: string;
-  name: string;
-  hostname: string;
-  os: string;
-  osVersion: string | null;
-  agentVersion: string;
-  online: boolean;
-  patch: PatchStatusView | null;
-}
-
-export interface PatchesPageData {
-  devices: PatchDeviceView[];
-  operations: PatchOperationView[];
-  generatedAt: string;
-}
+export type {
+  PatchDeviceView,
+  PatchesPageData,
+} from "#/server/patches/page-data";
 
 export interface DevicePatchData {
   deviceId: string;
@@ -42,15 +31,6 @@ export interface DevicePatchData {
   deviceOnline: boolean;
   patch: PatchStatusView | null;
   operations: PatchOperationView[];
-}
-
-interface PatchDeviceRow {
-  id: string;
-  name: string;
-  hostname: string;
-  os: string;
-  os_version: string | null;
-  agent_version: string;
 }
 
 interface PatchOperationJoinedRow extends PatchOperationRow {
@@ -74,42 +54,7 @@ async function loadOnlineIds(): Promise<string[]> {
 
 export const getPatchesPageFn = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await requireMember();
-  const [deviceRows, statusRows, operationRows, onlineIds] = await Promise.all([
-    env.DB.prepare(
-      "SELECT id, name, hostname, os, os_version, agent_version FROM devices WHERE tenant_id = ? ORDER BY name COLLATE NOCASE",
-    )
-      .bind(ctx.tenant.id)
-      .all<PatchDeviceRow>(),
-    env.DB.prepare("SELECT * FROM device_patch_status WHERE tenant_id = ?")
-      .bind(ctx.tenant.id)
-      .all<PatchStatusRow>(),
-    env.DB.prepare(
-      `SELECT po.*, d.name AS device_name
-         FROM patch_operations po
-         LEFT JOIN devices d ON d.id = po.device_id AND d.tenant_id = po.tenant_id
-        WHERE po.tenant_id = ?
-        ORDER BY po.created_at DESC
-        LIMIT 60`,
-    )
-      .bind(ctx.tenant.id)
-      .all<PatchOperationJoinedRow>(),
-    loadOnlineIds(),
-  ]);
-
-  const online = new Set(onlineIds);
-  const statusByDevice = new Map((statusRows.results ?? []).map((row) => [row.device_id, rowToPatchStatusView(row)]));
-  const devices: PatchDeviceView[] = (deviceRows.results ?? []).map((row) => ({
-    id: row.id,
-    name: row.name,
-    hostname: row.hostname,
-    os: row.os,
-    osVersion: row.os_version,
-    agentVersion: row.agent_version,
-    online: online.has(row.id),
-    patch: statusByDevice.get(row.id) ?? null,
-  }));
-  const operations = (operationRows.results ?? []).map(rowToPatchOperationView);
-  return { devices, operations, generatedAt: isoNow() } satisfies PatchesPageData;
+  return loadPatchesPageData(ctx.tenant.id, isAdminRole(ctx.role));
 });
 
 export const getDevicePatchFn = createServerFn({ method: "GET" })

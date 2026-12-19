@@ -27,6 +27,7 @@ import {
   type PatchOperationRow,
 } from "#/server/patches/shared";
 import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
+import { reconcileSoftwarePolicies } from "#/server/software/policies";
 import { BUILTIN_SCRIPTS } from "#/server/scripts/builtins";
 import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, stripAnsi, type JobRow } from "./shared";
 import { decryptJobRow, sealText } from "#/server/security/data-crypto";
@@ -1063,6 +1064,14 @@ export class Gateway extends DurableObject<Env> {
       .run();
 
     try {
+      // Device OS/build changes can alter smart group membership, so reconcile
+      // policy-sourced software rows before computing the desired manifest.
+      await reconcileSoftwarePolicies(this.env, att.tenantId);
+    } catch (error) {
+      console.error("Gateway: failed to reconcile software policies on hello", error);
+    }
+
+    try {
       await this.refreshAndPushSoftware(att, ws);
     } catch (error) {
       console.error("Gateway: failed to push initial software state", error);
@@ -1116,8 +1125,8 @@ export class Gateway extends DurableObject<Env> {
       if (!release) continue;
       await this.env.DB.prepare(
         `INSERT OR IGNORE INTO device_software
-           (tenant_id, device_id, app_id, target_version, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
+           (tenant_id, device_id, app_id, target_version, status, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'pending', 'auto', ?, ?)`,
       )
         .bind(att.tenantId, att.deviceId, definition.id, release.version, now, now)
         .run();

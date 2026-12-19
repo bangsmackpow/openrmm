@@ -6,6 +6,7 @@ import { requirePlatformAdmin, writeAudit } from "#/server/authz";
 import { sendWorkspaceInvitationEmail } from "#/server/security/email";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
+import { reconcileSoftwarePolicies } from "#/server/software/policies";
 
 export interface AdminTenantView {
   id: string;
@@ -369,6 +370,26 @@ export const adminMoveDevicesFn = createServerFn({ method: "POST" })
     const statements: D1PreparedStatement[] = [];
     for (const [sourceTenantId, ids] of bySource) {
       const inClause = placeholders(ids.length);
+      // Source-workspace policy state, static group membership, site assignment,
+      // and internal notes do not follow a device into another tenant.
+      statements.push(
+        env.DB.prepare(
+          `DELETE FROM device_software WHERE tenant_id = ? AND device_id IN (${inClause}) AND source = 'policy'`,
+        ).bind(sourceTenantId, ...ids),
+        env.DB.prepare(
+          `DELETE FROM device_group_memberships WHERE tenant_id = ? AND device_id IN (${inClause})`,
+        ).bind(sourceTenantId, ...ids),
+        env.DB.prepare(`DELETE FROM device_notes WHERE tenant_id = ? AND device_id IN (${inClause})`).bind(
+          sourceTenantId,
+          ...ids,
+        ),
+        env.DB.prepare(
+          `DELETE FROM software_policies WHERE tenant_id = ? AND target_type = 'device' AND target_id IN (${inClause})`,
+        ).bind(sourceTenantId, ...ids),
+        env.DB.prepare(
+          `DELETE FROM patch_policies WHERE tenant_id = ? AND target_type = 'device' AND target_id IN (${inClause})`,
+        ).bind(sourceTenantId, ...ids),
+      );
       for (const table of DEVICE_TENANT_TABLES_WITH_DEVICE_ID) {
         if (!existingTables.has(table)) continue;
         statements.push(
@@ -379,11 +400,25 @@ export const adminMoveDevicesFn = createServerFn({ method: "POST" })
       }
       statements.push(
         env.DB.prepare(
-          `UPDATE devices SET tenant_id = ?, updated_at = ? WHERE id IN (${inClause}) AND tenant_id = ?`,
+          `UPDATE devices SET tenant_id = ?, site_id = NULL, updated_at = ? WHERE id IN (${inClause}) AND tenant_id = ?`,
         ).bind(target.id, now, ...ids, sourceTenantId),
       );
     }
     await env.DB.batch(statements);
+
+    const affectedTenants = new Set<string>([target.id, ...bySource.keys()]);
+    for (const tenantId of affectedTenants) {
+      try {
+        await reconcileSoftwarePolicies(env, tenantId);
+      } catch (error) {
+        console.warn("Failed to reconcile software policies after device move", tenantId, error);
+      }
+    }
+    try {
+      await gatewayStub(env).refreshAllSoftware();
+    } catch (error) {
+      console.warn("Failed to refresh software after device move", error);
+    }
 
     for (const row of moved) {
       await writeAudit({

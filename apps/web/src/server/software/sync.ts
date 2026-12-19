@@ -1,5 +1,6 @@
 import { gatewayStub } from "#/server/gateway/stub";
 import { isoNow } from "#/server/gateway/shared";
+import { reconcileAllSoftwarePolicies } from "#/server/software/policies";
 
 const FETCH_TIMEOUT_MS = 15_000;
 
@@ -177,6 +178,7 @@ export async function refreshSoftwareCatalogAndNotify(env: Env): Promise<Softwar
   const sync = await syncSoftwareCatalog(env);
   let pushed = 0;
   try {
+    await reconcileAllSoftwarePolicies(env);
     pushed = (await gatewayStub(env).refreshAllSoftware()).pushed;
   } catch (error) {
     sync.errors.gateway = error instanceof Error ? error.message : String(error);

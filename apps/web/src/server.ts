@@ -7,6 +7,7 @@ import {
   handleTerminalConnect,
 } from "#/server/gateway/agent-api";
 import { runMonitoringTick } from "#/server/monitoring/tick";
+import { runPatchPolicyTick } from "#/server/patches/policy-tick";
 import { runPatchTick } from "#/server/patches/tick";
 import { runRetentionCleanup } from "#/server/security/retention";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
@@ -153,6 +154,15 @@ export default {
         })
         .catch((error) => {
           console.error("patch tick failed", error);
+        }),
+    );
+    ctx.waitUntil(
+      runPatchPolicyTick(env)
+        .then((result) => {
+          if (result.dispatched > 0) console.log("patch policy tick", JSON.stringify(result));
+        })
+        .catch((error) => {
+          console.error("patch policy tick failed", error);
         }),
     );
     const scheduledMs = Number.isFinite(controller.scheduledTime) ? controller.scheduledTime : Date.now();

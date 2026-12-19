@@ -1,5 +1,5 @@
 import { patchScanUploadSchema } from "@rmm/protocol";
-import { computePatchCounts } from "#/server/patches/shared";
+import { computePatchCounts, parseJsonArray, type StoredPatchUpdate } from "#/server/patches/shared";
 import { authenticateDevice, recordDeviceWanIp } from "./agent-api";
 import { isoNow } from "./shared";
 import { gatewayStub } from "./stub";
@@ -61,8 +61,25 @@ export async function handlePatchUpload(request: Request, env: Env): Promise<Res
       .bind(device.id, device.tenant_id, error, input.source, now, now)
       .run();
   } else {
-    const counts = computePatchCounts(input.updates);
-    const missingJson = JSON.stringify(input.updates);
+    // Preserve each missing update's first-seen timestamp across scans so patch
+    // policy deferral periods measure how long an update has been missing.
+    const previous = await env.DB.prepare(
+      "SELECT missing_json FROM device_patch_status WHERE device_id = ? AND tenant_id = ?",
+    )
+      .bind(device.id, device.tenant_id)
+      .first<{ missing_json: string }>();
+    const previousFirstSeen = new Map<string, string>();
+    for (const item of parseJsonArray<StoredPatchUpdate>(previous?.missing_json)) {
+      if (item.updateId && item.firstSeenAt) {
+        previousFirstSeen.set(item.updateId.toLowerCase(), item.firstSeenAt);
+      }
+    }
+    const storedUpdates: StoredPatchUpdate[] = input.updates.map((update) => ({
+      ...update,
+      firstSeenAt: previousFirstSeen.get(update.updateId.toLowerCase()) ?? now,
+    }));
+    const counts = computePatchCounts(storedUpdates);
+    const missingJson = JSON.stringify(storedUpdates);
     const recentJson = JSON.stringify(input.recentInstalled);
     await env.DB.prepare(
       `INSERT INTO device_patch_status

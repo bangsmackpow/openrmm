@@ -1,11 +1,19 @@
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireAdmin, requireMember, writeAudit } from "#/server/authz";
+import { isAdminRole, requireAdmin, requireMember, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
-import { SOFTWARE_CATALOG, getSoftwareDefinition } from "#/server/software/catalog";
+import { getSoftwareDefinition } from "#/server/software/catalog";
+import { loadSoftwarePageData } from "#/server/software/page-data";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
+
+export type {
+  SoftwareAppView,
+  SoftwareDeploymentView,
+  SoftwarePageData,
+  SoftwarePolicyView,
+} from "#/server/software/page-data";
 
 interface ReleaseRow {
   app_id: string;
@@ -15,118 +23,9 @@ interface ReleaseRow {
   updated_at: string;
 }
 
-interface DeviceRow {
-  id: string;
-  name: string;
-}
-
-interface DeploymentRow {
-  tenant_id: string;
-  device_id: string;
-  app_id: string;
-  target_version: string;
-  installed_version: string | null;
-  status: string;
-  progress: number | null;
-  message: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface SoftwareDeploymentView {
-  deviceId: string;
-  deviceName: string;
-  online: boolean;
-  targetVersion: string;
-  installedVersion: string | null;
-  status: string;
-  progress: number | null;
-  message: string | null;
-  updatedAt: string;
-}
-
-export interface SoftwareAppView {
-  id: string;
-  name: string;
-  publisher: string;
-  channel: string;
-  description: string;
-  installerType: string;
-  autoInstall: boolean;
-  latestVersion: string | null;
-  downloadUrl: string | null;
-  sha256: string | null;
-  releaseUpdatedAt: string | null;
-  deployments: SoftwareDeploymentView[];
-}
-
-export interface SoftwarePageData {
-  apps: SoftwareAppView[];
-  devices: Array<{ id: string; name: string; online: boolean }>;
-  generatedAt: string;
-}
-
-async function loadSoftwarePage(tenantId: string): Promise<SoftwarePageData> {
-  const [devicesResult, deploymentsResult, releasesResult, onlineIds] = await Promise.all([
-    env.DB.prepare("SELECT id, name FROM devices WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
-      .bind(tenantId)
-      .all<DeviceRow>(),
-    env.DB.prepare("SELECT * FROM device_software WHERE tenant_id = ?")
-      .bind(tenantId)
-      .all<DeploymentRow>(),
-    env.DB.prepare("SELECT * FROM software_releases").all<ReleaseRow>(),
-    gatewayStub(env).getOnlineDeviceIds(),
-  ]);
-
-  const devices = devicesResult.results ?? [];
-  const deployments = deploymentsResult.results ?? [];
-  const releases = new Map((releasesResult.results ?? []).map((row) => [row.app_id, row]));
-  const online = new Set(onlineIds);
-  const deviceNames = new Map(devices.map((device) => [device.id, device.name]));
-
-  const apps: SoftwareAppView[] = SOFTWARE_CATALOG.map((definition) => {
-    const release = releases.get(definition.id) ?? null;
-    const appDeployments: SoftwareDeploymentView[] = deployments
-      .filter((row) => row.app_id === definition.id)
-      .map((row) => ({
-        deviceId: row.device_id,
-        deviceName: deviceNames.get(row.device_id) ?? "Unknown device",
-        online: online.has(row.device_id),
-        targetVersion: row.target_version,
-        installedVersion: row.installed_version,
-        status: row.status,
-        progress: row.progress,
-        message: row.message,
-        updatedAt: row.updated_at,
-      }))
-      .sort((left, right) => left.deviceName.localeCompare(right.deviceName));
-
-    return {
-      id: definition.id,
-      name: definition.name,
-      publisher: definition.publisher,
-      channel: definition.channel,
-      description: definition.description,
-      installerType: definition.installerType,
-      autoInstall: Boolean(definition.autoInstall),
-      latestVersion: release?.version ?? null,
-      downloadUrl: release?.download_url ?? null,
-      sha256: release?.sha256 ?? null,
-      releaseUpdatedAt: release?.updated_at ?? null,
-      deployments: appDeployments,
-    };
-  });
-
-  return {
-    apps,
-    devices: devices.map((device) => ({ id: device.id, name: device.name, online: online.has(device.id) })),
-    generatedAt: isoNow(),
-  };
-}
-
 export const getSoftwarePageFn = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await requireMember();
-  return loadSoftwarePage(ctx.tenant.id);
+  return loadSoftwarePageData(ctx.tenant.id, isAdminRole(ctx.role));
 });
 
 const deployInputSchema = z.object({
@@ -180,6 +79,7 @@ export const deploySoftwareFn = createServerFn({ method: "POST" })
            status = 'pending',
            progress = NULL,
            message = NULL,
+           source = 'manual',
            updated_at = excluded.updated_at`,
       )
         .bind(ctx.tenant.id, deviceId, definition.id, release.version, now, now)
@@ -201,7 +101,7 @@ export const deploySoftwareFn = createServerFn({ method: "POST" })
       },
     });
 
-    return loadSoftwarePage(ctx.tenant.id);
+    return loadSoftwarePageData(ctx.tenant.id, isAdminRole(ctx.role));
   });
 
 export const refreshSoftwareCatalogFn = createServerFn({ method: "POST" }).handler(async () => {
@@ -214,5 +114,5 @@ export const refreshSoftwareCatalogFn = createServerFn({ method: "POST" }).handl
     targetType: "software",
     metadata: { changed: result.changed, errors: result.errors, pushed: result.pushed },
   });
-  return { page: await loadSoftwarePage(ctx.tenant.id), result };
+  return { page: await loadSoftwarePageData(ctx.tenant.id, isAdminRole(ctx.role)), result };
 });

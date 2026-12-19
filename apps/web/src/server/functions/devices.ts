@@ -19,6 +19,7 @@ import { isoNow, type JobRow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { decryptJobRow, openText, sealText } from "#/server/security/data-crypto";
 import { loadTenantGroups, type DeviceGroupView, type GroupDevice } from "#/server/groups";
+import { reconcileSoftwarePoliciesAndPush } from "#/server/software/policies";
 
 /**
  * Origin used by machine clients (agent, installer, downloads, realtime WSS).
@@ -478,6 +479,7 @@ export const updateDeviceSiteFn = createServerFn({ method: "POST" })
     await env.DB.prepare("UPDATE devices SET site_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?")
       .bind(site?.id ?? null, now, device.id, ctx.tenant.id)
       .run();
+    await reconcileSoftwarePoliciesAndPush(env, ctx.tenant.id);
     await writeAudit({
       tenantId: ctx.tenant.id,
       actorUserId: ctx.user.id,

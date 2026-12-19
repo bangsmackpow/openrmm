@@ -6,16 +6,36 @@ import {
   Clock,
   History,
   LoaderCircle,
+  Pencil,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   Shield,
+  Trash2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PatchRebootCountdown } from "#/components/PatchRebootBanner";
 import { formatDateTime, formatRelativeTime, friendlyError } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
+import {
+  PATCH_POLICY_DEFAULT_PRECEDENCE,
+  PATCH_POLICY_MAX_DEFERRAL_DAYS,
+  PATCH_POLICY_MAX_PRECEDENCE,
+  PATCH_REBOOT_MODES,
+  PATCH_UPDATE_SCOPE_LABELS,
+  PATCH_UPDATE_SCOPES,
+  type PatchPolicyView,
+  type PatchRebootMode,
+  type PatchUpdateScope,
+} from "#/lib/patch-policies";
+import {
+  POLICY_TARGET_TYPE_LABELS,
+  POLICY_TARGET_TYPES,
+  resolvePolicyTargetDeviceIds,
+  type PolicyTargetType,
+} from "#/lib/policy-targets";
 import {
   cancelPatchOperationFn,
   cancelPatchRebootFn,
@@ -29,10 +49,17 @@ import {
   type PatchDeviceView,
 } from "#/server/functions/patches";
 import {
+  createPatchPolicyFn,
+  deletePatchPolicyFn,
+  setPatchPolicyEnabledFn,
+  updatePatchPolicyFn,
+} from "#/server/functions/patch-policies";
+import {
   isCriticalPatchUpdate,
   isPatchOperationActive,
   isSecurityPatchUpdate,
   type PatchOperationView,
+  type StoredPatchUpdate,
 } from "#/server/patches/shared";
 
 export const Route = createFileRoute("/_app/patches")({
@@ -217,6 +244,7 @@ function PatchesPage() {
   const search = Route.useSearch();
   const navigate = useNavigate();
   const [data, setData] = useState(initial);
+  const [hydrated, setHydrated] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
@@ -224,6 +252,21 @@ function PatchesPage() {
   const [scanningDeviceId, setScanningDeviceId] = useState<string | null>(null);
   const [busyOperationId, setBusyOperationId] = useState<string | null>(null);
   const [cancelingRebootId, setCancelingRebootId] = useState<string | null>(null);
+  const [policyForm, setPolicyForm] = useState<{
+    policyId: string | null;
+    name: string;
+    targetType: PolicyTargetType;
+    targetId: string;
+    enabled: boolean;
+    precedence: number;
+    deferralDays: number;
+    updateScope: PatchUpdateScope;
+    rebootMode: PatchRebootMode;
+    submitting: boolean;
+    error: string | null;
+  } | null>(null);
+  const [policyBusy, setPolicyBusy] = useState<string | null>(null);
+  const [policyNotice, setPolicyNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const scheduledRefresh = useRef<number | null>(null);
 
   const [installDialog, setInstallDialog] = useState<{
@@ -275,7 +318,7 @@ function PatchesPage() {
   );
 
   const groupedUpdates = useMemo(() => {
-    const groups = new Map<string, PatchUpdate[]>();
+    const groups = new Map<string, StoredPatchUpdate[]>();
     for (const update of selectedPatch?.updates ?? []) {
       const category = updateCategory(update);
       const list = groups.get(category) ?? [];
@@ -332,6 +375,8 @@ function PatchesPage() {
       scheduleRefresh();
     }
   });
+
+  useEffect(() => setHydrated(true), []);
 
   useEffect(() => {
     if (connected) void refreshPage();
@@ -516,6 +561,150 @@ function PatchesPage() {
     }
   }
 
+  function openCreatePatchPolicy() {
+    setPolicyNotice(null);
+    setPolicyForm({
+      policyId: null,
+      name: "",
+      targetType: "all",
+      targetId: "",
+      enabled: true,
+      precedence: PATCH_POLICY_DEFAULT_PRECEDENCE,
+      deferralDays: 0,
+      updateScope: "security_critical",
+      rebootMode: "never",
+      submitting: false,
+      error: null,
+    });
+  }
+
+  function openEditPatchPolicy(policy: PatchPolicyView) {
+    setPolicyNotice(null);
+    setPolicyForm({
+      policyId: policy.id,
+      name: policy.name,
+      targetType: policy.targetType,
+      targetId: policy.targetId ?? "",
+      enabled: policy.enabled,
+      precedence: policy.precedence,
+      deferralDays: policy.deferralDays,
+      updateScope: policy.updateScope,
+      rebootMode: policy.rebootMode,
+      submitting: false,
+      error: null,
+    });
+  }
+
+  function setPolicyError(message: string) {
+    setPolicyForm((previous) => (previous ? { ...previous, error: message } : previous));
+  }
+
+  async function submitPatchPolicy() {
+    if (!policyForm) return;
+    const name = policyForm.name.trim();
+    if (name.length < 2) {
+      setPolicyError("Policy name must be at least 2 characters.");
+      return;
+    }
+    if (policyForm.targetType !== "all" && !policyForm.targetId) {
+      setPolicyError("Choose a target for this policy.");
+      return;
+    }
+    if (
+      !Number.isInteger(policyForm.precedence) ||
+      policyForm.precedence < 0 ||
+      policyForm.precedence > PATCH_POLICY_MAX_PRECEDENCE
+    ) {
+      setPolicyError(`Precedence must be a whole number from 0 to ${PATCH_POLICY_MAX_PRECEDENCE}.`);
+      return;
+    }
+    if (
+      !Number.isInteger(policyForm.deferralDays) ||
+      policyForm.deferralDays < 0 ||
+      policyForm.deferralDays > PATCH_POLICY_MAX_DEFERRAL_DAYS
+    ) {
+      setPolicyError(`Deferral days must be a whole number from 0 to ${PATCH_POLICY_MAX_DEFERRAL_DAYS}.`);
+      return;
+    }
+    setPolicyForm((previous) => (previous ? { ...previous, submitting: true, error: null } : previous));
+    const payload = {
+      name,
+      targetType: policyForm.targetType,
+      targetId: policyForm.targetType === "all" ? null : policyForm.targetId,
+      enabled: policyForm.enabled,
+      precedence: policyForm.precedence,
+      deferralDays: policyForm.deferralDays,
+      updateScope: policyForm.updateScope,
+      rebootMode: policyForm.rebootMode,
+    };
+    try {
+      const response = policyForm.policyId
+        ? await updatePatchPolicyFn({ data: { policyId: policyForm.policyId, ...payload } })
+        : await createPatchPolicyFn({ data: payload });
+      setData(response.page);
+      setPolicyNotice({
+        tone: "ok",
+        text: `Patch policy "${name}" ${policyForm.policyId ? "updated" : "created"}.`,
+      });
+      setPolicyForm(null);
+    } catch (cause) {
+      setPolicyForm((previous) =>
+        previous ? { ...previous, submitting: false, error: friendlyError(cause) } : previous,
+      );
+    }
+  }
+
+  async function togglePatchPolicy(policy: PatchPolicyView) {
+    setPolicyBusy(`toggle:${policy.id}`);
+    setPolicyNotice(null);
+    try {
+      const response = await setPatchPolicyEnabledFn({
+        data: { policyId: policy.id, enabled: !policy.enabled },
+      });
+      setData(response.page);
+      setPolicyNotice({
+        tone: "ok",
+        text: `Patch policy "${policy.name}" ${policy.enabled ? "disabled" : "enabled"}.`,
+      });
+    } catch (cause) {
+      setPolicyNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setPolicyBusy(null);
+    }
+  }
+
+  async function removePatchPolicy(policy: PatchPolicyView) {
+    if (
+      !window.confirm(
+        `Delete patch policy "${policy.name}"? Automatic installs for its matching devices stop; already scheduled or running patch operations are not canceled.`,
+      )
+    ) {
+      return;
+    }
+    setPolicyBusy(`delete:${policy.id}`);
+    setPolicyNotice(null);
+    try {
+      const response = await deletePatchPolicyFn({ data: { policyId: policy.id } });
+      setData(response.page);
+      setPolicyNotice({ tone: "ok", text: `Patch policy "${policy.name}" deleted.` });
+    } catch (cause) {
+      setPolicyNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setPolicyBusy(null);
+    }
+  }
+
+  const patchPolicyPreviewCount = useMemo(() => {
+    if (!policyForm || policyForm.targetType === "all") return data.devices.length;
+    if (!policyForm.targetId) return 0;
+    const groupMemberIds = new Map(data.groups.map((group) => [group.id, group.memberIds]));
+    return resolvePolicyTargetDeviceIds(
+      { targetType: policyForm.targetType, targetId: policyForm.targetId || null },
+      data.devices.map((device) => ({ id: device.id, siteId: device.siteId })),
+      groupMemberIds,
+    ).length;
+  }, [policyForm, data.devices, data.groups]);
+
   const timezoneLabel = useMemo(() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || "local timezone";
@@ -525,7 +714,7 @@ function PatchesPage() {
   }, []);
 
   return (
-    <div className="fade-in space-y-6" data-page="patches">
+    <div className="fade-in space-y-6" data-page="patches" data-hydrated={hydrated}>
       <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <div className="flex items-center gap-2.5">
@@ -610,6 +799,18 @@ function PatchesPage() {
         />
       </div>
 
+      <PatchPoliciesPanel
+        policies={data.policies}
+        canAdmin={data.canAdmin}
+        busy={policyBusy}
+        notice={policyNotice}
+        onDismissNotice={() => setPolicyNotice(null)}
+        onCreate={openCreatePatchPolicy}
+        onEdit={openEditPatchPolicy}
+        onToggle={(policy) => void togglePatchPolicy(policy)}
+        onDelete={(policy) => void removePatchPolicy(policy)}
+      />
+
       {selectedDevice && (
         <section className="panel overflow-hidden" data-testid="patch-device-panel">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
@@ -629,6 +830,14 @@ function PatchesPage() {
                 <span className={patchStatusInfo(selectedDevice).className}>
                   {patchStatusInfo(selectedDevice).label}
                 </span>
+                {selectedDevice.policy && (
+                  <span
+                    className="badge badge-muted"
+                    title={`Effective patch policy · precedence ${selectedDevice.policy.precedence} · deferral ${selectedDevice.policy.deferralDays} day(s)`}
+                  >
+                    Policy · {selectedDevice.policy.name}
+                  </span>
+                )}
                 {selectedPatch?.rebootRequired && (
                   <span className="badge badge-warn">
                     <RotateCcw className="h-3 w-3" /> Reboot required
@@ -689,6 +898,16 @@ function PatchesPage() {
           </div>
 
           <div className="space-y-4 p-5">
+            {selectedDevice.policy && (
+              <p className="text-[11px] leading-relaxed text-mist-500">
+                Effective patch policy:{" "}
+                <strong className="font-semibold text-mist-300">{selectedDevice.policy.name}</strong> (target{" "}
+                {selectedDevice.policy.targetLabel}, precedence {selectedDevice.policy.precedence}, deferral{" "}
+                {selectedDevice.policy.deferralDays} day{selectedDevice.policy.deferralDays === 1 ? "" : "s"},{" "}
+                {PATCH_UPDATE_SCOPE_LABELS[selectedDevice.policy.updateScope]}, restart{" "}
+                {selectedDevice.policy.rebootMode === "if_required" ? "if required" : "never"}).
+              </p>
+            )}
             <PatchRebootCountdown
               rebootScheduledAt={selectedPatch?.rebootScheduledAt}
               canceling={cancelingRebootId === selectedDevice.id}
@@ -901,6 +1120,14 @@ function PatchesPage() {
                                         <span className="truncate">{update.categories.join(", ")}</span>
                                       </>
                                     )}
+                                    {update.firstSeenAt && (
+                                      <>
+                                        <span>·</span>
+                                        <span suppressHydrationWarning>
+                                          first seen {formatRelativeTime(update.firstSeenAt)}
+                                        </span>
+                                      </>
+                                    )}
                                   </p>
                                 </div>
                               </label>
@@ -951,12 +1178,13 @@ function PatchesPage() {
           <div className="px-6 py-12 text-center text-sm text-mist-500">No enrolled devices yet.</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1120px] border-collapse text-left">
+            <table className="w-full min-w-[1260px] border-collapse text-left">
               <thead>
                 <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
                   <th className="px-5 py-2.5 font-bold">Computer</th>
                   <th className="px-3 py-2.5 font-bold">OS build</th>
                   <th className="px-3 py-2.5 font-bold">Last scan</th>
+                  <th className="px-3 py-2.5 font-bold">Policy</th>
                   <th className="px-3 py-2.5 font-bold">Missing updates</th>
                   <th className="px-3 py-2.5 font-bold">Status</th>
                   <th className="px-5 py-2.5 text-right font-bold">Actions</th>
@@ -997,6 +1225,18 @@ function PatchesPage() {
                           <span className="ml-1.5 text-red-300" title={patch.error ?? "Scan failed"}>
                             failed
                           </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3">
+                        {device.policy ? (
+                          <span
+                            className="badge badge-run inline-block max-w-[180px] truncate"
+                            title={`${device.policy.name} · precedence ${device.policy.precedence} · deferral ${device.policy.deferralDays} day(s)`}
+                          >
+                            {device.policy.name}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-mist-600">—</span>
                         )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-3">
@@ -1409,7 +1649,462 @@ function PatchesPage() {
           </div>
         </div>
       )}
+
+      {policyForm && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Patch policy"
+        >
+          <div className="panel max-h-[92vh] w-full max-w-lg overflow-y-auto p-5" data-testid="patch-policy-dialog">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-brand-300">Patch policy</p>
+                <h2 className="mt-1 text-base font-semibold text-mist-100">
+                  {policyForm.policyId ? "Edit patch policy" : "New patch policy"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="rounded p-1 text-mist-500 hover:text-mist-100"
+                onClick={() => setPolicyForm(null)}
+                disabled={policyForm.submitting}
+                aria-label="Close patch policy dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="patch-policy-name" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                  Policy name
+                </label>
+                <input
+                  id="patch-policy-name"
+                  className="input mt-1.5 w-full"
+                  value={policyForm.name}
+                  onChange={(event) =>
+                    setPolicyForm((previous) =>
+                      previous ? { ...previous, name: event.target.value, error: null } : previous,
+                    )
+                  }
+                  placeholder="e.g. Workstations - 3 day deferral"
+                  disabled={policyForm.submitting}
+                  autoFocus
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="patch-policy-target-type" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                    Target type
+                  </label>
+                  <select
+                    id="patch-policy-target-type"
+                    className="input mt-1.5 w-full"
+                    value={policyForm.targetType}
+                    onChange={(event) =>
+                      setPolicyForm((previous) =>
+                        previous
+                          ? {
+                              ...previous,
+                              targetType: event.target.value as PolicyTargetType,
+                              targetId: "",
+                              error: null,
+                            }
+                          : previous,
+                      )
+                    }
+                    disabled={policyForm.submitting}
+                  >
+                    {POLICY_TARGET_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {POLICY_TARGET_TYPE_LABELS[type]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {policyForm.targetType !== "all" && (
+                  <div>
+                    <label htmlFor="patch-policy-target" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                      {POLICY_TARGET_TYPE_LABELS[policyForm.targetType]} target
+                    </label>
+                    <select
+                      id="patch-policy-target"
+                      className="input mt-1.5 w-full"
+                      value={policyForm.targetId}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, targetId: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                    >
+                      <option value="" disabled>
+                        {policyForm.targetType === "site"
+                          ? data.sites.length === 0
+                            ? "No sites configured"
+                            : "Choose site…"
+                          : policyForm.targetType === "group"
+                            ? "Choose group…"
+                            : data.devices.length === 0
+                              ? "No devices enrolled"
+                              : "Choose device…"}
+                      </option>
+                      {policyForm.targetType === "site" &&
+                        data.sites.map((site) => (
+                          <option key={site.id} value={site.id}>
+                            {site.name}
+                          </option>
+                        ))}
+                      {policyForm.targetType === "group" &&
+                        data.groups.map((group) => (
+                          <option key={group.id} value={group.id}>
+                            {group.name}
+                            {group.kind === "predefined" ? " · OS group" : ` · ${group.kind}`}
+                          </option>
+                        ))}
+                      {policyForm.targetType === "device" &&
+                        data.devices.map((device) => (
+                          <option key={device.id} value={device.id}>
+                            {device.name}
+                            {device.online ? "" : " · offline"}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+              <p className="text-[11px] leading-relaxed text-mist-500">
+                {policyForm.targetType === "all"
+                  ? `Targets every enrolled device (${data.devices.length}).`
+                  : policyForm.targetId
+                    ? `Currently matches ${patchPolicyPreviewCount} device${patchPolicyPreviewCount === 1 ? "" : "s"}.`
+                    : "Choose a target to preview the current match count."}
+              </p>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="patch-policy-scope" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                    Update scope
+                  </label>
+                  <select
+                    id="patch-policy-scope"
+                    className="input mt-1.5 w-full"
+                    value={policyForm.updateScope}
+                    onChange={(event) =>
+                      setPolicyForm((previous) =>
+                        previous
+                          ? { ...previous, updateScope: event.target.value as PatchUpdateScope, error: null }
+                          : previous,
+                      )
+                    }
+                    disabled={policyForm.submitting}
+                  >
+                    {PATCH_UPDATE_SCOPES.map((scope) => (
+                      <option key={scope} value={scope}>
+                        {PATCH_UPDATE_SCOPE_LABELS[scope]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="patch-policy-deferral" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                    Deferral days
+                  </label>
+                  <input
+                    id="patch-policy-deferral"
+                    type="number"
+                    min={0}
+                    max={PATCH_POLICY_MAX_DEFERRAL_DAYS}
+                    step={1}
+                    className="input mt-1.5 w-full"
+                    value={policyForm.deferralDays}
+                    onChange={(event) =>
+                      setPolicyForm((previous) =>
+                        previous
+                          ? {
+                              ...previous,
+                              deferralDays: event.target.value === "" ? 0 : Number(event.target.value),
+                              error: null,
+                            }
+                          : previous,
+                      )
+                    }
+                    disabled={policyForm.submitting}
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="patch-policy-precedence" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                    Precedence
+                  </label>
+                  <input
+                    id="patch-policy-precedence"
+                    type="number"
+                    min={0}
+                    max={PATCH_POLICY_MAX_PRECEDENCE}
+                    step={1}
+                    className="input mt-1.5 w-full"
+                    value={policyForm.precedence}
+                    onChange={(event) =>
+                      setPolicyForm((previous) =>
+                        previous
+                          ? {
+                              ...previous,
+                              precedence: event.target.value === "" ? 0 : Number(event.target.value),
+                              error: null,
+                            }
+                          : previous,
+                      )
+                    }
+                    disabled={policyForm.submitting}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="patch-policy-reboot" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                    Restart behavior
+                  </label>
+                  <select
+                    id="patch-policy-reboot"
+                    className="input mt-1.5 w-full"
+                    value={policyForm.rebootMode}
+                    onChange={(event) =>
+                      setPolicyForm((previous) =>
+                        previous
+                          ? { ...previous, rebootMode: event.target.value as PatchRebootMode, error: null }
+                          : previous,
+                      )
+                    }
+                    disabled={policyForm.submitting}
+                  >
+                    {PATCH_REBOOT_MODES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {mode === "if_required" ? "Restart if required" : "Never restart automatically"}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <p className="rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5 text-[11px] leading-relaxed text-mist-500">
+                Deferral is measured from the first scan that reported an update missing on the device. Each minute the
+                scheduler installs eligible updates on online matching devices after the deferral period. Drivers are
+                never auto-installed; devices with an active operation or pending restart are skipped, and retries wait
+                six hours after an attempt. When multiple policies match, the highest precedence wins; ties prefer the
+                more specific target (device, then group, then site, then all devices).
+              </p>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5">
+                <input
+                  id="patch-policy-enabled"
+                  type="checkbox"
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-black/30"
+                  checked={policyForm.enabled}
+                  onChange={(event) =>
+                    setPolicyForm((previous) =>
+                      previous ? { ...previous, enabled: event.target.checked } : previous,
+                    )
+                  }
+                  disabled={policyForm.submitting}
+                />
+                <span>
+                  <span className="block text-xs font-medium text-mist-100">Policy enabled</span>
+                  <span className="mt-0.5 block text-[11px] leading-relaxed text-mist-500">
+                    Disabled policies are ignored when selecting the effective policy for each device.
+                  </span>
+                </span>
+              </label>
+
+              {policyForm.error && (
+                <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200">
+                  <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                  <span>{policyForm.error}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setPolicyForm(null)}
+                disabled={policyForm.submitting}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void submitPatchPolicy()}
+                disabled={policyForm.submitting}
+              >
+                {policyForm.submitting && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                {policyForm.policyId ? "Save policy" : "Create policy"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+function PatchPoliciesPanel({
+  policies,
+  canAdmin,
+  busy,
+  notice,
+  onDismissNotice,
+  onCreate,
+  onEdit,
+  onToggle,
+  onDelete,
+}: {
+  policies: PatchPolicyView[];
+  canAdmin: boolean;
+  busy: string | null;
+  notice: { tone: "ok" | "error"; text: string } | null;
+  onDismissNotice: () => void;
+  onCreate: () => void;
+  onEdit: (policy: PatchPolicyView) => void;
+  onToggle: (policy: PatchPolicyView) => void;
+  onDelete: (policy: PatchPolicyView) => void;
+}) {
+  return (
+    <section className="panel overflow-hidden" data-testid="patch-policies">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+        <div>
+          <h2 className="text-sm font-semibold text-mist-100">Patch policies</h2>
+          <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-mist-500">
+            Automatic install rules for sites, groups, devices, or the whole workspace. Each device uses its
+            highest-precedence matching policy; equal precedence favors the more specific target. Evaluated every minute;
+            drivers are never auto-installed.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-mist-500">
+            {policies.length} polic{policies.length === 1 ? "y" : "ies"}
+          </span>
+          {canAdmin && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onCreate}>
+              <Plus className="h-3.5 w-3.5" /> New policy
+            </button>
+          )}
+        </div>
+      </div>
+      {notice && (
+        <div
+          role="status"
+          className={`flex items-start justify-between gap-3 border-b px-4 py-2.5 text-xs ${
+            notice.tone === "error"
+              ? "border-red-400/20 bg-red-400/10 text-red-200"
+              : "border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100"
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={onDismissNotice} className="opacity-70 hover:opacity-100" aria-label="Dismiss policy notice">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+      {policies.length === 0 ? (
+        <p className="px-4 py-7 text-center text-xs text-mist-500">
+          No patch policies yet.{canAdmin ? " Create one to automatically install eligible Windows updates after a deferral period." : ""}
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[1060px] border-collapse text-left">
+            <thead>
+              <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                <th className="px-4 py-2.5 font-bold">Policy</th>
+                <th className="px-3 py-2.5 font-bold">Target</th>
+                <th className="px-3 py-2.5 font-bold">Scope</th>
+                <th className="px-3 py-2.5 text-right font-bold">Deferral</th>
+                <th className="px-3 py-2.5 text-right font-bold">Precedence</th>
+                <th className="px-3 py-2.5 font-bold">Restart</th>
+                <th className="px-3 py-2.5 text-right font-bold">Matches</th>
+                <th className="px-3 py-2.5 font-bold">Status</th>
+                {canAdmin && <th className="px-4 py-2.5 text-right font-bold">Actions</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {policies.map((policy) => (
+                <tr key={policy.id} className="table-row-hover border-t border-white/[0.05]" data-policy-id={policy.id}>
+                  <td className="px-4 py-3">
+                    <p className="text-sm font-semibold text-mist-100">{policy.name}</p>
+                    <p className="mt-0.5 text-[10.5px] text-mist-500" suppressHydrationWarning>
+                      Updated {formatRelativeTime(policy.updatedAt)}
+                    </p>
+                  </td>
+                  <td className="px-3 py-3">
+                    <p className="text-xs text-mist-200">{policy.targetLabel}</p>
+                    <p className="mt-0.5 text-[10px] uppercase tracking-[0.08em] text-mist-500">
+                      {POLICY_TARGET_TYPE_LABELS[policy.targetType]}
+                    </p>
+                  </td>
+                  <td className="px-3 py-3 text-xs text-mist-300">{PATCH_UPDATE_SCOPE_LABELS[policy.updateScope]}</td>
+                  <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs text-mist-200">
+                    {policy.deferralDays === 0 ? "None" : `${policy.deferralDays}d`}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs text-mist-200">
+                    {policy.precedence}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3 text-xs text-mist-300">
+                    {policy.rebootMode === "if_required" ? "If required" : "Never"}
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs text-mist-200">
+                    {policy.matchedDeviceCount}
+                  </td>
+                  <td className="px-3 py-3">
+                    <span className={policy.enabled ? "badge badge-ok" : "badge badge-muted"}>
+                      {policy.enabled ? "Enabled" : "Disabled"}
+                    </span>
+                  </td>
+                  {canAdmin && (
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onEdit(policy)}
+                          disabled={busy !== null}
+                          aria-label={`Edit policy ${policy.name}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" /> Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onToggle(policy)}
+                          disabled={busy !== null}
+                          aria-label={`${policy.enabled ? "Disable" : "Enable"} policy ${policy.name}`}
+                        >
+                          {busy === `toggle:${policy.id}` && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                          {policy.enabled ? "Disable" : "Enable"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onDelete(policy)}
+                          disabled={busy !== null}
+                          aria-label={`Delete policy ${policy.name}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </button>
+                      </div>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 

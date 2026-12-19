@@ -24,8 +24,8 @@ interface GroupDeviceRow {
   os_caption: string | null;
 }
 
-export async function loadGroupDevices(tenantId: string): Promise<GroupDevice[]> {
-  const rows = await env.DB.prepare(
+export async function loadGroupDevices(tenantId: string, db: D1Database = env.DB): Promise<GroupDevice[]> {
+  const rows = await db.prepare(
     `SELECT d.id, d.name, d.hostname, d.os, d.os_version, d.arch, d.agent_version, d.site_id,
             s.name AS site_name, ps.os_caption
        FROM devices d
@@ -69,13 +69,14 @@ interface MembershipRow {
 export async function loadTenantGroups(
   tenantId: string,
   providedDevices?: GroupDevice[],
+  db: D1Database = env.DB,
 ): Promise<{ groups: DeviceGroupView[]; devices: GroupDevice[] }> {
-  const devices = providedDevices ?? (await loadGroupDevices(tenantId));
+  const devices = providedDevices ?? (await loadGroupDevices(tenantId, db));
   const [customResult, membershipResult] = await Promise.all([
-    env.DB.prepare("SELECT * FROM device_groups WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
+    db.prepare("SELECT * FROM device_groups WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
       .bind(tenantId)
       .all<CustomGroupRow>(),
-    env.DB.prepare("SELECT group_id, device_id FROM device_group_memberships WHERE tenant_id = ?")
+    db.prepare("SELECT group_id, device_id FROM device_group_memberships WHERE tenant_id = ?")
       .bind(tenantId)
       .all<MembershipRow>(),
   ]);

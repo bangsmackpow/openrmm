@@ -187,6 +187,8 @@ export const deviceSoftware = sqliteTable(
     status: text("status").notNull().default("pending"),
     progress: integer("progress"),
     message: text("message"),
+    /** Why this desired-state row exists: manual deploy, software policy, or auto-install. */
+    source: text("source").notNull().default("manual"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
@@ -195,6 +197,27 @@ export const deviceSoftware = sqliteTable(
     index("device_software_tenant_idx").on(table.tenantId),
     index("device_software_device_idx").on(table.deviceId),
   ],
+);
+
+/**
+ * Persistent software deployment rules. Policy-sourced device_software rows are
+ * reconciled whenever targeting data (sites, groups, devices) changes.
+ */
+export const softwarePolicies = sqliteTable(
+  "software_policies",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    name: text("name").notNull(),
+    appId: text("app_id").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: text("target_id"),
+    enabled: integer("enabled").notNull().default(1),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("software_policies_tenant_idx").on(table.tenantId)],
 );
 
 /**
@@ -430,6 +453,31 @@ export const patchOperations = sqliteTable(
     index("patch_operations_device_created_idx").on(table.deviceId, table.createdAt),
     index("patch_operations_status_scheduled_idx").on(table.status, table.scheduledFor),
   ],
+);
+
+/**
+ * Automatic patch installation policies. A device uses its highest-precedence
+ * matching enabled policy; eligible updates are auto-installed after the
+ * deferral period measured from when the update was first seen missing.
+ */
+export const patchPolicies = sqliteTable(
+  "patch_policies",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    name: text("name").notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: text("target_id"),
+    enabled: integer("enabled").notNull().default(1),
+    precedence: integer("precedence").notNull().default(100),
+    deferralDays: integer("deferral_days").notNull().default(0),
+    updateScope: text("update_scope").notNull().default("security_critical"),
+    rebootMode: text("reboot_mode").notNull().default("never"),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("patch_policies_tenant_idx").on(table.tenantId)],
 );
 
 export const auditEvents = sqliteTable(

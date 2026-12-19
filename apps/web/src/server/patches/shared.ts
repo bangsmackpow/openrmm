@@ -29,6 +29,15 @@ export type PatchOperationStatus =
   | (typeof PATCH_TERMINAL_STATUSES)[number]
   | "cancelled";
 
+/**
+ * PatchUpdate as stored in device_patch_status.missing_json. firstSeenAt is a
+ * server-side timestamp recording when the update first appeared missing on this
+ * device; it drives patch policy deferral periods.
+ */
+export interface StoredPatchUpdate extends PatchUpdate {
+  firstSeenAt?: string;
+}
+
 export interface PatchStatusRow {
   device_id: string;
   tenant_id: string;
@@ -92,7 +101,7 @@ export interface PatchStatusView {
   criticalCount: number;
   driverCount: number;
   otherCount: number;
-  updates: PatchUpdate[];
+  updates: StoredPatchUpdate[];
   recentInstalled: PatchInstalled[];
   updatedAt: string;
 }
@@ -149,7 +158,7 @@ export function rowToPatchStatusView(row: PatchStatusRow): PatchStatusView {
     criticalCount: row.critical_count,
     driverCount: row.driver_count,
     otherCount: row.other_count,
-    updates: parseJsonArray<PatchUpdate>(row.missing_json),
+    updates: parseJsonArray<StoredPatchUpdate>(row.missing_json),
     recentInstalled: parseJsonArray<PatchInstalled>(row.recent_installed_json),
     updatedAt: row.updated_at,
   };

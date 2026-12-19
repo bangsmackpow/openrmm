@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { requireAdmin, requireMember, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
+import { reconcileSoftwarePoliciesAndPush } from "#/server/software/policies";
 
 export interface SiteDeviceSummary {
   id: string;
@@ -179,6 +180,16 @@ export const deleteSiteFn = createServerFn({ method: "POST" })
     )
       .bind(ctx.tenant.id, data.siteId)
       .first<{ count: number }>();
+    const softwarePolicyCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM software_policies WHERE tenant_id = ? AND target_type = 'site' AND target_id = ?",
+    )
+      .bind(ctx.tenant.id, data.siteId)
+      .first<{ count: number }>();
+    const patchPolicyCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM patch_policies WHERE tenant_id = ? AND target_type = 'site' AND target_id = ?",
+    )
+      .bind(ctx.tenant.id, data.siteId)
+      .first<{ count: number }>();
     const now = isoNow();
     await env.DB.batch([
       env.DB.prepare("UPDATE devices SET site_id = NULL, updated_at = ? WHERE tenant_id = ? AND site_id = ?").bind(
@@ -186,15 +197,27 @@ export const deleteSiteFn = createServerFn({ method: "POST" })
         ctx.tenant.id,
         data.siteId,
       ),
+      env.DB.prepare(
+        "DELETE FROM software_policies WHERE tenant_id = ? AND target_type = 'site' AND target_id = ?",
+      ).bind(ctx.tenant.id, data.siteId),
+      env.DB.prepare(
+        "DELETE FROM patch_policies WHERE tenant_id = ? AND target_type = 'site' AND target_id = ?",
+      ).bind(ctx.tenant.id, data.siteId),
       env.DB.prepare("DELETE FROM sites WHERE id = ? AND tenant_id = ?").bind(data.siteId, ctx.tenant.id),
     ]);
+    await reconcileSoftwarePoliciesAndPush(env, ctx.tenant.id);
     await writeAudit({
       tenantId: ctx.tenant.id,
       actorUserId: ctx.user.id,
       action: "site.deleted",
       targetType: "site",
       targetId: data.siteId,
-      metadata: { name: existing.name, unassignedDevices: counts?.count ?? 0 },
+      metadata: {
+        name: existing.name,
+        unassignedDevices: counts?.count ?? 0,
+        removedSoftwarePolicies: softwarePolicyCount?.count ?? 0,
+        removedPatchPolicies: patchPolicyCount?.count ?? 0,
+      },
     });
     return { deleted: true, unassignedDevices: counts?.count ?? 0 };
   });

@@ -8,21 +8,38 @@ import {
   Flame,
   Globe,
   LoaderCircle,
+  Pencil,
+  Plus,
   RefreshCw,
   Search,
   SquareTerminal,
+  Trash2,
   TriangleAlert,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { friendlyError, formatRelativeTime } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
+import {
+  POLICY_TARGET_TYPE_LABELS,
+  POLICY_TARGET_TYPES,
+  resolvePolicyTargetDeviceIds,
+  type PolicyTargetType,
+} from "#/lib/policy-targets";
 import {
   deploySoftwareFn,
   getSoftwarePageFn,
   refreshSoftwareCatalogFn,
   type SoftwareAppView,
   type SoftwareDeploymentView,
+  type SoftwarePolicyView,
 } from "#/server/functions/software";
+import {
+  createSoftwarePolicyFn,
+  deleteSoftwarePolicyFn,
+  setSoftwarePolicyEnabledFn,
+  updateSoftwarePolicyFn,
+} from "#/server/functions/software-policies";
 
 export const Route = createFileRoute("/_app/software")({
   validateSearch: (search: Record<string, unknown>): { device?: string } => ({
@@ -119,6 +136,18 @@ function SoftwarePage() {
   const [hydrated, setHydrated] = useState(false);
   const [query, setQuery] = useState("");
   const [expandedApp, setExpandedApp] = useState<string | null>(null);
+  const [policyForm, setPolicyForm] = useState<{
+    policyId: string | null;
+    name: string;
+    appId: string;
+    targetType: PolicyTargetType;
+    targetId: string;
+    enabled: boolean;
+    submitting: boolean;
+    error: string | null;
+  } | null>(null);
+  const [policyBusy, setPolicyBusy] = useState<string | null>(null);
+  const [policyNotice, setPolicyNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const scheduledRefresh = useRef<number | null>(null);
 
   const selectedDeviceId = search.device && data.devices.some((device) => device.id === search.device) ? search.device : null;
@@ -217,6 +246,123 @@ function SoftwarePage() {
   function selectDevice(deviceId: string) {
     void navigate({ to: "/software", search: deviceId ? { device: deviceId } : {} });
   }
+
+  function openCreatePolicy() {
+    setPolicyNotice(null);
+    setPolicyForm({
+      policyId: null,
+      name: "",
+      appId: data.apps[0]?.id ?? "chrome",
+      targetType: "all",
+      targetId: "",
+      enabled: true,
+      submitting: false,
+      error: null,
+    });
+  }
+
+  function openEditPolicy(policy: SoftwarePolicyView) {
+    setPolicyNotice(null);
+    setPolicyForm({
+      policyId: policy.id,
+      name: policy.name,
+      appId: policy.appId,
+      targetType: policy.targetType,
+      targetId: policy.targetId ?? "",
+      enabled: policy.enabled,
+      submitting: false,
+      error: null,
+    });
+  }
+
+  async function submitPolicyForm() {
+    if (!policyForm) return;
+    const name = policyForm.name.trim();
+    if (name.length < 2) {
+      setPolicyForm((previous) =>
+        previous ? { ...previous, error: "Policy name must be at least 2 characters." } : previous,
+      );
+      return;
+    }
+    if (policyForm.targetType !== "all" && !policyForm.targetId) {
+      setPolicyForm((previous) =>
+        previous ? { ...previous, error: "Choose a target for this policy." } : previous,
+      );
+      return;
+    }
+    setPolicyForm((previous) => (previous ? { ...previous, submitting: true, error: null } : previous));
+    const payload = {
+      name,
+      appId: policyForm.appId,
+      targetType: policyForm.targetType,
+      targetId: policyForm.targetType === "all" ? null : policyForm.targetId,
+      enabled: policyForm.enabled,
+    };
+    try {
+      const response = policyForm.policyId
+        ? await updateSoftwarePolicyFn({ data: { policyId: policyForm.policyId, ...payload } })
+        : await createSoftwarePolicyFn({ data: payload });
+      setData(response.page);
+      const action = policyForm.policyId ? "updated" : "created";
+      setPolicyNotice({ tone: "ok", text: `Software policy "${name}" ${action}.` });
+      setPolicyForm(null);
+    } catch (cause) {
+      setPolicyForm((previous) =>
+        previous ? { ...previous, submitting: false, error: friendlyError(cause) } : previous,
+      );
+    }
+  }
+
+  async function togglePolicy(policy: SoftwarePolicyView) {
+    setPolicyBusy(`toggle:${policy.id}`);
+    setPolicyNotice(null);
+    try {
+      const response = await setSoftwarePolicyEnabledFn({
+        data: { policyId: policy.id, enabled: !policy.enabled },
+      });
+      setData(response.page);
+      setPolicyNotice({
+        tone: "ok",
+        text: `Software policy "${policy.name}" ${policy.enabled ? "disabled" : "enabled"}.`,
+      });
+    } catch (cause) {
+      setPolicyNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setPolicyBusy(null);
+    }
+  }
+
+  async function removePolicy(policy: SoftwarePolicyView) {
+    if (
+      !window.confirm(
+        `Delete software policy "${policy.name}"? Policy-managed deployments for ${policy.appName} on ${policy.targetLabel} will stop being managed. Existing installations are not uninstalled, and manual deployments are kept.`,
+      )
+    ) {
+      return;
+    }
+    setPolicyBusy(`delete:${policy.id}`);
+    setPolicyNotice(null);
+    try {
+      const response = await deleteSoftwarePolicyFn({ data: { policyId: policy.id } });
+      setData(response.page);
+      setPolicyNotice({ tone: "ok", text: `Software policy "${policy.name}" deleted.` });
+    } catch (cause) {
+      setPolicyNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setPolicyBusy(null);
+    }
+  }
+
+  const policyPreviewCount = useMemo(() => {
+    if (!policyForm || policyForm.targetType === "all") return data.devices.length;
+    if (!policyForm.targetId) return 0;
+    const groupMemberIds = new Map(data.groups.map((group) => [group.id, group.memberIds]));
+    return resolvePolicyTargetDeviceIds(
+      { targetType: policyForm.targetType, targetId: policyForm.targetId || null },
+      data.devices,
+      groupMemberIds,
+    ).length;
+  }, [policyForm, data.devices, data.groups]);
 
   const normalizedQuery = query.trim().toLowerCase();
   function matchesQuery(app: SoftwareAppView): boolean {
@@ -326,20 +472,33 @@ function SoftwarePage() {
           onBack={() => selectDevice("")}
         />
       ) : (
-        <CatalogSoftwareView
-          apps={data.apps}
-          devices={data.devices}
-          query={query}
-          onQueryChange={setQuery}
-          matchesQuery={matchesQuery}
-          expandedApp={expandedApp}
-          onToggleApp={(appId) => setExpandedApp((current) => (current === appId ? null : appId))}
-          selected={selected}
-          onSelectTarget={(appId, value) => setSelected((previous) => ({ ...previous, [appId]: value }))}
-          deploying={deploying}
-          deployErrors={deployErrors}
-          onDeploy={handleCatalogDeploy}
-        />
+        <>
+          <CatalogSoftwareView
+            apps={data.apps}
+            devices={data.devices}
+            query={query}
+            onQueryChange={setQuery}
+            matchesQuery={matchesQuery}
+            expandedApp={expandedApp}
+            onToggleApp={(appId) => setExpandedApp((current) => (current === appId ? null : appId))}
+            selected={selected}
+            onSelectTarget={(appId, value) => setSelected((previous) => ({ ...previous, [appId]: value }))}
+            deploying={deploying}
+            deployErrors={deployErrors}
+            onDeploy={handleCatalogDeploy}
+          />
+          <SoftwarePoliciesPanel
+            policies={data.policies}
+            canAdmin={data.canAdmin}
+            busy={policyBusy}
+            notice={policyNotice}
+            onDismissNotice={() => setPolicyNotice(null)}
+            onCreate={openCreatePolicy}
+            onEdit={openEditPolicy}
+            onToggle={(policy) => void togglePolicy(policy)}
+            onDelete={(policy) => void removePolicy(policy)}
+          />
+        </>
       )}
 
       <p className="text-[11px] leading-relaxed text-mist-500">
@@ -348,7 +507,367 @@ function SoftwarePage() {
         Installation and updates run only on endpoints where the app is deployed here. Installed counts cover the managed
         catalog; full endpoint software inventory is not collected yet.
       </p>
+
+      {policyForm && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Software policy"
+        >
+          <div className="panel w-full max-w-lg p-5" data-testid="software-policy-dialog">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-brand-300">Software policy</p>
+                <h2 className="mt-1 text-base font-semibold text-mist-100">
+                  {policyForm.policyId ? "Edit software policy" : "New software policy"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="rounded p-1 text-mist-500 hover:text-mist-100"
+                onClick={() => setPolicyForm(null)}
+                disabled={policyForm.submitting}
+                aria-label="Close software policy dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="software-policy-name" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                  Policy name
+                </label>
+                <input
+                  id="software-policy-name"
+                  className="input mt-1.5 w-full"
+                  value={policyForm.name}
+                  onChange={(event) =>
+                    setPolicyForm((previous) =>
+                      previous ? { ...previous, name: event.target.value, error: null } : previous,
+                    )
+                  }
+                  placeholder="e.g. Chrome for front desk"
+                  disabled={policyForm.submitting}
+                  autoFocus
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="software-policy-app" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                    Application
+                  </label>
+                  <select
+                    id="software-policy-app"
+                    className="input mt-1.5 w-full"
+                    value={policyForm.appId}
+                    onChange={(event) =>
+                      setPolicyForm((previous) =>
+                        previous ? { ...previous, appId: event.target.value, error: null } : previous,
+                      )
+                    }
+                    disabled={policyForm.submitting}
+                  >
+                    {data.apps.map((app) => (
+                      <option key={app.id} value={app.id}>
+                        {app.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="software-policy-target-type" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                    Target type
+                  </label>
+                  <select
+                    id="software-policy-target-type"
+                    className="input mt-1.5 w-full"
+                    value={policyForm.targetType}
+                    onChange={(event) =>
+                      setPolicyForm((previous) =>
+                        previous
+                          ? {
+                              ...previous,
+                              targetType: event.target.value as PolicyTargetType,
+                              targetId: "",
+                              error: null,
+                            }
+                          : previous,
+                      )
+                    }
+                    disabled={policyForm.submitting}
+                  >
+                    {POLICY_TARGET_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {POLICY_TARGET_TYPE_LABELS[type]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {policyForm.targetType !== "all" && (
+                <div>
+                  <label htmlFor="software-policy-target" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                    {POLICY_TARGET_TYPE_LABELS[policyForm.targetType]} target
+                  </label>
+                  <select
+                    id="software-policy-target"
+                    className="input mt-1.5 w-full"
+                    value={policyForm.targetId}
+                    onChange={(event) =>
+                      setPolicyForm((previous) =>
+                        previous ? { ...previous, targetId: event.target.value, error: null } : previous,
+                      )
+                    }
+                    disabled={policyForm.submitting}
+                  >
+                    <option value="" disabled>
+                      {policyForm.targetType === "site"
+                        ? data.sites.length === 0
+                          ? "No sites configured"
+                          : "Choose site…"
+                        : policyForm.targetType === "group"
+                          ? "Choose group…"
+                          : data.devices.length === 0
+                            ? "No devices enrolled"
+                            : "Choose device…"}
+                    </option>
+                    {policyForm.targetType === "site" &&
+                      data.sites.map((site) => (
+                        <option key={site.id} value={site.id}>
+                          {site.name}
+                        </option>
+                      ))}
+                    {policyForm.targetType === "group" &&
+                      data.groups.map((group) => (
+                        <option key={group.id} value={group.id}>
+                          {group.name}
+                          {group.kind === "predefined" ? " · OS group" : ` · ${group.kind}`}
+                        </option>
+                      ))}
+                    {policyForm.targetType === "device" &&
+                      data.devices.map((device) => (
+                        <option key={device.id} value={device.id}>
+                          {device.name}
+                          {device.online ? "" : " · offline"}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              <p className="text-[11px] leading-relaxed text-mist-500">
+                {policyForm.targetType === "all"
+                  ? `Targets every enrolled device (${data.devices.length}).`
+                  : policyForm.targetId
+                    ? `Currently matches ${policyPreviewCount} device${policyPreviewCount === 1 ? "" : "s"}.`
+                    : "Choose a target to preview the current match count."}
+              </p>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5">
+                <input
+                  id="software-policy-enabled"
+                  type="checkbox"
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-black/30"
+                  checked={policyForm.enabled}
+                  onChange={(event) =>
+                    setPolicyForm((previous) =>
+                      previous ? { ...previous, enabled: event.target.checked } : previous,
+                    )
+                  }
+                  disabled={policyForm.submitting}
+                />
+                <span>
+                  <span className="block text-xs font-medium text-mist-100">Policy enabled</span>
+                  <span className="mt-0.5 block text-[11px] leading-relaxed text-mist-500">
+                    Enabled policies create and maintain desired-state deployments for matching devices and push updates
+                    to online agents.
+                  </span>
+                </span>
+              </label>
+
+              {policyForm.error && (
+                <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200">
+                  <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                  <span>{policyForm.error}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setPolicyForm(null)}
+                disabled={policyForm.submitting}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void submitPolicyForm()}
+                disabled={policyForm.submitting}
+              >
+                {policyForm.submitting && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                {policyForm.policyId ? "Save policy" : "Create policy"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+function SoftwarePoliciesPanel({
+  policies,
+  canAdmin,
+  busy,
+  notice,
+  onDismissNotice,
+  onCreate,
+  onEdit,
+  onToggle,
+  onDelete,
+}: {
+  policies: SoftwarePolicyView[];
+  canAdmin: boolean;
+  busy: string | null;
+  notice: { tone: "ok" | "error"; text: string } | null;
+  onDismissNotice: () => void;
+  onCreate: () => void;
+  onEdit: (policy: SoftwarePolicyView) => void;
+  onToggle: (policy: SoftwarePolicyView) => void;
+  onDelete: (policy: SoftwarePolicyView) => void;
+}) {
+  return (
+    <section className="panel overflow-hidden" data-testid="software-policies">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
+        <div>
+          <h2 className="text-sm font-semibold text-mist-100">Software policies</h2>
+          <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-mist-500">
+            Persistent deployment rules targeting all devices, a site, a group, or one device. Policies reconcile
+            automatically when site assignments or group membership change. Deleting a policy stops managing the app but
+            does not uninstall it.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-mist-500">
+            {policies.length} polic{policies.length === 1 ? "y" : "ies"}
+          </span>
+          {canAdmin && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onCreate}>
+              <Plus className="h-3.5 w-3.5" /> New policy
+            </button>
+          )}
+        </div>
+      </div>
+      {notice && (
+        <div
+          role="status"
+          className={`flex items-start justify-between gap-3 border-b px-5 py-2.5 text-xs ${
+            notice.tone === "error"
+              ? "border-red-400/20 bg-red-400/10 text-red-200"
+              : "border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100"
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={onDismissNotice} className="opacity-70 hover:opacity-100" aria-label="Dismiss policy notice">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+      {policies.length === 0 ? (
+        <p className="px-5 py-7 text-center text-xs text-mist-500">
+          No software policies yet.{canAdmin ? " Create one to keep catalog apps deployed on a site, group, or device." : ""}
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[820px] border-collapse text-left">
+            <thead>
+              <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                <th className="px-5 py-2.5 font-bold">Policy</th>
+                <th className="px-3 py-2.5 font-bold">Application</th>
+                <th className="px-3 py-2.5 font-bold">Target</th>
+                <th className="px-3 py-2.5 text-right font-bold">Matches</th>
+                <th className="px-3 py-2.5 font-bold">Status</th>
+                <th className="px-3 py-2.5 font-bold">Updated</th>
+                {canAdmin && <th className="px-5 py-2.5 text-right font-bold">Actions</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {policies.map((policy) => {
+                const rowBusy = busy === `toggle:${policy.id}` || busy === `delete:${policy.id}`;
+                return (
+                  <tr key={policy.id} className="table-row-hover border-t border-white/[0.05]" data-policy-id={policy.id}>
+                    <td className="px-5 py-3">
+                      <p className="text-sm font-semibold text-mist-100">{policy.name}</p>
+                    </td>
+                    <td className="px-3 py-3 text-xs text-mist-300">{policy.appName}</td>
+                    <td className="px-3 py-3">
+                      <p className="text-xs text-mist-200">{policy.targetLabel}</p>
+                      <p className="mt-0.5 text-[10px] uppercase tracking-[0.08em] text-mist-500">
+                        {POLICY_TARGET_TYPE_LABELS[policy.targetType]}
+                      </p>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs text-mist-200">
+                      {policy.matchedDeviceCount}
+                    </td>
+                    <td className="px-3 py-3">
+                      <span className={policy.enabled ? "badge badge-ok" : "badge badge-muted"}>
+                        {policy.enabled ? "Enabled" : "Disabled"}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 text-[11px] text-mist-500" suppressHydrationWarning>
+                      {formatRelativeTime(policy.updatedAt)}
+                    </td>
+                    {canAdmin && (
+                      <td className="whitespace-nowrap px-5 py-3">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onEdit(policy)}
+                            disabled={busy !== null}
+                            aria-label={`Edit policy ${policy.name}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onToggle(policy)}
+                            disabled={busy !== null}
+                            aria-label={`${policy.enabled ? "Disable" : "Enable"} policy ${policy.name}`}
+                          >
+                            {rowBusy && busy?.startsWith("toggle") ? (
+                              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                            ) : null}
+                            {policy.enabled ? "Disable" : "Enable"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onDelete(policy)}
+                            disabled={busy !== null}
+                            aria-label={`Delete policy ${policy.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Delete
+                          </button>
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -586,9 +1105,14 @@ function CatalogAppRows({
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="flex items-center gap-2 text-[12px] font-semibold text-mist-100">
+                            <p className="flex flex-wrap items-center gap-2 text-[12px] font-semibold text-mist-100">
                               <span className={`dot h-1.5 w-1.5 ${deployment.online ? "dot-on" : "dot-off"}`} />
                               <span className="truncate">{deployment.deviceName}</span>
+                              {deployment.source === "policy" && (
+                                <span className="badge badge-run" title="Applied by a software policy">
+                                  Policy
+                                </span>
+                              )}
                             </p>
                             <p className="mt-0.5 truncate font-mono text-[10.5px] text-mist-500" suppressHydrationWarning>
                               {versionLine(deployment)} · {formatRelativeTime(deployment.updatedAt)}
