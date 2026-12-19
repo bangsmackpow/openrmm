@@ -43,6 +43,8 @@ export interface DevicePostureView {
   exploitedOpen: number;
   acceptedRiskOpen: number;
   openTotal: number;
+  openOs: number;
+  openApplication: number;
 }
 
 export interface ReportsSummary {
@@ -53,6 +55,8 @@ export interface ReportsSummary {
   assessedDevices: number;
   postureCounts: Record<DevicePostureLevel, number>;
   openFindings: number;
+  openOsFindings: number;
+  openApplicationFindings: number;
   openCritical: number;
   openImportant: number;
   exploitedOpen: number;
@@ -71,10 +75,22 @@ export interface ReportsTopFinding {
   affectedDevices: number;
 }
 
+export interface ReportsTopApplication {
+  productKey: string;
+  productName: string;
+  vendor: string | null;
+  openTotal: number;
+  openCritical: number;
+  openImportant: number;
+  acceptedRiskOpen: number;
+  affectedDevices: number;
+}
+
 export interface ReportsPageData {
   summary: ReportsSummary;
   devices: DevicePostureView[];
   topFindings: ReportsTopFinding[];
+  topApplications: ReportsTopApplication[];
   generatedAt: string;
 }
 

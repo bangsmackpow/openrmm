@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { softwareInventoryUploadSchema, type SoftwareInventoryItem } from "@rmm/protocol";
+import { runThirdPartyAssessmentForDevices } from "#/server/vulnerabilities/third-party-assess";
 import { authenticateDevice, recordDeviceWanIp } from "./agent-api";
 import { isoNow } from "./shared";
 import { gatewayStub } from "./stub";
@@ -184,6 +185,13 @@ export async function handleSoftwareInventoryUpload(request: Request, env: Env):
     );
     for (let index = 0; index < statements.length; index += 40) {
       await env.DB.batch(statements.slice(index, index + 40));
+    }
+    // Reassess this device's third-party application findings from the fresh
+    // inventory so remediated app CVEs resolve immediately after the update scan.
+    try {
+      await runThirdPartyAssessmentForDevices(env, { tenantId: device.tenant_id, deviceIds: [device.id] });
+    } catch (error) {
+      console.warn("software inventory: third-party vulnerability reassessment failed", error);
     }
   }
 

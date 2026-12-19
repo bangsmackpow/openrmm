@@ -130,7 +130,7 @@ function ReportsPage() {
         <SummaryCard
           label="Open CVEs"
           value={String(summary.openFindings)}
-          detail={`${summary.openCritical} critical, ${summary.openImportant} important, ${summary.exploitedOpen} exploited; ${summary.assessedDevices} device(s) assessed`}
+          detail={`${summary.openOsFindings} OS / ${summary.openApplicationFindings} app; ${summary.openCritical} critical, ${summary.openImportant} important, ${summary.exploitedOpen} exploited; ${summary.assessedDevices} device(s) assessed`}
         />
         <SummaryCard
           label="Remediation rate (30d)"
@@ -241,6 +241,9 @@ function ReportsPage() {
                               {device.exploitedOpen > 0 ? `${device.exploitedOpen} exploited` : "None exploited"}
                               {device.acceptedRiskOpen > 0 ? ` - ${device.acceptedRiskOpen} accepted` : ""}
                             </p>
+                            <p className="mt-0.5 text-[10.5px] text-mist-500">
+                              OS: {device.openOs} - Apps: {device.openApplication}
+                            </p>
                           </>
                         ) : (
                           <span className="text-mist-500">{device.vulnAssessed ? "None open" : "Not assessed"}</span>
@@ -303,6 +306,52 @@ function ReportsPage() {
           )}
         </section>
       </div>
+
+      <section className="panel overflow-hidden" data-testid="reports-top-applications">
+        <div className="border-b border-white/[0.07] px-4 py-3">
+          <h2 className="text-sm font-semibold text-mist-100">Top vulnerable applications by affected devices</h2>
+          <p className="mt-0.5 text-xs text-mist-500">
+            Third-party findings from supported managed catalog apps matched against NVD advisories.
+          </p>
+        </div>
+        {data.topApplications.length === 0 ? (
+          <p className="px-4 py-8 text-center text-sm text-mist-500">No open third-party application findings to rank.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-white/[0.02] text-[10px] uppercase tracking-[0.12em] text-mist-500">
+                <tr>
+                  <th className="px-4 py-2.5 font-semibold">Application</th>
+                  <th className="px-4 py-2.5 font-semibold">Vendor</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Devices</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Open</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Critical / Important</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Accepted risk</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.topApplications.map((application) => (
+                  <tr key={application.productKey} className="border-t border-white/[0.05] align-top">
+                    <td className="px-4 py-2.5">
+                      <p className="font-semibold text-mist-100">{application.productName}</p>
+                      <p className="mt-0.5 font-mono text-[10px] text-mist-500">{application.productKey}</p>
+                    </td>
+                    <td className="px-4 py-2.5 text-mist-300">{application.vendor ?? "-"}</td>
+                    <td className="px-4 py-2.5 text-right font-semibold tabular-nums text-mist-100">
+                      {application.affectedDevices}
+                    </td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-mist-200">{application.openTotal}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-mist-200">
+                      {application.openCritical} / {application.openImportant}
+                    </td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-mist-400">{application.acceptedRiskOpen}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

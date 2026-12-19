@@ -249,7 +249,7 @@ export async function runVulnerabilityTick(
             `UPDATE device_vulnerabilities
                 SET status = 'resolved', workflow_status = 'resolved', workflow_updated_at = COALESCE(workflow_updated_at, ?),
                     resolved_at = COALESCE(resolved_at, ?), last_evaluated_at = ?, updated_at = ?
-              WHERE tenant_id = ? AND device_id = ? AND status = 'open'`,
+              WHERE tenant_id = ? AND device_id = ? AND finding_type = 'os' AND status = 'open'`,
           ).bind(now, now, now, now, device.tenant_id, device.id),
         );
         statusesUpdated += 1;
@@ -349,7 +349,7 @@ export async function runVulnerabilityTick(
     const rows = await env.DB.prepare(
       `SELECT id, tenant_id, device_id, cve_number, status, detected_at
          FROM device_vulnerabilities
-        WHERE device_id IN (${chunk.map(() => "?").join(", ")})`,
+        WHERE finding_type = 'os' AND device_id IN (${chunk.map(() => "?").join(", ")})`,
     )
       .bind(...chunk)
       .all<ExistingFindingRow>();
@@ -395,11 +395,11 @@ export async function runVulnerabilityTick(
       findingStatements.push(
         env.DB.prepare(
           `INSERT INTO device_vulnerabilities
-             (id, tenant_id, device_id, cve_number, title, description, severity, base_score, impact, exploited,
-              publicly_disclosed, release_number, product_name, installed_build, fixed_build, kb_articles_json,
-              status, detected_at, resolved_at, last_evaluated_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, ?, ?)
-           ON CONFLICT(device_id, cve_number) DO UPDATE SET
+             (id, tenant_id, device_id, cve_number, finding_type, product_key, title, description, severity,
+              base_score, impact, exploited, publicly_disclosed, release_number, product_name, installed_build,
+              fixed_build, kb_articles_json, status, detected_at, resolved_at, last_evaluated_at, updated_at)
+           VALUES (?, ?, ?, ?, 'os', 'windows-os', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, NULL, ?, ?)
+           ON CONFLICT(device_id, finding_type, product_key, cve_number) DO UPDATE SET
              tenant_id = excluded.tenant_id,
              title = excluded.title,
              description = excluded.description,
@@ -462,7 +462,7 @@ export async function runVulnerabilityTick(
           `UPDATE device_vulnerabilities
               SET status = 'resolved', workflow_status = 'resolved', workflow_updated_at = COALESCE(workflow_updated_at, ?),
                   resolved_at = ?, last_evaluated_at = ?, updated_at = ?
-            WHERE id = ? AND tenant_id = ?`,
+            WHERE id = ? AND tenant_id = ? AND finding_type = 'os'`,
         ).bind(now, now, now, now, row.id, device.tenant_id),
       );
     }

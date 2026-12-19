@@ -15,11 +15,20 @@ export type VulnerabilityWorkflowStatus =
   | "remediating"
   | "resolved";
 
+export type VulnerabilityFindingType = "os" | "application";
+
+export const VULNERABILITY_FINDING_TYPE_LABELS: Record<VulnerabilityFindingType, string> = {
+  os: "Windows OS",
+  application: "Application",
+};
+
 export interface VulnerabilityFindingView {
   id: string;
   deviceId: string;
   deviceName: string;
   cveNumber: string;
+  findingType: VulnerabilityFindingType;
+  productKey: string;
   title: string;
   description: string | null;
   severity: string | null;
@@ -29,19 +38,39 @@ export interface VulnerabilityFindingView {
   publiclyDisclosed: string | null;
   releaseNumber: string;
   productName: string | null;
+  appId: string | null;
+  vendor: string | null;
   installedBuild: string | null;
   fixedBuild: string | null;
+  installedVersion: string | null;
+  fixedVersion: string | null;
   kbArticles: VulnerabilityKbArticle[];
-  /** Machine state: open while the installed build is below the fixed build. */
+  /** Machine state: open while the installed build/version is below the fixed build. */
   status: "open" | "resolved";
   /** Operator workflow; resolved findings always report "resolved". */
   workflowStatus: VulnerabilityWorkflowStatus;
   workflowUpdatedAt: string | null;
   workflowNote: string | null;
   patchOperationId: string | null;
+  remediationRef: string | null;
   detectedAt: string;
   resolvedAt: string | null;
   lastEvaluatedAt: string;
+}
+
+export interface ThirdPartyProductStatus {
+  productKey: string;
+  label: string;
+  syncedAt: string;
+  advisoryCount: number;
+  error?: string | null;
+}
+
+export interface ThirdPartyCatalogStatus {
+  syncedAt: string | null;
+  productCount: number;
+  advisoryCount: number;
+  products: ThirdPartyProductStatus[];
 }
 
 export interface DeviceVulnerabilitySummaryView {
@@ -86,15 +115,35 @@ export interface VulnerabilitiesPageData {
   pageSize: number;
   devices: DeviceVulnerabilitySummaryView[];
   catalog: VulnerabilityCatalogStatus;
+  thirdPartyCatalog: ThirdPartyCatalogStatus;
   summary: VulnerabilitiesSummary;
   filters: {
     search: string;
     severity: string;
     deviceId: string;
+    findingType: "all" | VulnerabilityFindingType;
     status: "open" | "resolved" | "all";
   };
   canAdmin: boolean;
   generatedAt: string;
+}
+
+export function isApplicationFinding(finding: Pick<VulnerabilityFindingView, "findingType">): boolean {
+  return finding.findingType === "application";
+}
+
+export function findingInstalledLabel(
+  finding: Pick<VulnerabilityFindingView, "findingType" | "installedBuild" | "installedVersion">,
+): string {
+  if (finding.findingType === "application") return finding.installedVersion ?? "-";
+  return finding.installedBuild ?? "-";
+}
+
+export function findingFixedLabel(
+  finding: Pick<VulnerabilityFindingView, "findingType" | "fixedBuild" | "fixedVersion">,
+): string {
+  if (finding.findingType === "application") return finding.fixedVersion ?? "Update to latest";
+  return finding.fixedBuild ?? "-";
 }
 
 export const VULNERABILITY_SEVERITY_OPTIONS = ["Critical", "Important", "Moderate", "Low"] as const;

@@ -17,6 +17,7 @@ import {
   type DevicePostureView,
   type ReportExportResult,
   type ReportsPageData,
+  type ReportsTopApplication,
   type ReportsTopFinding,
   type ReportType,
 } from "#/lib/reports";
@@ -32,6 +33,7 @@ export type {
   ReportExportResult,
   ReportsPageData,
   ReportsSummary,
+  ReportsTopApplication,
   ReportsTopFinding,
 } from "#/lib/reports";
 
@@ -53,6 +55,10 @@ interface VulnStatusRow {
 interface OpenFindingRow {
   device_id: string;
   cve_number: string;
+  finding_type: string;
+  product_key: string;
+  product_name: string | null;
+  vendor: string | null;
   title: string;
   severity: string | null;
   exploited: string | null;
@@ -73,7 +79,8 @@ async function buildReportsData(tenantId: string): Promise<ReportsPageData> {
       .bind(tenantId)
       .all<VulnStatusRow>(),
     env.DB.prepare(
-      `SELECT device_id, cve_number, title, severity, exploited, workflow_status, detected_at
+      `SELECT device_id, cve_number, finding_type, product_key, product_name, vendor, title, severity,
+              exploited, workflow_status, detected_at
          FROM device_vulnerabilities
         WHERE tenant_id = ? AND status = 'open'`,
     )
@@ -101,22 +108,78 @@ async function buildReportsData(tenantId: string): Promise<ReportsPageData> {
     openImportant: number;
     exploitedOpen: number;
     acceptedRiskOpen: number;
+    openOs: number;
+    openApplication: number;
   }
   const findingsByDevice = new Map<string, DeviceFindingAgg>();
   const topFindingMap = new Map<
     string,
     { title: string; severity: string | null; exploited: boolean; devices: Set<string> }
   >();
-  const overallCounts = { open: 0, critical: 0, important: 0, exploited: 0, accepted: 0 };
+  const topApplicationMap = new Map<
+    string,
+    {
+      productName: string;
+      vendor: string | null;
+      openTotal: number;
+      openCritical: number;
+      openImportant: number;
+      acceptedRiskOpen: number;
+      devices: Set<string>;
+    }
+  >();
+  const overallCounts = {
+    open: 0,
+    os: 0,
+    application: 0,
+    critical: 0,
+    important: 0,
+    exploited: 0,
+    accepted: 0,
+  };
   for (const row of openFindingRows.results ?? []) {
+    const isApplication = row.finding_type === "application";
     const agg =
       findingsByDevice.get(row.device_id) ??
-      { openTotal: 0, openCritical: 0, openImportant: 0, exploitedOpen: 0, acceptedRiskOpen: 0 };
+      {
+        openTotal: 0,
+        openCritical: 0,
+        openImportant: 0,
+        exploitedOpen: 0,
+        acceptedRiskOpen: 0,
+        openOs: 0,
+        openApplication: 0,
+      };
     agg.openTotal += 1;
+    if (isApplication) agg.openApplication += 1;
+    else agg.openOs += 1;
     overallCounts.open += 1;
+    if (isApplication) overallCounts.application += 1;
+    else overallCounts.os += 1;
+
+    const appKey = row.product_key || row.product_name || "unknown-app";
+    const appAgg =
+      isApplication
+        ? topApplicationMap.get(appKey) ?? {
+            productName: row.product_name ?? row.product_key ?? "Unknown application",
+            vendor: row.vendor,
+            openTotal: 0,
+            openCritical: 0,
+            openImportant: 0,
+            acceptedRiskOpen: 0,
+            devices: new Set<string>(),
+          }
+        : null;
+    if (appAgg) {
+      appAgg.openTotal += 1;
+      appAgg.devices.add(row.device_id);
+      topApplicationMap.set(appKey, appAgg);
+    }
+
     if (row.workflow_status === "accepted_risk") {
       agg.acceptedRiskOpen += 1;
       overallCounts.accepted += 1;
+      if (appAgg) appAgg.acceptedRiskOpen += 1;
       findingsByDevice.set(row.device_id, agg);
       continue;
     }
@@ -124,9 +187,11 @@ async function buildReportsData(tenantId: string): Promise<ReportsPageData> {
     if (severity === "critical") {
       agg.openCritical += 1;
       overallCounts.critical += 1;
+      if (appAgg) appAgg.openCritical += 1;
     } else if (severity === "important") {
       agg.openImportant += 1;
       overallCounts.important += 1;
+      if (appAgg) appAgg.openImportant += 1;
     }
     const exploited = isExploitedVulnerability(row.exploited);
     if (exploited) {
@@ -171,7 +236,15 @@ async function buildReportsData(tenantId: string): Promise<ReportsPageData> {
     const vulnAssessed = vulnStatus === "assessed";
     const findingAgg =
       findingsByDevice.get(device.id) ??
-      { openTotal: 0, openCritical: 0, openImportant: 0, exploitedOpen: 0, acceptedRiskOpen: 0 };
+      {
+        openTotal: 0,
+        openCritical: 0,
+        openImportant: 0,
+        exploitedOpen: 0,
+        acceptedRiskOpen: 0,
+        openOs: 0,
+        openApplication: 0,
+      };
     const postureResult = classifyDevicePosture({
       patchScanned,
       patchError: Boolean(patchError),
@@ -219,6 +292,8 @@ async function buildReportsData(tenantId: string): Promise<ReportsPageData> {
       exploitedOpen: findingAgg.exploitedOpen,
       acceptedRiskOpen: findingAgg.acceptedRiskOpen,
       openTotal: findingAgg.openTotal,
+      openOs: findingAgg.openOs,
+      openApplication: findingAgg.openApplication,
     };
   });
 
@@ -247,6 +322,27 @@ async function buildReportsData(tenantId: string): Promise<ReportsPageData> {
     )
     .slice(0, 10);
 
+  const topApplications: ReportsTopApplication[] = [...topApplicationMap.entries()]
+    .map(([productKey, entry]) => ({
+      productKey,
+      productName: entry.productName,
+      vendor: entry.vendor,
+      openTotal: entry.openTotal,
+      openCritical: entry.openCritical,
+      openImportant: entry.openImportant,
+      acceptedRiskOpen: entry.acceptedRiskOpen,
+      affectedDevices: entry.devices.size,
+    }))
+    .sort(
+      (left, right) =>
+        right.affectedDevices - left.affectedDevices ||
+        right.openCritical - left.openCritical ||
+        right.openImportant - left.openImportant ||
+        right.openTotal - left.openTotal ||
+        left.productName.localeCompare(right.productName),
+    )
+    .slice(0, 12);
+
   const resolvedLast30Days = Number(resolvedRow?.count ?? 0);
   const totalDevices = devices.length;
   const remediationDenominator = overallCounts.open + resolvedLast30Days;
@@ -267,6 +363,8 @@ async function buildReportsData(tenantId: string): Promise<ReportsPageData> {
       assessedDevices,
       postureCounts,
       openFindings: overallCounts.open,
+      openOsFindings: overallCounts.os,
+      openApplicationFindings: overallCounts.application,
       openCritical: overallCounts.critical,
       openImportant: overallCounts.important,
       exploitedOpen: overallCounts.exploited,
@@ -280,6 +378,7 @@ async function buildReportsData(tenantId: string): Promise<ReportsPageData> {
     },
     devices,
     topFindings,
+    topApplications,
     generatedAt: now,
   };
 }
@@ -308,9 +407,16 @@ interface FindingExportRow {
   workflow_note: string | null;
   workflow_updated_at: string | null;
   patch_operation_id: string | null;
+  remediation_ref: string | null;
+  finding_type: string;
+  product_key: string;
   product_name: string | null;
+  app_id: string | null;
+  vendor: string | null;
   installed_build: string | null;
   fixed_build: string | null;
+  installed_version: string | null;
+  fixed_version: string | null;
   kb_articles_json: string;
   detected_at: string;
   resolved_at: string | null;
@@ -356,6 +462,8 @@ async function buildExportCsv(tenantId: string, type: ReportType): Promise<{ csv
         "OpenImportant",
         "ExploitedOpen",
         "AcceptedRiskOpen",
+        "OpenOs",
+        "OpenApplication",
       ];
       const rows = data.devices.map((device) => [
         device.deviceName,
@@ -380,6 +488,8 @@ async function buildExportCsv(tenantId: string, type: ReportType): Promise<{ csv
         device.openImportant,
         device.exploitedOpen,
         device.acceptedRiskOpen,
+        device.openOs,
+        device.openApplication,
       ]);
       return { csv: buildCsv(headers, rows), rowCount: rows.length };
     }
@@ -426,10 +536,11 @@ async function buildExportCsv(tenantId: string, type: ReportType): Promise<{ csv
 
   if (type === "vulnerabilities") {
     const result = await env.DB.prepare(
-      `SELECT d.name AS device_name, v.cve_number, v.title, v.severity, v.base_score, v.impact, v.exploited,
-              v.publicly_disclosed, v.status, v.workflow_status, v.workflow_note, v.workflow_updated_at,
-              v.patch_operation_id, v.product_name, v.installed_build, v.fixed_build, v.kb_articles_json,
-              v.detected_at, v.resolved_at
+      `SELECT d.name AS device_name, v.cve_number, v.finding_type, v.product_key, v.title, v.severity,
+              v.base_score, v.impact, v.exploited, v.publicly_disclosed, v.status, v.workflow_status,
+              v.workflow_note, v.workflow_updated_at, v.patch_operation_id, v.remediation_ref, v.product_name,
+              v.app_id, v.vendor, v.installed_build, v.fixed_build, v.installed_version, v.fixed_version,
+              v.kb_articles_json, v.detected_at, v.resolved_at
          FROM device_vulnerabilities v
          LEFT JOIN devices d ON d.id = v.device_id AND d.tenant_id = v.tenant_id
         WHERE v.tenant_id = ?
@@ -444,6 +555,8 @@ async function buildExportCsv(tenantId: string, type: ReportType): Promise<{ csv
       .all<FindingExportRow>();
     const headers = [
       "Device",
+      "FindingType",
+      "ProductKey",
       "CVE",
       "Title",
       "Severity",
@@ -455,13 +568,18 @@ async function buildExportCsv(tenantId: string, type: ReportType): Promise<{ csv
       "Workflow",
       "InstalledBuild",
       "FixedBuild",
+      "InstalledVersion",
+      "FixedVersion",
       "KBArticles",
       "Product",
+      "AppId",
+      "Vendor",
       "DetectedAt",
       "ResolvedAt",
       "WorkflowUpdatedAt",
       "WorkflowNote",
       "PatchOperationId",
+      "RemediationRef",
     ];
     const rows = (result.results ?? []).map((row) => {
       const kbArticles = parseVulnerabilityKbArticles(row.kb_articles_json)
@@ -470,6 +588,8 @@ async function buildExportCsv(tenantId: string, type: ReportType): Promise<{ csv
       const machineStatus = row.status === "resolved" ? "resolved" : "open";
       return [
         row.device_name ?? "Unknown device",
+        row.finding_type === "application" ? "application" : "os",
+        row.product_key,
         row.cve_number,
         row.title,
         row.severity,
@@ -481,13 +601,18 @@ async function buildExportCsv(tenantId: string, type: ReportType): Promise<{ csv
         normalizeVulnerabilityWorkflowStatus(row.workflow_status, machineStatus),
         row.installed_build,
         row.fixed_build,
+        row.installed_version,
+        row.fixed_version,
         kbArticles.join("; "),
         row.product_name,
+        row.app_id,
+        row.vendor,
         row.detected_at,
         row.resolved_at,
         row.workflow_updated_at,
         row.workflow_note,
         row.patch_operation_id,
+        row.remediation_ref,
       ];
     });
     return { csv: buildCsv(headers, rows), rowCount: rows.length };

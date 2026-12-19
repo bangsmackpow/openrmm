@@ -14,10 +14,12 @@ import { runRetentionCleanup } from "#/server/security/retention";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
 import { runSoftwareTick } from "#/server/software/tick";
 import { runVulnerabilityTick } from "#/server/vulnerabilities/assess";
+import { runThirdPartyTick } from "#/server/vulnerabilities/nvd";
 export { Gateway } from "#/server/gateway/do";
 export { RemoteSession } from "#/server/gateway/remote-session";
 
 const CATALOG_CRON = "23 */6 * * *";
+const THIRD_PARTY_CRON = "11 * * * *";
 /** Older online agents (>=0.10.0, which support `rmm-agent update`) are nudged by cron. */
 const MIN_AGENT_VERSION = "0.12.0";
 
@@ -141,6 +143,27 @@ export default {
           })
           .catch((error) => {
             console.error("vulnerability sync failed", error);
+          }),
+      );
+      return;
+    }
+    if (controller.cron === THIRD_PARTY_CRON) {
+      ctx.waitUntil(
+        runThirdPartyTick(env, { force: false, maxProducts: 1 })
+          .then((result) => {
+            console.log(
+              "third-party vulnerability sync",
+              JSON.stringify({
+                products: result.products,
+                evaluatedDevices: result.evaluatedDevices,
+                findingsWritten: result.findingsWritten,
+                resolved: result.resolved,
+                errors: result.errors,
+              }),
+            );
+          })
+          .catch((error) => {
+            console.error("third-party vulnerability sync failed", error);
           }),
       );
       return;

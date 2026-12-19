@@ -18,12 +18,17 @@ import { useEffect, useState } from "react";
 import { formatDateTime, formatRelativeTime, friendlyError } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
+  findingFixedLabel,
+  findingInstalledLabel,
+  isApplicationFinding,
   isExploitedVulnerability,
+  VULNERABILITY_FINDING_TYPE_LABELS,
   VULNERABILITY_SEVERITY_OPTIONS,
   VULNERABILITY_WORKFLOW_LABELS,
   vulnerabilitySeverityClass,
   vulnerabilityWorkflowBadgeClass,
   type VulnerabilitiesPageData,
+  type VulnerabilityFindingType,
   type VulnerabilityFindingView,
 } from "#/lib/vulnerabilities";
 import {
@@ -42,6 +47,7 @@ interface VulnQuery {
   search: string;
   severity: string;
   deviceId: string;
+  findingType: "all" | VulnerabilityFindingType;
   status: "open" | "resolved" | "all";
   page: number;
 }
@@ -50,6 +56,7 @@ const DEFAULT_QUERY: VulnQuery = {
   search: "",
   severity: "",
   deviceId: "",
+  findingType: "all",
   status: "open",
   page: 0,
 };
@@ -127,6 +134,7 @@ function VulnerabilitiesPage() {
       query.search === "" &&
       query.severity === "" &&
       query.deviceId === "" &&
+      query.findingType === "all" &&
       query.status === "open" &&
       query.page === 0
     ) {
@@ -172,15 +180,18 @@ function VulnerabilitiesPage() {
       setQuery(DEFAULT_QUERY);
       setSearchText("");
       const result = response.result;
+      const thirdPartyNote = response.thirdPartySyncQueued
+        ? " Third-party application advisory sync was started in the background; refresh shortly for app findings."
+        : "";
       if (result.errors.length > 0) {
         setNotice({
           tone: "warn",
-          text: `Catalog sync completed for ${result.releaseNumber ?? "unknown"} with warnings: ${result.errors.join("; ")}`,
+          text: `Catalog sync completed for ${result.releaseNumber ?? "unknown"} with warnings: ${result.errors.join("; ")}.${thirdPartyNote}`,
         });
       } else {
         setNotice({
           tone: "ok",
-          text: `Catalog synced for ${result.releaseNumber ?? "latest release"} — ${result.advisoryCount} advisories, ${result.evaluatedDevices} device(s) reassessed, ${result.findingsWritten} open finding(s).`,
+          text: `Catalog synced for ${result.releaseNumber ?? "latest release"} - ${result.advisoryCount} advisories, ${result.evaluatedDevices} device(s) reassessed, ${result.findingsWritten} open finding(s).${thirdPartyNote}`,
         });
       }
     } catch (cause) {
@@ -229,7 +240,10 @@ function VulnerabilitiesPage() {
       await load(query, "refresh");
       setNotice({
         tone: "ok",
-        text: `Remediation started for ${finding.cveNumber} on ${finding.deviceName}: installing ${result.updateCount} Windows update(s). The finding resolves automatically after the patch scan reports the fixed build.`,
+        text:
+          result.remediationType === "application_update"
+            ? `Application update queued for ${finding.cveNumber} on ${finding.deviceName}: ${finding.productName ?? result.appId ?? "the app"} will update to ${result.targetVersion ?? "the latest catalog release"}. The finding resolves after the next software inventory scan reports the fixed version.`
+            : `Remediation started for ${finding.cveNumber} on ${finding.deviceName}: installing ${result.updateCount} Windows update(s). The finding resolves automatically after the patch scan reports the fixed build.`,
       });
     } catch (cause) {
       setError(friendlyError(cause));
@@ -239,7 +253,9 @@ function VulnerabilitiesPage() {
   }
 
   const totalPages = Math.max(1, Math.ceil(data.totalFindings / data.pageSize));
-  const hasFilters = Boolean(query.search || query.severity || query.deviceId || query.status !== "open");
+  const hasFilters = Boolean(
+    query.search || query.severity || query.deviceId || query.findingType !== "all" || query.status !== "open",
+  );
   const requestSequence = data.findings.length === 0 ? 0 : data.page * data.pageSize + 1;
   const requestEnd = Math.min(data.totalFindings, data.page * data.pageSize + data.findings.length);
 
@@ -249,21 +265,25 @@ function VulnerabilitiesPage() {
         <div>
           <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-300">Risk assessment</p>
           <h1 className="mt-1.5 flex items-center gap-2.5 text-[28px] font-semibold leading-tight tracking-tight text-mist-100">
-            <Shield className="h-6 w-6 text-brand-300" /> Windows vulnerabilities
+            <Shield className="h-6 w-6 text-brand-300" /> Security vulnerabilities
           </h1>
           <p className="mt-1.5 max-w-3xl text-sm leading-relaxed text-mist-500">
-            Windows OS CVE assessment from the Microsoft Security Update Guide using each endpoint&apos;s reported OS
-            build and patch-scan data. Remediate an open finding with one click - it installs the matching missing
-            Windows update and resolves automatically once the endpoint reports the fixed build. Acknowledge, accept
-            risk with a note, or reopen findings to track the workflow. Third-party application vulnerability
-            assessment is planned for a later phase.
+            Windows OS CVE assessment from the Microsoft Security Update Guide plus third-party application
+            advisories from NVD for supported catalog apps. Remediate an open finding with one click: OS findings
+            install the matching missing Windows update, and application findings retarget the app to the latest
+            catalog release - both resolve automatically after the next scan reports the fixed build/version.
+            Acknowledge, accept risk with a note, or reopen findings to track the workflow.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] text-mist-500" suppressHydrationWarning>
             {data.catalog.releaseNumber
-              ? `Release ${data.catalog.releaseNumber} · synced ${data.catalog.syncedAt ? formatRelativeTime(data.catalog.syncedAt) : "just now"}`
-              : "Catalog not synced yet"}
+              ? `MSRC ${data.catalog.releaseNumber} - synced ${data.catalog.syncedAt ? formatRelativeTime(data.catalog.syncedAt) : "just now"}`
+              : "MSRC catalog not synced yet"}
+            {" - "}
+            {data.thirdPartyCatalog.productCount > 0
+              ? `Third-party: ${data.thirdPartyCatalog.productCount} product${data.thirdPartyCatalog.productCount === 1 ? "" : "s"}, ${data.thirdPartyCatalog.advisoryCount} advisories`
+              : "Third-party catalog not synced yet"}
           </span>
           <button
             type="button"
@@ -341,8 +361,8 @@ function VulnerabilitiesPage() {
           value={data.catalog.releaseNumber ?? "Not synced"}
           detail={
             data.catalog.releaseNumber
-              ? `${data.catalog.advisoryCount} advisories · ${data.catalog.affectedProductCount} Windows product${data.catalog.affectedProductCount === 1 ? "" : "s"}`
-              : "Use Sync advisories to fetch Microsoft data"
+              ? `${data.catalog.advisoryCount} OS advisories - ${data.thirdPartyCatalog.advisoryCount} app advisories (${data.thirdPartyCatalog.productCount} product${data.thirdPartyCatalog.productCount === 1 ? "" : "s"})`
+              : "Use Sync advisories to fetch advisory data"
           }
         />
       </div>
@@ -496,6 +516,19 @@ function VulnerabilitiesPage() {
                 </option>
               ))}
             </select>
+            <label className="sr-only" htmlFor="vuln-type">
+              Finding type
+            </label>
+            <select
+              id="vuln-type"
+              className="input w-auto py-1.5 text-xs"
+              value={query.findingType}
+              onChange={(event) => applyFilter({ findingType: event.target.value as VulnQuery["findingType"] })}
+            >
+              <option value="all">All finding types</option>
+              <option value="os">Windows OS</option>
+              <option value="application">Applications</option>
+            </select>
             <label className="sr-only" htmlFor="vuln-status">
               Finding status
             </label>
@@ -526,7 +559,7 @@ function VulnerabilitiesPage() {
                   <th className="px-4 py-2.5 font-bold">Device</th>
                   <th className="px-3 py-2.5 font-bold">CVE / Vulnerability</th>
                   <th className="px-3 py-2.5 font-bold">Severity</th>
-                  <th className="px-3 py-2.5 font-bold">Build</th>
+                  <th className="px-3 py-2.5 font-bold">Build / version</th>
                   <th className="px-3 py-2.5 font-bold">Remediation</th>
                   <th className="px-3 py-2.5 font-bold">Status &amp; actions</th>
                   <th className="px-4 py-2.5 font-bold">Detected</th>
@@ -546,7 +579,13 @@ function VulnerabilitiesPage() {
                         >
                           {finding.deviceName}
                         </Link>
-                        <p className="mt-0.5 text-[10.5px] text-mist-500">{finding.productName ?? "Windows"}</p>
+                        <p className="mt-0.5 flex flex-wrap items-center gap-1 text-[10.5px] text-mist-500">
+                          <span className={`badge ${isApplicationFinding(finding) ? "badge-run" : "badge-muted"} px-1.5 py-0 text-[9px]`}>
+                            {VULNERABILITY_FINDING_TYPE_LABELS[finding.findingType]}
+                          </span>
+                          {finding.productName ?? "Windows"}
+                          {finding.vendor ? ` - ${finding.vendor}` : ""}
+                        </p>
                       </td>
                       <td className="px-3 py-3 align-top">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -584,39 +623,72 @@ function VulnerabilitiesPage() {
                       </td>
                       <td className="whitespace-nowrap px-3 py-3 align-top font-mono text-[10.5px] text-mist-400">
                         <p>
-                          Installed <span className="text-mist-200">{finding.installedBuild ?? "—"}</span>
+                          Installed <span className="text-mist-200">{findingInstalledLabel(finding)}</span>
                         </p>
                         <p className="mt-0.5">
-                          Fixed <span className="text-emerald-200">{finding.fixedBuild ?? "—"}</span>
+                          Fixed <span className="text-emerald-200">{findingFixedLabel(finding)}</span>
                         </p>
+                        {isApplicationFinding(finding) && (
+                          <p className="mt-0.5 text-[10px] text-mist-600">{finding.productKey}</p>
+                        )}
                       </td>
                       <td className="px-3 py-3 align-top">
-                        {kb ? (
-                          <a
-                            href={kb.articleUrl ?? `https://support.microsoft.com/help/${kb.articleName}`}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                            className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-brand-300 no-underline hover:text-brand-200"
-                          >
-                            KB{kb.articleName}
-                            <ExternalLink className="h-2.5 w-2.5" />
-                          </a>
+                        {isApplicationFinding(finding) ? (
+                          <>
+                            <a
+                              href={`https://nvd.nist.gov/vuln/detail/${encodeURIComponent(finding.cveNumber)}`}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-300 no-underline hover:text-brand-200"
+                            >
+                              NVD advisory
+                              <ExternalLink className="h-2.5 w-2.5" />
+                            </a>
+                            <div className="mt-1">
+                              <Link
+                                to="/software"
+                                search={{ device: finding.deviceId }}
+                                className="text-[11px] font-medium text-mist-400 no-underline hover:text-brand-200"
+                              >
+                                Open software
+                              </Link>
+                            </div>
+                            <p className="mt-0.5 max-w-[190px] break-words text-[10px] text-mist-500">
+                              {finding.appId
+                                ? `Managed app: ${finding.appId}`
+                                : "Not in managed catalog; update/remove manually"}
+                            </p>
+                          </>
                         ) : (
-                          <span className="text-[11px] text-mist-500">Windows Update</span>
-                        )}
-                        <div className="mt-1">
-                          <Link
-                            to="/patches"
-                            search={{ device: finding.deviceId }}
-                            className="text-[11px] font-medium text-mist-400 no-underline hover:text-brand-200"
-                          >
-                            Open patches
-                          </Link>
-                        </div>
-                        {finding.kbArticles.length > 1 && (
-                          <p className="mt-0.5 text-[10px] text-mist-600">
-                            {finding.kbArticles.length - 1} alternate KB{finding.kbArticles.length - 1 === 1 ? "" : "s"}
-                          </p>
+                          <>
+                            {kb ? (
+                              <a
+                                href={kb.articleUrl ?? `https://support.microsoft.com/help/${kb.articleName}`}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-brand-300 no-underline hover:text-brand-200"
+                              >
+                                KB{kb.articleName}
+                                <ExternalLink className="h-2.5 w-2.5" />
+                              </a>
+                            ) : (
+                              <span className="text-[11px] text-mist-500">Windows Update</span>
+                            )}
+                            <div className="mt-1">
+                              <Link
+                                to="/patches"
+                                search={{ device: finding.deviceId }}
+                                className="text-[11px] font-medium text-mist-400 no-underline hover:text-brand-200"
+                              >
+                                Open patches
+                              </Link>
+                            </div>
+                            {finding.kbArticles.length > 1 && (
+                              <p className="mt-0.5 text-[10px] text-mist-600">
+                                {finding.kbArticles.length - 1} alternate KB{finding.kbArticles.length - 1 === 1 ? "" : "s"}
+                              </p>
+                            )}
+                          </>
                         )}
                       </td>
                       <td className="px-3 py-3 align-top">
@@ -635,9 +707,15 @@ function VulnerabilitiesPage() {
                                 type="button"
                                 className="btn btn-primary btn-sm"
                                 onClick={() => void handleRemediate(finding)}
-                                disabled={busyFinding !== null}
+                                disabled={busyFinding !== null || (isApplicationFinding(finding) && !finding.appId)}
                                 data-testid={`vuln-remediate-${finding.id}`}
-                                title={`Install the missing Windows update that fixes ${finding.cveNumber}`}
+                                title={
+                                  isApplicationFinding(finding)
+                                    ? finding.appId
+                                      ? `Retarget ${finding.productName ?? finding.appId} to the latest managed release to fix ${finding.cveNumber}`
+                                      : "This application is not in the managed software catalog; update or remove it manually"
+                                    : `Install the missing Windows update that fixes ${finding.cveNumber}`
+                                }
                               >
                                 {busyFinding === `remediate:${finding.id}` ? (
                                   <LoaderCircle className="h-3 w-3 animate-spin" />
@@ -699,6 +777,11 @@ function VulnerabilitiesPage() {
                             {finding.patchOperationId}
                           </p>
                         )}
+                        {finding.remediationRef && finding.workflowStatus !== "resolved" && (
+                          <p className="mt-1 font-mono text-[10px] text-mist-600" title="Remediation target">
+                            {finding.remediationRef}
+                          </p>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 align-top text-[11px] text-mist-500">
                         <span title={formatDateTime(finding.detectedAt)} suppressHydrationWarning>
@@ -749,13 +832,7 @@ function VulnerabilitiesPage() {
       </section>
 
       <p className="text-[11px] leading-relaxed text-mist-500">
-        Assessment covers Windows OS security vulnerabilities published in the latest Microsoft Security Update Guide
-        release. Endpoint OS builds come from the Windows Update scan; devices without a scan or with an unsupported
-        Windows build are listed in the device assessment table. Remediation installs the matching missing Windows
-        update from the latest scan, and findings auto-resolve when the reported build reaches the fixed build. Accepted
-        risk requires an administrator note and exempts the finding from CVE SLA alerts. Third-party software CVE
-        assessment is planned for a later phase.
-      </p>
+        Assessment covers Windows OS vulnerabilities from the latest Microsoft Security Update Guide release plus third-party application advisories from NVD for the supported managed catalog apps in the catalog status above. Unsupported third-party apps are not matched by name/version heuristics and remain uncovered rather than producing guessed findings. OS remediation installs the matching missing Windows update; application remediation retargets the managed catalog app to its latest release. Both resolve automatically after the next scan reports the fixed build/version. Accepted risk requires an administrator note and exempts the finding from CVE SLA alerts.</p>
     </div>
   );
 }

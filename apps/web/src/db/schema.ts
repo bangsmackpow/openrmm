@@ -703,6 +703,10 @@ export const deviceVulnerabilities = sqliteTable(
     tenantId: text("tenant_id").notNull(),
     deviceId: text("device_id").notNull(),
     cveNumber: text("cve_number").notNull(),
+    /** "os" (Microsoft Security Update Guide Windows) or "application" (third-party advisory feed). */
+    findingType: text("finding_type").notNull().default("os"),
+    /** Stable product scope within a finding type ("windows-os", "app:chrome", etc.). */
+    productKey: text("product_key").notNull().default("windows-os"),
     title: text("title").notNull(),
     description: text("description"),
     severity: text("severity"),
@@ -712,8 +716,12 @@ export const deviceVulnerabilities = sqliteTable(
     publiclyDisclosed: text("publicly_disclosed"),
     releaseNumber: text("release_number").notNull(),
     productName: text("product_name"),
+    appId: text("app_id"),
+    vendor: text("vendor"),
     installedBuild: text("installed_build"),
     fixedBuild: text("fixed_build"),
+    installedVersion: text("installed_version"),
+    fixedVersion: text("fixed_version"),
     kbArticlesJson: text("kb_articles_json").notNull().default("[]"),
     /** Machine status: open or resolved (auto-resolved when build reaches fixed build). */
     status: text("status").notNull().default("open"),
@@ -723,15 +731,54 @@ export const deviceVulnerabilities = sqliteTable(
     workflowUpdatedAt: text("workflow_updated_at"),
     workflowNote: text("workflow_note"),
     patchOperationId: text("patch_operation_id"),
+    /** App catalog target when a finding was remediated via software update. */
+    remediationRef: text("remediation_ref"),
     detectedAt: text("detected_at").notNull(),
     resolvedAt: text("resolved_at"),
     lastEvaluatedAt: text("last_evaluated_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
   (table) => [
-    uniqueIndex("device_vulnerabilities_device_cve_uq").on(table.deviceId, table.cveNumber),
+    uniqueIndex("device_vulnerabilities_device_finding_uq").on(
+      table.deviceId,
+      table.findingType,
+      table.productKey,
+      table.cveNumber,
+    ),
     index("device_vulnerabilities_tenant_status_idx").on(table.tenantId, table.status),
+    index("device_vulnerabilities_tenant_type_status_idx").on(table.tenantId, table.findingType, table.status),
     index("device_vulnerabilities_device_idx").on(table.deviceId),
     index("device_vulnerabilities_severity_idx").on(table.severity),
   ],
 );
+
+/** Latest NVD advisory metadata for supported third-party application products. */
+export const thirdPartyAdvisories = sqliteTable(
+  "third_party_advisories",
+  {
+    productKey: text("product_key").notNull(),
+    cveNumber: text("cve_number").notNull(),
+    title: text("title").notNull(),
+    description: text("description"),
+    severity: text("severity"),
+    baseScore: real("base_score"),
+    publishedAt: text("published_at"),
+    modifiedAt: text("modified_at"),
+    advisoryUrl: text("advisory_url"),
+    /** JSON: { ranges: VersionRange[], exactVersions: string[], anyVersion: boolean }. */
+    rangesJson: text("ranges_json").notNull().default("{}"),
+    referencesJson: text("references_json").notNull().default("[]"),
+    syncedAt: text("synced_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.productKey, table.cveNumber] }),
+    index("third_party_advisories_product_idx").on(table.productKey),
+  ],
+);
+
+/** Per-product NVD sync checkpoints (24-hour cache). */
+export const thirdPartySyncState = sqliteTable("third_party_sync_state", {
+  productKey: text("product_key").primaryKey(),
+  syncedAt: text("synced_at").notNull(),
+  detailsJson: text("details_json"),
+});
