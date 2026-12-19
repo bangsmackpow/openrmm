@@ -20,7 +20,7 @@ function statusBadgeClass(status: string): string {
   if (status === "executed") return "badge badge-ok";
   if (status === "pending") return "badge badge-warn";
   if (status === "approved") return "badge badge-run";
-  if (status === "rejected" || status === "cancelled") return "badge badge-muted";
+  if (status === "rejected" || status === "cancelled" || status === "expired") return "badge badge-muted";
   return "badge badge-muted";
 }
 
@@ -28,12 +28,16 @@ function statusLabel(status: string): string {
   switch (status) {
     case "pending":
       return "Pending approval";
+    case "approved":
+      return "Approved - ready to use";
     case "executed":
       return "Executed";
     case "rejected":
       return "Rejected";
     case "cancelled":
       return "Cancelled";
+    case "expired":
+      return "Expired";
     default:
       return status;
   }
@@ -68,9 +72,11 @@ function ApprovalsPage() {
         const response = await approveRequestFn({ data: { approvalId: request.id, note: note.trim() || undefined } });
         setData(response.page);
         setNotice(
-          `Approved and dispatched: ${request.title} on ${request.deviceName}${
-            response.operationId ? ` (operation ${response.operationId})` : ""
-          }.`,
+          response.grantIssued
+            ? `Approved: ${request.title} on ${request.deviceName}. ${request.requestedByName} can now retry the action in the console within 15 minutes; the grant is consumed when it starts.`
+            : `Approved and dispatched: ${request.title} on ${request.deviceName}${
+                response.operationId ? ` (operation ${response.operationId})` : ""
+              }.`,
         );
       } else if (action === "reject") {
         const response = await rejectRequestFn({ data: { approvalId: request.id, note: note.trim() || undefined } });
@@ -188,6 +194,18 @@ function ApprovalsPage() {
                     </td>
                     <td className="px-4 py-3">
                       <span className={statusBadgeClass(request.status)}>{statusLabel(request.status)}</span>
+                      {request.status === "approved" && (
+                        <p className="mt-1 max-w-[220px] text-[11px] leading-relaxed text-mist-400">
+                          {request.isOwnRequest
+                            ? "Return to the console and retry the action to consume this grant."
+                            : `Waiting for ${request.requestedByName} to start it.`}
+                          {request.grantExpiresAt ? (
+                            <span className="mt-0.5 block text-mist-500" suppressHydrationWarning>
+                              Valid until {formatDateTime(request.grantExpiresAt)}
+                            </span>
+                          ) : null}
+                        </p>
+                      )}
                       {request.decisionNote && <p className="mt-1 max-w-[180px] break-words text-[11px] text-mist-500">{request.decisionNote}</p>}
                     </td>
                     <td className="px-4 py-3 text-[11px] text-mist-500">

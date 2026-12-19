@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireMember, writeAudit } from "#/server/authz";
+import { requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 
@@ -279,7 +279,7 @@ export const getMonitoringPageFn = createServerFn({ method: "GET" }).handler(asy
 export const resolveAlertFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ fingerprint: z.string().min(1).max(512) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("devices");
     const alert = await env.DB.prepare("SELECT fingerprint, rule_key, status FROM alerts WHERE fingerprint = ? AND tenant_id = ?")
       .bind(data.fingerprint, ctx.tenant.id)
       .first<{ fingerprint: string; rule_key: string; status: string }>();

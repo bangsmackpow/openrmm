@@ -3,7 +3,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { MAX_SCRIPT_BYTES, MAX_TIMEOUT_SECONDS, scriptEngineSchema } from "@rmm/protocol";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { requireMember, writeAudit } from "#/server/authz";
+import { requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { BUILTIN_SCRIPTS, type BuiltInScriptView } from "#/server/scripts/builtins";
@@ -99,7 +99,7 @@ const saveCustomScriptSchema = z.object({
 export const saveCustomScriptFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => saveCustomScriptSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("scripts");
     const existing = await env.DB.prepare("SELECT id FROM custom_scripts WHERE tenant_id = ? AND name = ?")
       .bind(ctx.tenant.id, data.name)
       .first<{ id: string }>();
@@ -145,7 +145,7 @@ export const saveCustomScriptFn = createServerFn({ method: "POST" })
 export const deleteCustomScriptFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ id: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("scripts");
     const row = await env.DB.prepare("SELECT id, name FROM custom_scripts WHERE id = ? AND tenant_id = ?")
       .bind(data.id, ctx.tenant.id)
       .first<{ id: string; name: string }>();

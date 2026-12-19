@@ -8,6 +8,16 @@ export interface TenantSettings {
   notifySecurityAlerts: boolean;
   requireTwoFactor: boolean;
   requireUninstallApproval: boolean;
+  requireScriptApproval: boolean;
+  requireTerminalApproval: boolean;
+  requireRemoteAccessApproval: boolean;
+  allowTechnicianScripts: boolean;
+  allowTechnicianTerminal: boolean;
+  allowTechnicianRemoteAccess: boolean;
+  allowTechnicianSoftware: boolean;
+  allowTechnicianPatches: boolean;
+  allowTechnicianVulnerabilities: boolean;
+  allowTechnicianDevices: boolean;
   patchDeadlineDays: number;
   vulnerabilitySlaDays: number;
   updatedBy: string | null;
@@ -22,6 +32,16 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettingsDefaults = {
   notifySecurityAlerts: true,
   requireTwoFactor: false,
   requireUninstallApproval: false,
+  requireScriptApproval: false,
+  requireTerminalApproval: false,
+  requireRemoteAccessApproval: false,
+  allowTechnicianScripts: true,
+  allowTechnicianTerminal: true,
+  allowTechnicianRemoteAccess: true,
+  allowTechnicianSoftware: true,
+  allowTechnicianPatches: true,
+  allowTechnicianVulnerabilities: true,
+  allowTechnicianDevices: true,
   patchDeadlineDays: 14,
   vulnerabilitySlaDays: 7,
 };

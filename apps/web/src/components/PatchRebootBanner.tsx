@@ -1,5 +1,6 @@
 import { LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useAppAccess } from "#/lib/access-client";
 
 interface PatchRebootCountdownProps {
   rebootScheduledAt: string | null | undefined;
@@ -13,6 +14,8 @@ interface PatchRebootCountdownProps {
  * keeps the Cancel restart action available across page refreshes.
  */
 export function PatchRebootCountdown({ rebootScheduledAt, onCancel, canceling = false, className = "" }: PatchRebootCountdownProps) {
+  const access = useAppAccess();
+  const canCancel = access.permissions.patches;
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -34,16 +37,20 @@ export function PatchRebootCountdown({ rebootScheduledAt, onCancel, canceling = 
         <RotateCcw className="h-3.5 w-3.5" />
         Endpoint restart scheduled in <strong className="font-semibold tabular-nums">{seconds}s</strong>
       </span>
-      <button
-        type="button"
-        onClick={onCancel}
-        disabled={canceling}
-        className="btn btn-sm"
-        data-testid="patch-cancel-reboot"
-      >
-        {canceling && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
-        Cancel restart
-      </button>
+      {canCancel ? (
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={canceling}
+          className="btn btn-sm"
+          data-testid="patch-cancel-reboot"
+        >
+          {canceling && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+          Cancel restart
+        </button>
+      ) : (
+        <span className="text-[10.5px] text-amber-200/70">Restart cancellation disabled by policy</span>
+      )}
     </div>
   );
 }

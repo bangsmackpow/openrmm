@@ -12,6 +12,7 @@ import {
   Server,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { useAppAccess } from "#/lib/access-client";
 import { friendlyError, formatDateTime, formatRelativeTime, stageMs } from "#/lib/format";
 import { getMonitoringPageFn, resolveAlertFn, type AlertView } from "#/server/functions/monitoring";
 
@@ -50,6 +51,8 @@ function percentTone(percent: number | null, warn: number, critical: number): st
 
 function MonitoringPage() {
   const initial = Route.useLoaderData();
+  const access = useAppAccess();
+  const canResolveAlerts = access.permissions.devices;
   const [data, setData] = useState(initial);
   const [refreshing, setRefreshing] = useState(false);
   const [resolving, setResolving] = useState<string | null>(null);
@@ -239,8 +242,9 @@ function MonitoringPage() {
                     <button
                       type="button"
                       className="btn btn-sm flex-none"
-                      disabled={resolving === alert.fingerprint}
+                      disabled={!canResolveAlerts || resolving === alert.fingerprint}
                       onClick={() => void handleResolve(alert)}
+                      title={canResolveAlerts ? "Mark this alert resolved" : "Resolving alerts is disabled for your role or workspace policy"}
                     >
                       {resolving === alert.fingerprint ? (
                         <LoaderCircle className="h-3.5 w-3.5 animate-spin" />

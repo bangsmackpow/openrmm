@@ -60,6 +60,10 @@ export function useRemoteAccess() {
     setRemoteError(null);
     try {
       const session = await startRemoteSessionFn({ data: { deviceId: device.id } });
+      if (session.approvalRequired) {
+        setRemoteError(session.message);
+        return;
+      }
       setRemoteDevice(device);
       setRemoteSession(session);
       setRemoteStatus({

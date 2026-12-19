@@ -28,7 +28,19 @@ export interface TeamMemberView {
   name: string;
   email: string;
   role: string;
+  twoFactorEnabled: boolean;
+  activeSessions: number;
+  lastSessionAt: string | null;
   createdAt: string;
+}
+
+export interface TeamAccessSummary {
+  memberCount: number;
+  adminCount: number;
+  adminsWithoutTwoFactor: number;
+  membersWithoutTwoFactor: number;
+  activeSessions: number;
+  pendingInvitations: number;
 }
 
 export interface TeamInvitationView {
@@ -48,6 +60,7 @@ export interface TeamPageData {
   currentUserId: string;
   members: TeamMemberView[];
   invitations: TeamInvitationView[];
+  accessSummary: TeamAccessSummary;
 }
 
 interface MemberRow {
@@ -56,6 +69,9 @@ interface MemberRow {
   name: string;
   email: string;
   role: string;
+  two_factor_enabled: number | boolean | null;
+  active_sessions: number;
+  last_session_at: number | string | null;
   created_at: number | string | null;
 }
 
@@ -95,60 +111,12 @@ function toInvitationView(row: {
 
 export const getTeamPageFn = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await requireMember();
-  const now = Date.now();
-  const [memberRows, invitationRows] = await Promise.all([
-    env.DB.prepare(
-      `SELECT m.id, m.user_id, m.role, m.created_at, u.name, u.email
-         FROM member m
-         JOIN user u ON u.id = m.user_id
-        WHERE m.organization_id = ?
-        ORDER BY m.created_at ASC`,
-    )
-      .bind(ctx.tenant.id)
-      .all<MemberRow>(),
-    isAdminRole(ctx.role)
-      ? env.DB.prepare(
-          `SELECT id, email, role, status, expires_at, created_at
-             FROM invitation
-            WHERE organization_id = ? AND status = 'pending' AND expires_at > ?
-            ORDER BY created_at DESC`,
-        )
-          .bind(ctx.tenant.id, now)
-          .all<InvitationRow>()
-      : Promise.resolve({ results: [] as InvitationRow[] }),
-  ]);
-
-  const data: TeamPageData = {
-    workspace: ctx.tenant,
-    workspaces: ctx.workspaces,
-    role: ctx.role,
-    canAdmin: isAdminRole(ctx.role),
-    currentUserId: ctx.user.id,
-    members: (memberRows.results ?? []).map((row) => ({
-      id: row.id,
-      userId: row.user_id,
-      name: row.name,
-      email: row.email,
-      role: row.role,
-      createdAt: asIso(row.created_at),
-    })),
-    invitations: (invitationRows.results ?? []).map((row) =>
-      toInvitationView({
-        id: row.id,
-        email: row.email,
-        role: row.role,
-        status: row.status,
-        expiresAt: row.expires_at,
-        createdAt: row.created_at,
-      }),
-    ),
-  };
-  return data;
+  return getTeamPageFnInternal(ctx);
 });
 
 const inviteSchema = z.object({
   email: z.string().trim().email().max(254),
-  role: z.enum(["admin", "member"]).default("member"),
+  role: z.enum(["admin", "member", "viewer"]).default("member"),
 });
 
 export const inviteMemberFn = createServerFn({ method: "POST" })
@@ -213,13 +181,23 @@ export const revokeInvitationFn = createServerFn({ method: "POST" })
 
 const memberRoleSchema = z.object({
   memberId: z.string().min(1),
-  role: z.enum(["admin", "member"]),
+  role: z.enum(["admin", "member", "viewer"]),
 });
 
 export const updateMemberRoleFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => memberRoleSchema.parse(data))
   .handler(async ({ data }) => {
     const ctx = await requireAdmin();
+    const target = await env.DB.prepare(
+      "SELECT user_id, role FROM member WHERE id = ? AND organization_id = ?",
+    )
+      .bind(data.memberId, ctx.tenant.id)
+      .first<{ user_id: string; role: string }>();
+    if (!target) throw new Error("Member not found in this workspace.");
+    if (target.role === "owner") throw new Error("The workspace owner role cannot be changed here.");
+    if (target.user_id === ctx.user.id) {
+      throw new Error("Ask another Owner/Admin to change your own workspace role.");
+    }
     const updated = await getAuth().api.updateMemberRole({
       body: { memberId: data.memberId, role: data.role, organizationId: ctx.tenant.id },
       headers: requestHeaders(),
@@ -239,19 +217,138 @@ export const removeMemberFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ memberId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
     const ctx = await requireAdmin();
+    const target = await env.DB.prepare(
+      "SELECT user_id, role FROM member WHERE id = ? AND organization_id = ?",
+    )
+      .bind(data.memberId, ctx.tenant.id)
+      .first<{ user_id: string; role: string }>();
+    if (!target) throw new Error("Member not found in this workspace.");
+    if (target.role === "owner" && ctx.role !== "owner") {
+      throw new Error("Only an owner can remove another owner.");
+    }
     await getAuth().api.removeMember({
       body: { memberIdOrEmail: data.memberId, organizationId: ctx.tenant.id },
       headers: requestHeaders(),
     });
+    // Offboarding revokes the user's sessions immediately (all workspaces)
+    // so a removed technician cannot keep using an existing browser session.
+    const sessions = await env.DB.prepare("DELETE FROM session WHERE user_id = ?")
+      .bind(target.user_id)
+      .run();
     await writeAudit({
       tenantId: ctx.tenant.id,
       actorUserId: ctx.user.id,
       action: "member.removed",
       targetType: "member",
       targetId: data.memberId,
+      metadata: { role: target.role, sessionsRevoked: Number(sessions.meta.changes ?? 0) },
     });
     return { removed: true };
   });
+
+export const revokeMemberSessionsFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ memberId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireAdmin();
+    const target = await env.DB.prepare(
+      `SELECT m.user_id, m.role, u.email
+         FROM member m
+         JOIN user u ON u.id = m.user_id
+        WHERE m.id = ? AND m.organization_id = ?`,
+    )
+      .bind(data.memberId, ctx.tenant.id)
+      .first<{ user_id: string; role: string; email: string }>();
+    if (!target) throw new Error("Member not found in this workspace.");
+    if (target.user_id === ctx.user.id) {
+      throw new Error("Use the Security page to sign out your own other sessions.");
+    }
+    if (target.role === "owner" && ctx.role !== "owner") {
+      throw new Error("Only an owner can revoke another owner's sessions.");
+    }
+    const result = await env.DB.prepare("DELETE FROM session WHERE user_id = ?")
+      .bind(target.user_id)
+      .run();
+    const revoked = Number(result.meta.changes ?? 0);
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "member.sessions_revoked",
+      targetType: "member",
+      targetId: data.memberId,
+      metadata: { email: target.email, role: target.role, revoked },
+    });
+    return { revoked, page: await getTeamPageFnInternal(ctx) };
+  });
+
+async function getTeamPageFnInternal(ctx: Awaited<ReturnType<typeof requireMember>>): Promise<TeamPageData> {
+  const now = Date.now();
+  const [memberRows, invitationRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT m.id, m.user_id, m.role, m.created_at, u.name, u.email,
+              COALESCE(u.two_factor_enabled, 0) AS two_factor_enabled,
+              (SELECT COUNT(*) FROM session s WHERE s.user_id = m.user_id AND s.expires_at > ?) AS active_sessions,
+              (SELECT MAX(s.updated_at) FROM session s WHERE s.user_id = m.user_id) AS last_session_at
+         FROM member m
+         JOIN user u ON u.id = m.user_id
+        WHERE m.organization_id = ?
+        ORDER BY m.created_at ASC`,
+    )
+      .bind(now, ctx.tenant.id)
+      .all<MemberRow>(),
+    isAdminRole(ctx.role)
+      ? env.DB.prepare(
+          `SELECT id, email, role, status, expires_at, created_at
+             FROM invitation
+            WHERE organization_id = ? AND status = 'pending' AND expires_at > ?
+            ORDER BY created_at DESC`,
+        )
+          .bind(ctx.tenant.id, now)
+          .all<InvitationRow>()
+      : Promise.resolve({ results: [] as InvitationRow[] }),
+  ]);
+  const members: TeamMemberView[] = (memberRows.results ?? []).map((row) => ({
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    email: row.email,
+    role: row.role,
+    twoFactorEnabled: Boolean(row.two_factor_enabled),
+    activeSessions: Number(row.active_sessions ?? 0),
+    lastSessionAt:
+      row.last_session_at === null || row.last_session_at === undefined
+        ? null
+        : new Date(Number(row.last_session_at)).toISOString(),
+    createdAt: asIso(row.created_at),
+  }));
+  const invitations = (invitationRows.results ?? []).map((row) =>
+    toInvitationView({
+      id: row.id,
+      email: row.email,
+      role: row.role,
+      status: row.status,
+      expiresAt: row.expires_at,
+      createdAt: row.created_at,
+    }),
+  );
+  const admins = members.filter((member) => isAdminRole(member.role));
+  return {
+    workspace: ctx.tenant,
+    workspaces: ctx.workspaces,
+    role: ctx.role,
+    canAdmin: isAdminRole(ctx.role),
+    currentUserId: ctx.user.id,
+    members,
+    invitations,
+    accessSummary: {
+      memberCount: members.length,
+      adminCount: admins.length,
+      adminsWithoutTwoFactor: admins.filter((member) => !member.twoFactorEnabled).length,
+      membersWithoutTwoFactor: members.filter((member) => !member.twoFactorEnabled).length,
+      activeSessions: members.reduce((total, member) => total + member.activeSessions, 0),
+      pendingInvitations: invitations.length,
+    },
+  };
+}
 
 export const getInvitationPageFn = createServerFn({ method: "GET" })
   .validator((data: unknown) => z.object({ invitationId: z.string().min(1) }).parse(data))

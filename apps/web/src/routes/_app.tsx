@@ -2,6 +2,8 @@ import { Link, Outlet, createFileRoute, redirect, useNavigate, useRouter } from 
 import { Activity, BarChart3, Building2, ClipboardCheck, FileText, Layers, LayoutDashboard, LoaderCircle, LogOut, MapPin, MonitorSmartphone, Package, ScrollText, Settings, Shield, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "#/components/Brand";
+import { AppAccessProvider } from "#/lib/access-client";
+import { roleLabel as accessRoleLabel } from "#/lib/access";
 import { authClient } from "#/lib/auth-client";
 import { getAppContextFn } from "#/server/functions/context";
 
@@ -28,8 +30,9 @@ function AppLayout() {
     .map((part) => part[0])
     .join("")
     .toUpperCase();
-  const roleLabel = app.role === "owner" ? "Owner" : app.role === "admin" ? "Admin" : "Technician";
+  const roleLabel = accessRoleLabel(app.role);
   const canAdmin = app.role === "owner" || app.role === "admin";
+  const readOnly = !Object.values(app.permissions ?? {}).some(Boolean);
 
   async function handleSignOut() {
     setSigningOut(true);
@@ -214,21 +217,40 @@ function AppLayout() {
         </header>
 
         <main className="mx-auto w-full max-w-[1320px] px-4 py-6 sm:px-7 lg:px-10 lg:py-9">
-          {app.twoFactorRequired && !app.twoFactorEnabled && (
-            <div
-              role="alert"
-              className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.08] px-4 py-3 text-sm text-amber-100"
-            >
-              <span>
-                This workspace requires two-factor authentication. Enable an authenticator app before using workspace
-                pages and actions.
-              </span>
-              <Link to="/security" className="btn btn-primary btn-sm no-underline">
-                Open Security
-              </Link>
-            </div>
-          )}
-          <Outlet />
+          <AppAccessProvider role={app.role} permissions={app.permissions}>
+            {app.twoFactorRequired && !app.twoFactorEnabled && (
+              <div
+                role="alert"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.08] px-4 py-3 text-sm text-amber-100"
+              >
+                <span>
+                  This workspace requires two-factor authentication. Enable an authenticator app before using workspace
+                  pages and actions.
+                </span>
+                <Link to="/security" className="btn btn-primary btn-sm no-underline">
+                  Open Security
+                </Link>
+              </div>
+            )}
+            {readOnly && (
+              <div
+                role="status"
+                data-testid="read-only-banner"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.09] bg-white/[0.035] px-4 py-3 text-xs text-mist-300"
+              >
+                <span>
+                  Read-only access: your {roleLabel.toLowerCase()} role or workspace policy disables operational
+                  actions. You can still inspect devices, findings, reports, and audit data.
+                </span>
+                {canAdmin ? (
+                  <Link to="/settings" className="btn btn-sm no-underline">
+                    <Settings className="h-3.5 w-3.5" /> Workspace settings
+                  </Link>
+                ) : null}
+              </div>
+            )}
+            <Outlet />
+          </AppAccessProvider>
         </main>
       </div>
     </div>

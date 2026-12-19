@@ -6,18 +6,19 @@ import {
   REALTIME_TICKET_TTL_SECONDS,
   runCommandInputSchema,
   type AgentCapabilities,
-  type JobView,
-  type ProtocolJob,
 } from "@rmm/protocol";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import * as schema from "#/db/schema";
 import { getDb } from "#/lib/db";
-import { isAdminRole, requireAdmin, requireMember, writeAudit } from "#/server/authz";
+import { createOrReusePendingApproval } from "#/server/approvals/shared";
+import { isAdminRole, requireAdmin, requireMember, requirePermission, writeAudit } from "#/server/authz";
+import { dispatchCommandJob } from "#/server/commands/dispatch";
 import { mintRealtimeTicket, randomToken, sha256Hex } from "#/server/gateway/crypto";
 import { isoNow, type JobRow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { decryptJobRow, openText, sealText } from "#/server/security/data-crypto";
+import { loadTenantSettings } from "#/server/settings";
 import { loadTenantGroups, type DeviceGroupView, type GroupDevice } from "#/server/groups";
 import { reconcileSoftwarePoliciesAndPush } from "#/server/software/policies";
 
@@ -463,7 +464,7 @@ const updateDeviceSiteSchema = z.object({
 export const updateDeviceSiteFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => updateDeviceSiteSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("devices");
     const device = await env.DB.prepare(
       "SELECT id, name, site_id FROM devices WHERE id = ? AND tenant_id = ?",
     )
@@ -506,7 +507,7 @@ const updateDeviceNotesSchema = z.object({
 export const updateDeviceNotesFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => updateDeviceNotesSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("devices");
     const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string; name: string }>();
@@ -544,103 +545,68 @@ export const updateDeviceNotesFn = createServerFn({ method: "POST" })
 export const runCommandFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => runCommandInputSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
-    const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
+    const ctx = await requirePermission("scripts");
+    const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
-      .first<{ id: string }>();
+      .first<{ id: string; name: string }>();
     if (!device) throw new Error("Device not found.");
 
-    const jobId = `job_${randomUUID()}`;
-    const createdAt = isoNow();
+    const settings = await loadTenantSettings(env, ctx.tenant.id);
     const timeoutSeconds = data.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
-    const protocolJob: ProtocolJob = {
-      id: jobId,
-      tenantId: ctx.tenant.id,
-      deviceId: data.deviceId,
-      kind: "command",
-      engine: data.engine,
-      script: data.script,
-      timeoutSeconds,
-      createdAt,
-    };
+    const scriptName = data.scriptName?.trim() || "Ad-hoc command";
 
-    await getDb()
-      .insert(schema.jobs)
-      .values({
-        id: jobId,
+    if (settings.requireScriptApproval) {
+      const approval = await createOrReusePendingApproval(env, {
         tenantId: ctx.tenant.id,
-        deviceId: data.deviceId,
-        kind: "command",
-        engine: data.engine,
-        script: await sealText(env, data.script),
-        timeoutSeconds,
-        status: "queued",
-        createdBy: ctx.user.id,
-        createdAt,
-      });
-
-    let delivered = false;
-    try {
-      delivered = (await gatewayStub(env).dispatchJob(protocolJob)).delivered;
-    } catch (error) {
-      console.error("dispatchJob failed", error);
-    }
-
-    if (delivered) {
-      await writeAudit({
-        tenantId: ctx.tenant.id,
-        actorUserId: ctx.user.id,
-        action: "command.dispatched",
-        targetType: "job",
-        targetId: jobId,
-        metadata: { deviceId: data.deviceId, engine: data.engine, timeoutSeconds },
-      });
-    } else {
-      const completedAt = isoNow();
-      await env.DB.prepare(
-        "UPDATE jobs SET status = 'delivery_failed', error = ?, completed_at = ? WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched')",
-      )
-        .bind("Device is offline — command was not queued.", completedAt, jobId, ctx.tenant.id)
-        .run();
-      await writeAudit({
-        tenantId: ctx.tenant.id,
-        actorUserId: ctx.user.id,
-        action: "command.failed_offline",
-        targetType: "job",
-        targetId: jobId,
-        metadata: { deviceId: data.deviceId, engine: data.engine },
-      });
-    }
-
-    const jobRow = await env.DB.prepare("SELECT * FROM jobs WHERE id = ? AND tenant_id = ?")
-      .bind(jobId, ctx.tenant.id)
-      .first<JobRow>();
-    const job: JobView = jobRow
-      ? await decryptJobRow(env, jobRow)
-      : {
-          id: jobId,
-          tenantId: ctx.tenant.id,
-          deviceId: data.deviceId,
-          kind: "command",
+        deviceId: device.id,
+        action: "script_run",
+        requestedBy: ctx.user.id,
+        dedupeKey: await sha256Hex(
+          `${device.id}|${data.engine}|${timeoutSeconds}|${scriptName}|${data.script}`,
+        ),
+        payload: {
+          deviceId: device.id,
+          deviceName: device.name,
+          scriptName,
+          scriptSealed: await sealText(env, data.script),
+          scriptChars: data.script.length,
           engine: data.engine,
-          script: data.script,
-          status: "queued",
           timeoutSeconds,
-          exitCode: null,
-          output: null,
-          outputTruncated: false,
-          error: null,
-          engineUsed: null,
-          createdBy: ctx.user.id,
-          createdAt,
-          dispatchedAt: null,
-          ackedAt: null,
-          startedAt: null,
-          completedAt: null,
-          durationMs: null,
-        };
+        },
+      });
+      if (approval.created) {
+        await writeAudit({
+          tenantId: ctx.tenant.id,
+          actorUserId: ctx.user.id,
+          action: "script.approval_requested",
+          targetType: "approval_request",
+          targetId: approval.id,
+          metadata: {
+            deviceId: device.id,
+            deviceName: device.name,
+            scriptName,
+            engine: data.engine,
+            timeoutSeconds,
+          },
+        });
+      }
+      const message = `${scriptName} on ${device.name} requires second-administrator approval. A different Owner/Admin must approve it on the Approvals page before it runs.`;
+      return {
+        approvalRequired: true as const,
+        approvalId: approval.id,
+        scriptName,
+        message,
+      };
+    }
 
-    return { delivered, job };
+    const result = await dispatchCommandJob(ctx, {
+      deviceId: device.id,
+      scriptName,
+      script: data.script,
+      engine: data.engine,
+      timeoutSeconds,
+    });
+    return { approvalRequired: false as const, ...result };
   });
 
 export const getJobFn = createServerFn({ method: "GET" })
@@ -673,7 +639,7 @@ export const listDeviceJobsFn = createServerFn({ method: "GET" })
 export const cancelJobFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ jobId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("scripts");
     const result = await gatewayStub(env).cancelJob(ctx.tenant.id, data.jobId);
     if (result.delivered) {
       await writeAudit({

@@ -1,10 +1,11 @@
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { Link, createFileRoute, useRouter } from "@tanstack/react-router";
 import {
   Building2,
   Check,
   CircleAlert,
   Copy,
   LoaderCircle,
+  LogOut,
   MailPlus,
   Plus,
   RefreshCw,
@@ -14,13 +15,15 @@ import {
   Users,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { friendlyError, formatDateTime } from "#/lib/format";
+import { roleLabel } from "#/lib/access";
+import { friendlyError, formatDateTime, formatRelativeTime } from "#/lib/format";
 import { createWorkspaceFn, renameWorkspaceFn, switchWorkspaceFn } from "#/server/functions/context";
 import {
   getTeamPageFn,
   inviteMemberFn,
   removeMemberFn,
   revokeInvitationFn,
+  revokeMemberSessionsFn,
   updateMemberRoleFn,
   type TeamMemberView,
   type TeamInvitationView,
@@ -32,15 +35,10 @@ export const Route = createFileRoute("/_app/team")({
   component: TeamPage,
 });
 
-function roleLabel(role: string): string {
-  if (role === "owner") return "Owner";
-  if (role === "admin") return "Admin";
-  return "Technician";
-}
-
 function roleBadgeClass(role: string): string {
   if (role === "owner") return "badge badge-ok";
   if (role === "admin") return "badge badge-run";
+  if (role === "viewer") return "badge badge-warn";
   return "badge badge-muted";
 }
 
@@ -58,7 +56,7 @@ function TeamPage() {
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [renameValue, setRenameValue] = useState(initial.workspace.name);
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<"member" | "admin">("member");
+  const [inviteRole, setInviteRole] = useState<"member" | "admin" | "viewer">("member");
   const [lastInvite, setLastInvite] = useState<
     (TeamInvitationView & { emailSent?: boolean; emailError?: string }) | null
   >(null);
@@ -184,14 +182,38 @@ function TeamPage() {
     }
   }
 
-  async function handleRoleChange(member: TeamMemberView, role: "admin" | "member") {
+  async function handleRoleChange(member: TeamMemberView, role: "admin" | "member" | "viewer") {
     if (busy || member.role === role) return;
     setBusy(`role:${member.id}`);
     setError(null);
     setNotice(null);
     try {
       await updateMemberRoleFn({ data: { memberId: member.id, role } });
+      setNotice(`${member.email} is now ${roleLabel(role)}.`);
       await refresh();
+    } catch (cause) {
+      setError(friendlyError(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleRevokeSessions(member: TeamMemberView) {
+    if (busy || member.activeSessions === 0) return;
+    if (
+      !window.confirm(
+        `Sign out all ${member.activeSessions} active session(s) for ${member.email || member.name}? They will need to sign in again, including 2FA if enabled.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(`sessions:${member.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await revokeMemberSessionsFn({ data: { memberId: member.id } });
+      setData(result.page);
+      setNotice(`Signed out ${result.revoked} session(s) for ${member.email || member.name}.`);
     } catch (cause) {
       setError(friendlyError(cause));
     } finally {
@@ -291,6 +313,17 @@ function TeamPage() {
                         {isSelf ? <span className="ml-2 text-[11px] font-normal text-mist-500">(you)</span> : null}
                       </p>
                       <p className="truncate text-xs text-mist-500">{member.email}</p>
+                      <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-mist-500">
+                        <span className={`badge ${member.twoFactorEnabled ? "badge-ok" : "badge-warn"} px-1.5 py-0 text-[9px]`}>
+                          {member.twoFactorEnabled ? "2FA on" : "2FA off"}
+                        </span>
+                        <span className="badge badge-muted px-1.5 py-0 text-[9px]">
+                          {member.activeSessions} active session{member.activeSessions === 1 ? "" : "s"}
+                        </span>
+                        {member.lastSessionAt && (
+                          <span suppressHydrationWarning>Last active {formatRelativeTime(member.lastSessionAt)}</span>
+                        )}
+                      </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       {data.canAdmin && !isOwner && !isSelf ? (
@@ -299,16 +332,37 @@ function TeamPage() {
                           value={member.role}
                           disabled={busy !== null}
                           onChange={(event) =>
-                            void handleRoleChange(member, event.target.value as "admin" | "member")
+                            void handleRoleChange(member, event.target.value as "admin" | "member" | "viewer")
                           }
                           aria-label={`Role for ${member.email}`}
                         >
                           <option value="member">Technician</option>
+                          <option value="viewer">Viewer (read-only)</option>
                           <option value="admin">Admin</option>
                         </select>
                       ) : (
                         <span className={roleBadgeClass(member.role)}>{roleLabel(member.role)}</span>
                       )}
+                      {data.canAdmin &&
+                        !isSelf &&
+                        member.activeSessions > 0 &&
+                        (member.role !== "owner" || data.role === "owner") && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-icon"
+                            disabled={busy !== null}
+                            onClick={() => void handleRevokeSessions(member)}
+                            title={`Sign out all sessions for ${member.email}`}
+                            aria-label={`Sign out all sessions for ${member.email}`}
+                            data-testid={`member-signout-${member.id}`}
+                          >
+                            {busy === `sessions:${member.id}` ? (
+                              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <LogOut className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
                       {data.canAdmin && !isOwner && !isSelf && (
                         <button
                           type="button"
@@ -332,8 +386,8 @@ function TeamPage() {
             </ul>
             {!data.canAdmin && (
               <p className="border-t border-white/[0.06] px-4 py-3 text-[11.5px] leading-relaxed text-mist-500">
-                Technicians can operate devices, software, patches, scripts, monitoring, and remote access. Workspace
-                owners/admins manage members, roles, and enrollment tokens.
+                Technicians and viewers can inspect devices and results; operational actions depend on workspace
+                policy. Workspace owners/admins manage members, roles, permissions, approvals, and enrollment tokens.
               </p>
             )}
           </section>
@@ -372,9 +426,10 @@ function TeamPage() {
                     id="invite-role"
                     className="input w-auto py-2"
                     value={inviteRole}
-                    onChange={(event) => setInviteRole(event.target.value as "member" | "admin")}
+                    onChange={(event) => setInviteRole(event.target.value as "member" | "admin" | "viewer")}
                   >
                     <option value="member">Technician</option>
+                    <option value="viewer">Viewer (read-only)</option>
                     <option value="admin">Admin</option>
                   </select>
                 </div>
@@ -469,6 +524,54 @@ function TeamPage() {
         </div>
 
         <aside className="min-w-0 space-y-4">
+          <section className="panel overflow-hidden" data-testid="team-access-summary">
+            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+              <ShieldCheck className="h-4 w-4 text-mist-500" />
+              <div>
+                <h2 className="text-sm font-semibold text-mist-100">Access assurance</h2>
+                <p className="mt-0.5 text-xs text-mist-500">Identity strength and live sessions in this workspace.</p>
+              </div>
+            </div>
+            <dl className="grid grid-cols-2 gap-px bg-white/[0.05]">
+              <div className="bg-ink-900/80 px-4 py-3">
+                <dt className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Admins with 2FA</dt>
+                <dd className="mt-1 text-lg font-semibold tabular-nums text-mist-100">
+                  {data.accessSummary.adminCount - data.accessSummary.adminsWithoutTwoFactor}
+                  <span className="text-xs font-normal text-mist-500"> / {data.accessSummary.adminCount}</span>
+                </dd>
+              </div>
+              <div className="bg-ink-900/80 px-4 py-3">
+                <dt className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Without 2FA</dt>
+                <dd className={`mt-1 text-lg font-semibold tabular-nums ${data.accessSummary.membersWithoutTwoFactor > 0 ? "text-amber-200" : "text-emerald-200"}`}>
+                  {data.accessSummary.membersWithoutTwoFactor}
+                  <span className="text-xs font-normal text-mist-500"> / {data.accessSummary.memberCount}</span>
+                </dd>
+              </div>
+              <div className="bg-ink-900/80 px-4 py-3">
+                <dt className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Active sessions</dt>
+                <dd className="mt-1 text-lg font-semibold tabular-nums text-mist-100">{data.accessSummary.activeSessions}</dd>
+              </div>
+              <div className="bg-ink-900/80 px-4 py-3">
+                <dt className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Pending invites</dt>
+                <dd className="mt-1 text-lg font-semibold tabular-nums text-mist-100">{data.accessSummary.pendingInvitations}</dd>
+              </div>
+            </dl>
+            {(data.accessSummary.adminsWithoutTwoFactor > 0 || data.accessSummary.membersWithoutTwoFactor > 0) && (
+              <p className="border-t border-white/[0.06] px-4 py-3 text-[11px] leading-relaxed text-mist-500">
+                {data.accessSummary.adminsWithoutTwoFactor > 0
+                  ? `${data.accessSummary.adminsWithoutTwoFactor} Owner/Admin account(s) have not enrolled 2FA. `
+                  : ""}
+                {data.canAdmin ? (
+                  <Link to="/settings" className="font-medium text-brand-300 no-underline hover:text-brand-200">
+                    Review 2FA enforcement and access policy
+                  </Link>
+                ) : (
+                  "Ask an Owner/Admin to enforce 2FA and review technician permissions."
+                )}
+              </p>
+            )}
+          </section>
+
           <section className="panel overflow-hidden">
             <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
               <Building2 className="h-4 w-4 text-mist-500" />

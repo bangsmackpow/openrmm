@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useAppAccess } from "#/lib/access-client";
 import { formatDateTime, formatRelativeTime, friendlyError } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
@@ -101,6 +102,8 @@ function SummaryCard({ label, value, detail }: { label: string; value: string; d
 
 function VulnerabilitiesPage() {
   const initial = Route.useLoaderData();
+  const access = useAppAccess();
+  const canWorkFindings = access.permissions.vulnerabilities;
   const [data, setData] = useState<VulnerabilitiesPageData>(initial);
   const [hydrated, setHydrated] = useState(false);
   const [query, setQuery] = useState<VulnQuery>(DEFAULT_QUERY);
@@ -707,7 +710,11 @@ function VulnerabilitiesPage() {
                                 type="button"
                                 className="btn btn-primary btn-sm"
                                 onClick={() => void handleRemediate(finding)}
-                                disabled={busyFinding !== null || (isApplicationFinding(finding) && !finding.appId)}
+                                disabled={
+                                  !canWorkFindings ||
+                                  busyFinding !== null ||
+                                  (isApplicationFinding(finding) && !finding.appId)
+                                }
                                 data-testid={`vuln-remediate-${finding.id}`}
                                 title={
                                   isApplicationFinding(finding)
@@ -730,7 +737,7 @@ function VulnerabilitiesPage() {
                                 type="button"
                                 className="btn btn-sm"
                                 onClick={() => void handleWorkflow(finding, "acknowledge")}
-                                disabled={busyFinding !== null}
+                                disabled={!canWorkFindings || busyFinding !== null}
                                 data-testid={`vuln-ack-${finding.id}`}
                               >
                                 {busyFinding === `acknowledge:${finding.id}` ? (
@@ -759,7 +766,7 @@ function VulnerabilitiesPage() {
                                 type="button"
                                 className="btn btn-sm"
                                 onClick={() => void handleWorkflow(finding, "reopen")}
-                                disabled={busyFinding !== null}
+                                disabled={!canWorkFindings || busyFinding !== null}
                                 data-testid={`vuln-reopen-${finding.id}`}
                               >
                                 {busyFinding === `reopen:${finding.id}` ? (

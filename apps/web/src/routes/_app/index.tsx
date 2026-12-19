@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
+import { roleLabel } from "#/lib/access";
 import { firstLine, formatDuration, formatRelativeTime, stageMs } from "#/lib/format";
 import { getDashboardFn } from "#/server/functions/devices";
 
@@ -92,7 +93,7 @@ function DashboardPage() {
             <ShieldCheck className="h-4 w-4 text-emerald-300" />
           </div>
           <p className="mt-3 text-[30px] font-semibold leading-none tracking-tight text-mist-100">
-            {data.role === "owner" ? "Owner" : data.role === "admin" ? "Admin" : "Technician"}
+            {roleLabel(data.role)}
           </p>
           <p className="mt-2.5 text-xs text-mist-500">
             {data.workspaceCount} workspace{data.workspaceCount === 1 ? "" : "s"} · role-based access

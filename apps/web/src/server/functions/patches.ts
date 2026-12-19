@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { isAdminRole, requireMember, writeAudit } from "#/server/authz";
+import { isAdminRole, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { loadPatchesPageData } from "#/server/patches/page-data";
@@ -95,7 +95,7 @@ export const getDevicePatchFn = createServerFn({ method: "GET" })
 export const requestPatchScanFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("patches");
     const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string }>();
@@ -213,7 +213,7 @@ export const installPatchUpdatesFn = createServerFn({ method: "POST" })
       .parse(data),
   )
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("patches");
     const onlineIds = await loadOnlineIds();
     const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
@@ -274,7 +274,7 @@ export const schedulePatchInstallFn = createServerFn({ method: "POST" })
       .parse(data),
   )
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("patches");
     const scheduledFor = parseFutureSchedule(data.scheduledFor);
     const operation = await createPatchOperation(ctx, data, { scheduledFor });
     await writeAudit({
@@ -304,7 +304,7 @@ export const reschedulePatchOperationFn = createServerFn({ method: "POST" })
     z.object({ operationId: z.string().min(1), scheduledFor: z.string().min(1) }).parse(data),
   )
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("patches");
     const row = await env.DB.prepare("SELECT * FROM patch_operations WHERE id = ? AND tenant_id = ?")
       .bind(data.operationId, ctx.tenant.id)
       .first<PatchOperationRow>();
@@ -340,7 +340,7 @@ export const reschedulePatchOperationFn = createServerFn({ method: "POST" })
 export const runScheduledPatchOperationFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ operationId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("patches");
     const row = await env.DB.prepare("SELECT * FROM patch_operations WHERE id = ? AND tenant_id = ?")
       .bind(data.operationId, ctx.tenant.id)
       .first<PatchOperationRow>();
@@ -364,7 +364,7 @@ export const runScheduledPatchOperationFn = createServerFn({ method: "POST" })
 export const cancelPatchOperationFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ operationId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("patches");
     const row = await env.DB.prepare("SELECT id, device_id FROM patch_operations WHERE id = ? AND tenant_id = ?")
       .bind(data.operationId, ctx.tenant.id)
       .first<{ id: string; device_id: string }>();
@@ -387,7 +387,7 @@ export const cancelPatchOperationFn = createServerFn({ method: "POST" })
 export const requestPatchRebootFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("patches");
     const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string }>();
@@ -430,7 +430,7 @@ export const requestPatchRebootFn = createServerFn({ method: "POST" })
 export const cancelPatchRebootFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("patches");
     const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string }>();

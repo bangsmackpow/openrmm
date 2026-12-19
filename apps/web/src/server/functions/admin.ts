@@ -170,7 +170,7 @@ export const adminCreateTenantFn = createServerFn({ method: "POST" })
 const addMemberSchema = z.object({
   tenantId: z.string().min(1),
   email: z.string().trim().email().max(254),
-  role: z.enum(["owner", "admin", "member"]).default("member"),
+  role: z.enum(["owner", "admin", "member", "viewer"]).default("member"),
 });
 
 export const adminAddMemberFn = createServerFn({ method: "POST" })
@@ -216,7 +216,7 @@ export const adminAddMemberFn = createServerFn({ method: "POST" })
 const inviteSchema = z.object({
   tenantId: z.string().min(1),
   email: z.string().trim().email().max(254),
-  role: z.enum(["admin", "member"]).default("member"),
+  role: z.enum(["admin", "member", "viewer"]).default("member"),
 });
 
 export const adminInviteMemberFn = createServerFn({ method: "POST" })

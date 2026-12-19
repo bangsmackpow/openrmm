@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
+import { useAppAccess } from "#/lib/access-client";
 import { firstLine, formatDuration, formatRelativeTime, friendlyError, stageMs } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
@@ -52,6 +53,8 @@ function ScriptsPage() {
   const initial = Route.useLoaderData();
   const search = Route.useSearch();
   const navigate = useNavigate();
+  const access = useAppAccess();
+  const canManageScripts = access.permissions.scripts;
 
   const [devices, setDevices] = useState(initial.devices);
   const [builtIns] = useState(initial.builtIns);
@@ -74,6 +77,7 @@ function ScriptsPage() {
   const [loadingFullOutput, setLoadingFullOutput] = useState(false);
 
   const [runError, setRunError] = useState<string | null>(null);
+  const [runNotice, setRunNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
@@ -186,6 +190,8 @@ function ScriptsPage() {
   });
 
   function selectDevice(deviceId: string) {
+    setRunNotice(null);
+    setRunError(null);
     void navigate({ to: "/scripts", search: deviceId ? { device: deviceId } : {} });
   }
 
@@ -194,6 +200,7 @@ function ScriptsPage() {
     setSaveOpen(false);
     setSaveError(null);
     setRunError(null);
+    setRunNotice(null);
     const builtIn = builtIns.find((entry) => entry.id === scriptId);
     if (builtIn) {
       setScript(builtIn.script);
@@ -235,11 +242,17 @@ function ScriptsPage() {
     setConfirmOpen(false);
     setSubmitting(true);
     setRunError(null);
+    setRunNotice(null);
     setJobActionError(null);
     try {
+      const scriptName = selectedBuiltIn?.name ?? selectedCustom?.name ?? "Ad-hoc command";
       const result = await runCommandFn({
-        data: { deviceId: selectedDeviceId, script, engine, timeoutSeconds },
+        data: { deviceId: selectedDeviceId, scriptName, script, engine, timeoutSeconds },
       });
+      if (result.approvalRequired) {
+        setRunNotice(result.message);
+        return;
+      }
       upsertJob(result.job);
       setSelectedJobId(result.job.id);
       selectedJobIdRef.current = result.job.id;
@@ -256,7 +269,7 @@ function ScriptsPage() {
   }
 
   function handleRunClick() {
-    if (!script.trim() || !selectedDevice?.online) return;
+    if (!canManageScripts || !script.trim() || !selectedDevice?.online) return;
     if (selectedBuiltIn?.mutates) {
       setConfirmOpen(true);
       return;
@@ -381,6 +394,17 @@ function ScriptsPage() {
         </div>
       </header>
 
+      {!canManageScripts && (
+        <div
+          role="status"
+          data-testid="scripts-read-only"
+          className="rounded-xl border border-white/[0.09] bg-white/[0.03] px-4 py-3 text-xs leading-relaxed text-mist-400"
+        >
+          Scripts are read-only for your role or workspace policy. You can inspect scripts and run history, but
+          running, saving, deleting, or cancelling commands is disabled.
+        </div>
+      )}
+
       {devices.length === 0 ? (
         <section className="panel px-6 py-12 text-center">
           <SquareTerminal className="mx-auto h-6 w-6 text-mist-500" />
@@ -450,7 +474,7 @@ function ScriptsPage() {
                       type="button"
                       className="btn btn-sm text-red-200"
                       onClick={() => void handleDeleteCustom()}
-                      disabled={deleting}
+                      disabled={deleting || !canManageScripts}
                       title={`Delete saved script ${selectedCustom.name}`}
                     >
                       {deleting ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
@@ -526,7 +550,7 @@ function ScriptsPage() {
                         setSaveOpen((open) => !open);
                         setSaveError(null);
                       }}
-                      disabled={!script.trim()}
+                      disabled={!canManageScripts || !script.trim()}
                     >
                       <Save className="h-3.5 w-3.5" />
                       Save as custom script
@@ -535,8 +559,14 @@ function ScriptsPage() {
                       type="button"
                       className="btn btn-primary"
                       onClick={handleRunClick}
-                      disabled={submitting || !script.trim() || !selectedDevice?.online}
-                      title={!selectedDevice?.online ? "The selected computer is offline" : "Run on selected computer"}
+                      disabled={!canManageScripts || submitting || !script.trim() || !selectedDevice?.online}
+                      title={
+                        !canManageScripts
+                          ? "Workspace policy disables technician script execution"
+                          : !selectedDevice?.online
+                            ? "The selected computer is offline"
+                            : "Run on selected computer"
+                      }
                     >
                       {submitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                       {submitting ? "Sending…" : "Run script"}
@@ -592,7 +622,7 @@ function ScriptsPage() {
                         type="button"
                         className="btn btn-primary btn-sm"
                         onClick={() => void handleSaveCustom()}
-                        disabled={saving || !saveName.trim()}
+                        disabled={!canManageScripts || saving || !saveName.trim()}
                       >
                         {saving ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                         Save script
@@ -612,6 +642,16 @@ function ScriptsPage() {
                   </div>
                 )}
 
+                {runNotice && (
+                  <div
+                    role="status"
+                    data-testid="script-approval-notice"
+                    className="flex items-start gap-2.5 rounded-xl border border-amber-400/25 bg-amber-400/[0.07] px-3.5 py-3 text-sm text-amber-100"
+                  >
+                    <CircleAlert className="mt-0.5 h-4 w-4 flex-none" />
+                    <span>{runNotice}</span>
+                  </div>
+                )}
                 {runError && (
                   <div
                     role="alert"
@@ -637,7 +677,7 @@ function ScriptsPage() {
                       type="button"
                       className="btn btn-sm text-red-200"
                       onClick={() => void handleCancelJob(selectedJob.id)}
-                      disabled={cancellingJobId === selectedJob.id}
+                      disabled={!canManageScripts || cancellingJobId === selectedJob.id}
                       title="Stop the running script on the endpoint"
                     >
                       {cancellingJobId === selectedJob.id ? (
@@ -786,7 +826,7 @@ function ScriptsPage() {
                           type="button"
                           className="btn btn-sm flex-none px-2 text-red-200"
                           onClick={() => void handleCancelJob(job.id)}
-                          disabled={cancellingJobId === job.id}
+                          disabled={!canManageScripts || cancellingJobId === job.id}
                           title="Cancel run"
                         >
                           {cancellingJobId === job.id ? (

@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { requireMember, writeAudit } from "#/server/authz";
+import { requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { loadTenantSettings } from "#/server/settings";
@@ -30,7 +30,7 @@ export const getDeviceSoftwareInventoryFn = createServerFn({ method: "GET" })
 export const requestSoftwareInventoryScanFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("software");
     const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string; name: string }>();
@@ -53,7 +53,7 @@ export const requestSoftwareInventoryScanFn = createServerFn({ method: "POST" })
 export const requestSoftwareUninstallFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => uninstallSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("software");
     const settings = await loadTenantSettings(env, ctx.tenant.id);
     if (!settings.requireUninstallApproval) {
       const result = await executeSoftwareUninstall(ctx, data);

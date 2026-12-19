@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useAppAccess } from "#/lib/access-client";
 import { friendlyError, formatRelativeTime } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
@@ -430,8 +431,9 @@ function SoftwarePage() {
           <button
             type="button"
             onClick={() => void handleRefreshCatalog()}
-            disabled={refreshingCatalog}
+            disabled={!data.canAdmin || refreshingCatalog}
             className="btn"
+            title={data.canAdmin ? "Check vendor release feeds now" : "Only Owners/Admins can refresh catalog versions"}
           >
             {refreshingCatalog ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
             {refreshingCatalog ? "Checking vendor feeds…" : "Refresh versions"}
@@ -996,6 +998,8 @@ function CatalogAppRows({
   failure: string | undefined;
   onDeploy: () => void;
 }) {
+  const access = useAppAccess();
+  const canDeploy = access.permissions.software;
   return (
     <>
       <tr className="table-row-hover border-t border-white/[0.05]" data-app-id={app.id}>
@@ -1053,7 +1057,7 @@ function CatalogAppRows({
                     aria-label={`Deploy ${app.name} to`}
                     className="input min-w-0 flex-1 py-1.5 text-xs"
                     value={selectedTarget}
-                    disabled={devices.length === 0 || busy}
+                    disabled={!canDeploy || devices.length === 0 || busy}
                     onChange={(event) => onSelectTarget(event.target.value)}
                   >
                     <option value="" disabled>
@@ -1070,8 +1074,9 @@ function CatalogAppRows({
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    disabled={!selectedTarget || busy || !app.latestVersion}
+                    disabled={!canDeploy || !selectedTarget || busy || !app.latestVersion}
                     onClick={onDeploy}
+                    title={canDeploy ? undefined : "Software deployment is disabled for your role or workspace policy"}
                   >
                     {busy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                     Deploy
@@ -1308,6 +1313,8 @@ function SoftwareRow({
   error: string | undefined;
   onInstall: () => void;
 }) {
+  const access = useAppAccess();
+  const canDeploy = access.permissions.software;
   const upToDate = deployment?.status === "installed" && deployment.installedVersion === deployment.targetVersion;
   const actionLabel = !deployment
     ? "Install"
@@ -1356,9 +1363,13 @@ function SoftwareRow({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={busy || !app.latestVersion}
+              disabled={!canDeploy || busy || !app.latestVersion}
               onClick={onInstall}
-              title={`${actionLabel} on ${device.name}`}
+              title={
+                canDeploy
+                  ? `${actionLabel} on ${device.name}`
+                  : "Software deployment is disabled for your role or workspace policy"
+              }
             >
               {busy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
               {actionLabel}

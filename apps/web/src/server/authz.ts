@@ -5,13 +5,23 @@ import { randomUUID } from "node:crypto";
 import * as schema from "#/db/schema";
 import { getAuth } from "#/lib/auth";
 import { getDb } from "#/lib/db";
+import {
+  isAdminRole,
+  NO_PERMISSIONS,
+  PERMISSION_LABELS,
+  resolvePermissions,
+  type AppPermissions,
+  type AppRole,
+  type OperationalPermission,
+} from "#/lib/access";
 import { isoNow } from "#/server/gateway/shared";
 import type { JobRow } from "#/server/gateway/shared";
 import { decryptJobRow, sealText } from "#/server/security/data-crypto";
 import { loadTenantSettings } from "#/server/settings";
 import type { JobView } from "@rmm/protocol";
 
-export type AppRole = "owner" | "admin" | "member";
+export { isAdminRole };
+export type { AppPermissions, AppRole, OperationalPermission };
 
 export interface WorkspaceMembership {
   id: string;
@@ -22,12 +32,14 @@ export interface WorkspaceMembership {
 
 export interface AppContext {
   user: { id: string; name: string; email: string };
+  sessionId: string;
   tenant: WorkspaceMembership | null;
   role: string | null;
   workspaces: WorkspaceMembership[];
   platformAdmin: boolean;
   twoFactorEnabled: boolean;
   twoFactorRequired: boolean;
+  permissions: AppPermissions;
 }
 
 export function isPlatformAdminEmail(email: string | null | undefined): boolean {
@@ -39,10 +51,6 @@ export function isPlatformAdminEmail(email: string | null | undefined): boolean 
     .map((entry) => entry.trim().toLowerCase())
     .filter(Boolean)
     .includes(normalized);
-}
-
-export function isAdminRole(role: string | null | undefined): boolean {
-  return role === "owner" || role === "admin";
 }
 
 export function requestHeaders(): Headers {
@@ -84,12 +92,14 @@ export async function getAppContext(): Promise<AppContext | null> {
   const settings = active ? await loadTenantSettings(env, active.id) : null;
   return {
     user: { id: session.user.id, name: session.user.name, email: session.user.email },
+    sessionId: session.session.id,
     tenant: active,
     role: active?.role ?? null,
     workspaces,
     platformAdmin: isPlatformAdminEmail(session.user.email),
     twoFactorEnabled,
     twoFactorRequired: Boolean(settings?.requireTwoFactor),
+    permissions: settings ? resolvePermissions(active?.role, settings) : { ...NO_PERMISSIONS },
   };
 }
 
@@ -124,6 +134,25 @@ export async function requireAdmin(options: RequireMemberOptions = {}): Promise<
   const ctx = await requireMember(options);
   if (!isAdminRole(ctx.role)) throw new Error("Administrator permission is required.");
   return ctx as AdminContext;
+}
+
+/**
+ * Enforces workspace least-privilege policy for operational actions.
+ * Owners/Admins always pass; technicians depend on workspace toggles; viewers
+ * and unknown roles fail closed.
+ */
+export async function requirePermission(
+  permission: OperationalPermission,
+  options: RequireMemberOptions = {},
+): Promise<MemberContext> {
+  const ctx = await requireMember(options);
+  if (ctx.permissions[permission]) return ctx;
+  if (ctx.role === "viewer") {
+    throw new Error("Read-only viewer access cannot perform operational actions.");
+  }
+  throw new Error(
+    `Workspace policy does not allow technicians to ${PERMISSION_LABELS[permission]}. Ask an Owner/Admin to update Workspace settings.`,
+  );
 }
 
 export async function requirePlatformAdmin(): Promise<AppContext> {

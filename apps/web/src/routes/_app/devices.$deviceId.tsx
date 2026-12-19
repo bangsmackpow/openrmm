@@ -31,6 +31,7 @@ import { RemoteAccessDialog, useRemoteAccess } from "#/components/RemoteAccess";
 import { InteractiveTerminal } from "#/components/InteractiveTerminal";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
 import { PatchRebootCountdown } from "#/components/PatchRebootBanner";
+import { useAppAccess } from "#/lib/access-client";
 import {
   firstLine,
   formatDateTime,
@@ -111,6 +112,11 @@ function DeviceDetailPage() {
   const initial = Route.useLoaderData();
   const { deviceId } = Route.useParams();
   const search = Route.useSearch();
+  const access = useAppAccess();
+  const canRunScripts = access.permissions.scripts;
+  const canManageSoftware = access.permissions.software;
+  const canManagePatches = access.permissions.patches;
+  const canEditDevice = access.permissions.devices;
 
   const [device, setDevice] = useState(initial.device);
   const [sites, setSites] = useState(initial.sites);
@@ -324,15 +330,19 @@ function DeviceDetailPage() {
     setSubmitError(null);
     try {
       const result = await runCommandFn({
-        data: { deviceId, script, engine, timeoutSeconds },
+        data: { deviceId, scriptName: "Device console command", script, engine, timeoutSeconds },
       });
+      if (result.approvalRequired) {
+        setSubmitError(result.message);
+        return;
+      }
       upsertJob(result.job);
       selectedJobIdRef.current = result.job.id;
       setSelectedJobId(result.job.id);
       setLiveOutput("");
       setCopiedOutput(false);
       if (!result.delivered) {
-        setSubmitError(result.job.error ?? "Device is offline — command was not queued.");
+        setSubmitError(result.job.error ?? "Device is offline - command was not queued.");
       }
     } catch (cause) {
       setSubmitError(friendlyError(cause));
@@ -782,8 +792,9 @@ function DeviceDetailPage() {
                 <button
                   type="button"
                   onClick={() => void handleRun()}
-                  disabled={submitting || !script.trim() || !device.online}
+                  disabled={!canRunScripts || submitting || !script.trim() || !device.online}
                   className="btn btn-primary min-w-[116px]"
+                  title={canRunScripts ? undefined : "Script execution is disabled for your role or workspace policy"}
                 >
                   {submitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                   {submitting ? "Pushing…" : "Run command"}
@@ -809,9 +820,9 @@ function DeviceDetailPage() {
                   <button
                     type="button"
                     onClick={() => void handleCancelJob()}
-                    disabled={cancellingJob}
+                    disabled={!canRunScripts || cancellingJob}
                     className="btn btn-sm text-red-200"
-                    title="Stop the running command on the endpoint"
+                    title={canRunScripts ? "Stop the running command on the endpoint" : "Script cancellation is disabled for your role or workspace policy"}
                   >
                     {cancellingJob ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
                     Cancel
@@ -1079,7 +1090,8 @@ function DeviceDetailPage() {
                     type="button"
                     className="btn btn-sm"
                     onClick={() => void handleSaveSite()}
-                    disabled={siteSaving || selectedSiteId === (device.siteId ?? "")}
+                    disabled={!canEditDevice || siteSaving || selectedSiteId === (device.siteId ?? "")}
+                    title={canEditDevice ? undefined : "Device edits are disabled for your role or workspace policy"}
                   >
                     {siteSaving ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <MapPin className="h-3.5 w-3.5" />}
                     Save
@@ -1114,7 +1126,8 @@ function DeviceDetailPage() {
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => void handleSaveNotes()}
-                    disabled={notesSaving || notesText === notesSaved}
+                    disabled={!canEditDevice || notesSaving || notesText === notesSaved}
+                    title={canEditDevice ? undefined : "Device edits are disabled for your role or workspace policy"}
                   >
                     {notesSaving ? (
                       <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
@@ -1222,8 +1235,14 @@ function DeviceDetailPage() {
                   type="button"
                   className="btn btn-sm"
                   onClick={() => void handlePatchScan()}
-                  disabled={!device.online || patchScanning}
-                  title={device.online ? "Ask the agent to scan Windows Update now" : "Scan requires an online device"}
+                  disabled={!canManagePatches || !device.online || patchScanning}
+                  title={
+                    !canManagePatches
+                      ? "Patch operations are disabled for your role or workspace policy"
+                      : device.online
+                        ? "Ask the agent to scan Windows Update now"
+                        : "Scan requires an online device"
+                  }
                   data-testid="device-patch-scan"
                 >
                   {patchScanning ? (
@@ -1237,8 +1256,14 @@ function DeviceDetailPage() {
                   type="button"
                   className="btn btn-sm"
                   onClick={() => setPatchRebootConfirm(true)}
-                  disabled={!device.online}
-                  title={device.online ? "Restart the endpoint with a 60-second countdown" : "Restart requires an online device"}
+                  disabled={!canManagePatches || !device.online}
+                  title={
+                    !canManagePatches
+                      ? "Patch operations are disabled for your role or workspace policy"
+                      : device.online
+                        ? "Restart the endpoint with a 60-second countdown"
+                        : "Restart requires an online device"
+                  }
                   data-testid="device-patch-reboot"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -1338,8 +1363,14 @@ function DeviceDetailPage() {
               type="button"
               className="btn btn-sm"
               onClick={() => void handleInventoryScan()}
-              disabled={!device.online || inventoryScanning}
-              title={device.online ? "Ask the agent to rescan installed software now" : "Scan requires an online device"}
+              disabled={!canManageSoftware || !device.online || inventoryScanning}
+              title={
+                !canManageSoftware
+                  ? "Software operations are disabled for your role or workspace policy"
+                  : device.online
+                    ? "Ask the agent to rescan installed software now"
+                    : "Scan requires an online device"
+              }
               data-testid="inventory-scan-now"
             >
               {inventoryScanning ? (
@@ -1476,6 +1507,7 @@ function DeviceDetailPage() {
                               className="btn btn-sm"
                               onClick={() => void handleInventoryUpdate(item)}
                               disabled={
+                                !canManageSoftware ||
                                 inventoryUpdatingAppId !== null ||
                                 item.managedSource === "auto" ||
                                 item.managedSource === "policy"
@@ -1509,6 +1541,7 @@ function DeviceDetailPage() {
                               })
                             }
                             disabled={
+                              !canManageSoftware ||
                               !device.online ||
                               activeUninstallOperation !== null ||
                               item.managedSource === "auto" ||

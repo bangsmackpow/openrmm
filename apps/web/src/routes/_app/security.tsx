@@ -7,7 +7,9 @@ import {
   KeyRound,
   LoaderCircle,
   Lock,
+  LogOut,
   MailCheck,
+  MonitorSmartphone,
   QrCode,
   RefreshCw,
   ShieldCheck,
@@ -16,8 +18,12 @@ import {
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { authClient } from "#/lib/auth-client";
-import { friendlyError } from "#/lib/format";
-import { getSecurityOverviewFn, type SecurityOverview } from "#/server/functions/security";
+import { friendlyError, formatDateTime, formatRelativeTime } from "#/lib/format";
+import {
+  getSecurityOverviewFn,
+  revokeOtherSessionsFn,
+  type SecurityOverview,
+} from "#/server/functions/security";
 
 export const Route = createFileRoute("/_app/security")({
   loader: () => getSecurityOverviewFn(),
@@ -90,6 +96,26 @@ function SecurityPage() {
       window.setTimeout(() => setCopied((current) => (current === key ? null : current)), 1800);
     } catch {
       setError("Could not copy to clipboard. Select the text and copy manually.");
+    }
+  }
+
+  async function handleRevokeOtherSessions() {
+    if (busy) return;
+    const otherCount = data.sessions.filter((session) => !session.current).length;
+    if (otherCount === 0) return;
+    if (!window.confirm(`Sign out ${otherCount} other active session(s)? This browser stays signed in.`)) return;
+    setBusy("revoke-sessions");
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await revokeOtherSessionsFn();
+      setData(result.overview);
+      setNotice(`${result.revoked} other active session(s) were signed out.`);
+      await router.invalidate();
+    } catch (cause) {
+      setError(friendlyError(cause));
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -512,6 +538,64 @@ function SecurityPage() {
         </section>
 
         <div className="space-y-4">
+          <section className="panel overflow-hidden" data-testid="security-sessions">
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+              <div className="flex items-center gap-2">
+                <MonitorSmartphone className="h-4 w-4 text-mist-500" />
+                <div>
+                  <h2 className="text-sm font-semibold text-mist-100">Active sessions</h2>
+                  <p className="mt-0.5 text-xs text-mist-500">
+                    Signed-in browsers for this account. Revocation is immediate.
+                  </p>
+                </div>
+              </div>
+              <span className="badge badge-run">{data.sessions.length} active</span>
+            </div>
+            <div className="space-y-3 p-4">
+              {data.sessions.length === 0 ? (
+                <p className="text-xs text-mist-500">No active sessions were found for this account.</p>
+              ) : (
+                <ul className="divide-y divide-white/[0.05] rounded-lg border border-white/[0.06]">
+                  {data.sessions.map((session) => (
+                    <li key={session.id} className="flex flex-wrap items-start justify-between gap-2 px-3 py-2.5 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <p className="flex flex-wrap items-center gap-1.5 font-medium text-mist-200">
+                          {session.ipAddress || "Unknown IP"}
+                          {session.current && <span className="badge badge-ok px-1.5 py-0 text-[9px]">This session</span>}
+                        </p>
+                        <p className="mt-0.5 truncate font-mono text-[10.5px] text-mist-500" title={session.userAgent ?? undefined}>
+                          {session.userAgent || "Unknown client"}
+                        </p>
+                        <p className="mt-0.5 text-[10.5px] text-mist-500" suppressHydrationWarning>
+                          Last active {formatRelativeTime(session.updatedAt)} · created {formatDateTime(session.createdAt)}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-mist-500">
+                  Password changes also revoke other browsers. Admin removal signs out all member sessions.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleRevokeOtherSessions()}
+                  disabled={busy !== null || data.sessions.filter((session) => !session.current).length === 0}
+                  data-testid="security-revoke-others"
+                >
+                  {busy === "revoke-sessions" ? (
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <LogOut className="h-3.5 w-3.5" />
+                  )}
+                  Sign out other sessions
+                </button>
+              </div>
+            </div>
+          </section>
+
           <section className="panel overflow-hidden">
             <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
               <div className="flex items-center gap-2">

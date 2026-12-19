@@ -631,6 +631,8 @@ export type TelemetryRequest = z.infer<typeof telemetryRequestSchema>;
 
 export const runCommandInputSchema = z.object({
   deviceId: z.string().min(1),
+  /** Optional operator-facing label (saved/built-in script name) for approval records. */
+  scriptName: z.string().trim().max(120).optional(),
   script: z
     .string()
     .min(1)

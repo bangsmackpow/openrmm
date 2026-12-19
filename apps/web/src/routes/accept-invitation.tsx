@@ -2,6 +2,7 @@ import { Link, createFileRoute, useNavigate, useRouter } from "@tanstack/react-r
 import { ArrowRight, CircleAlert, LoaderCircle, LogOut, Lock, Mail } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Brand } from "#/components/Brand";
+import { roleLabel } from "#/lib/access";
 import { authClient } from "#/lib/auth-client";
 import { friendlyError } from "#/lib/format";
 import { acceptInvitationFn, getInvitationPageFn } from "#/server/functions/team";
@@ -22,12 +23,6 @@ function errorMessage(value: unknown): string {
     if (typeof message === "string" && message.trim()) return message;
   }
   return friendlyError(value);
-}
-
-function roleLabel(role: string): string {
-  if (role === "owner") return "Owner";
-  if (role === "admin") return "Admin";
-  return "Technician";
 }
 
 function AcceptInvitationPage() {

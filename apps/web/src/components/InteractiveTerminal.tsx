@@ -1,6 +1,7 @@
 import { terminalServerMessageSchema, type ScriptEngine } from "@rmm/protocol";
 import { CircleAlert, LoaderCircle, Play, RotateCcw, Square, Terminal, Trash2, Unplug } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useAppAccess } from "#/lib/access-client";
 import { friendlyError } from "#/lib/format";
 import { startTerminalFn } from "#/server/functions/terminal";
 
@@ -29,6 +30,8 @@ export function InteractiveTerminal({
   isWindows,
   autoStart = false,
 }: InteractiveTerminalProps) {
+  const access = useAppAccess();
+  const canUseTerminal = access.permissions.terminal;
   const [engine, setEngine] = useState<ScriptEngine>(isWindows ? "auto" : "bash");
   const [status, setStatus] = useState<TerminalStatus>("idle");
   const [sessionEngine, setSessionEngine] = useState<string | null>(null);
@@ -83,6 +86,10 @@ export function InteractiveTerminal({
 
   async function startSession() {
     if (!online) return;
+    if (!canUseTerminal) {
+      setError("Workspace policy or your role does not allow interactive terminal access.");
+      return;
+    }
     disposeSocket(true);
     setStatus("connecting");
     setSessionEngine(null);
@@ -93,6 +100,11 @@ export function InteractiveTerminal({
     try {
       const info = await startTerminalFn({ data: { deviceId, engine } });
       if (!mountedRef.current) return;
+      if (info.approvalRequired) {
+        setStatus("exited");
+        setError(info.message);
+        return;
+      }
 
       const base = new URL(info.realtimeOrigin || window.location.origin, window.location.origin);
       const scheme = base.protocol === "https:" ? "wss" : "ws";
@@ -258,11 +270,11 @@ export function InteractiveTerminal({
   }, []);
 
   useEffect(() => {
-    if (!autoStart || autoStartedRef.current || !online) return;
+    if (!autoStart || autoStartedRef.current || !online || !canUseTerminal) return;
     autoStartedRef.current = true;
     void startSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoStart, online]);
+  }, [autoStart, online, canUseTerminal]);
 
   useEffect(() => {
     const element = outputRef.current;
@@ -335,9 +347,15 @@ export function InteractiveTerminal({
               type="button"
               className="btn btn-primary btn-sm"
               onClick={() => void startSession()}
-              disabled={!online}
+              disabled={!online || !canUseTerminal}
               data-testid="terminal-open"
-              title={online ? `Start an interactive shell on ${deviceName}` : "Terminal requires an online device"}
+              title={
+                !canUseTerminal
+                  ? "Workspace policy or your role does not allow interactive terminal access"
+                  : online
+                    ? `Start an interactive shell on ${deviceName}`
+                    : "Terminal requires an online device"
+              }
             >
               <Play className="h-3.5 w-3.5" />
               {status === "exited" ? "Reconnect" : "Start terminal"}
@@ -392,9 +410,11 @@ export function InteractiveTerminal({
             {online ? "Open an interactive shell" : "Device is offline"}
           </p>
           <p className="mt-1 max-w-md text-xs leading-relaxed text-mist-500">
-            {online
-              ? "Type one line at a time, inspect live output, then run the next command in the same shell. Nothing is opened until you start the terminal."
-              : "Interactive PowerShell requires a live agent connection. Wait for the agent to reconnect, then refresh this page."}
+            {!canUseTerminal
+              ? "Interactive terminal access is disabled for your role or workspace policy."
+              : online
+                ? "Type one line at a time, inspect live output, then run the next command in the same shell. Nothing is opened until you start the terminal."
+                : "Interactive PowerShell requires a live agent connection. Wait for the agent to reconnect, then refresh this page."}
           </p>
         </div>
       ) : (

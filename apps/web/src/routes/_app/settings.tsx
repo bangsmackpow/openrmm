@@ -22,6 +22,22 @@ function SettingsPage() {
   const [notifySecurityAlerts, setNotifySecurityAlerts] = useState(initial.settings.notifySecurityAlerts);
   const [requireTwoFactor, setRequireTwoFactor] = useState(initial.settings.requireTwoFactor);
   const [requireUninstallApproval, setRequireUninstallApproval] = useState(initial.settings.requireUninstallApproval);
+  const [requireScriptApproval, setRequireScriptApproval] = useState(initial.settings.requireScriptApproval);
+  const [requireTerminalApproval, setRequireTerminalApproval] = useState(initial.settings.requireTerminalApproval);
+  const [requireRemoteAccessApproval, setRequireRemoteAccessApproval] = useState(
+    initial.settings.requireRemoteAccessApproval,
+  );
+  const [allowTechnicianScripts, setAllowTechnicianScripts] = useState(initial.settings.allowTechnicianScripts);
+  const [allowTechnicianTerminal, setAllowTechnicianTerminal] = useState(initial.settings.allowTechnicianTerminal);
+  const [allowTechnicianRemoteAccess, setAllowTechnicianRemoteAccess] = useState(
+    initial.settings.allowTechnicianRemoteAccess,
+  );
+  const [allowTechnicianSoftware, setAllowTechnicianSoftware] = useState(initial.settings.allowTechnicianSoftware);
+  const [allowTechnicianPatches, setAllowTechnicianPatches] = useState(initial.settings.allowTechnicianPatches);
+  const [allowTechnicianVulnerabilities, setAllowTechnicianVulnerabilities] = useState(
+    initial.settings.allowTechnicianVulnerabilities,
+  );
+  const [allowTechnicianDevices, setAllowTechnicianDevices] = useState(initial.settings.allowTechnicianDevices);
   const [patchDeadlineDays, setPatchDeadlineDays] = useState(String(initial.settings.patchDeadlineDays));
   const [vulnerabilitySlaDays, setVulnerabilitySlaDays] = useState(String(initial.settings.vulnerabilitySlaDays));
   const [saving, setSaving] = useState(false);
@@ -41,6 +57,16 @@ function SettingsPage() {
           notifySecurityAlerts,
           requireTwoFactor,
           requireUninstallApproval,
+          requireScriptApproval,
+          requireTerminalApproval,
+          requireRemoteAccessApproval,
+          allowTechnicianScripts,
+          allowTechnicianTerminal,
+          allowTechnicianRemoteAccess,
+          allowTechnicianSoftware,
+          allowTechnicianPatches,
+          allowTechnicianVulnerabilities,
+          allowTechnicianDevices,
           patchDeadlineDays: Number(patchDeadlineDays),
           vulnerabilitySlaDays: Number(vulnerabilitySlaDays),
         },
@@ -206,7 +232,8 @@ function SettingsPage() {
         <section className="panel p-4 sm:p-5">
           <h2 className="text-sm font-semibold text-mist-100">Access and approval policy</h2>
           <p className="mt-0.5 text-xs leading-relaxed text-mist-500">
-            Changes apply to every member of this workspace, including owners and admins.
+            2FA enforcement applies to every member. Approval gates require a different Owner/Admin for every role,
+            including owners and admins, so a second admin must exist for gated actions.
           </p>
           <div className="mt-4 space-y-2.5">
             <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
@@ -239,6 +266,131 @@ function SettingsPage() {
                 </span>
               </span>
             </label>
+            <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={requireScriptApproval}
+                onChange={(event) => setRequireScriptApproval(event.target.checked)}
+                className="mt-0.5"
+                data-testid="settings-require-script-approval"
+              />
+              <span>
+                <span className="block font-semibold text-mist-200">Require a second admin approval for script and command runs</span>
+                <span className="mt-0.5 block text-[11px] leading-relaxed text-mist-500">
+                  Scripts from the Scripts page and device console queue on Approvals until a different Owner/Admin approves. The script body is encrypted at rest while pending.
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={requireTerminalApproval}
+                onChange={(event) => setRequireTerminalApproval(event.target.checked)}
+                className="mt-0.5"
+                data-testid="settings-require-terminal-approval"
+              />
+              <span>
+                <span className="block font-semibold text-mist-200">Require a second admin approval for interactive terminals</span>
+                <span className="mt-0.5 block text-[11px] leading-relaxed text-mist-500">
+                  Approving issues a 15-minute grant for the requester; reconnecting to the terminal consumes the grant. Applies to every role including owners/admins.
+                </span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={requireRemoteAccessApproval}
+                onChange={(event) => setRequireRemoteAccessApproval(event.target.checked)}
+                className="mt-0.5"
+                data-testid="settings-require-remote-approval"
+              />
+              <span>
+                <span className="block font-semibold text-mist-200">Require a second admin approval for remote access sessions</span>
+                <span className="mt-0.5 block text-[11px] leading-relaxed text-mist-500">
+                  Approving issues a 15-minute grant for the requester; clicking Remote access again consumes the grant and starts GoVNC. Applies to every role including owners/admins.
+                </span>
+              </span>
+            </label>
+          </div>
+        </section>
+
+        <section className="panel p-4 sm:p-5">
+          <h2 className="text-sm font-semibold text-mist-100">Technician permissions</h2>
+          <p className="mt-0.5 text-xs leading-relaxed text-mist-500">
+            Owners and Admins always have full operational access. Technicians receive only the capabilities selected
+            here; Viewers are always read-only. Disabled actions are rejected server-side.
+          </p>
+          <div className="mt-4 grid gap-2.5 md:grid-cols-2">
+            {(
+              [
+                {
+                  key: "allowTechnicianScripts",
+                  label: "Run scripts and manage saved scripts",
+                  detail: "Scripts page, device console commands, and cancelling shell jobs.",
+                  checked: allowTechnicianScripts,
+                  set: setAllowTechnicianScripts,
+                },
+                {
+                  key: "allowTechnicianTerminal",
+                  label: "Open interactive terminals",
+                  detail: "Persistent PowerShell terminal sessions on devices.",
+                  checked: allowTechnicianTerminal,
+                  set: setAllowTechnicianTerminal,
+                },
+                {
+                  key: "allowTechnicianRemoteAccess",
+                  label: "Start remote access sessions",
+                  detail: "GoVNC remote desktop, session status polling, and ending sessions.",
+                  checked: allowTechnicianRemoteAccess,
+                  set: setAllowTechnicianRemoteAccess,
+                },
+                {
+                  key: "allowTechnicianSoftware",
+                  label: "Manage software",
+                  detail: "Deploy/update catalog apps, request inventory scans, and uninstall software.",
+                  checked: allowTechnicianSoftware,
+                  set: setAllowTechnicianSoftware,
+                },
+                {
+                  key: "allowTechnicianPatches",
+                  label: "Manage Windows patches",
+                  detail: "Scan, install, schedule, reschedule, cancel patches, and request restarts.",
+                  checked: allowTechnicianPatches,
+                  set: setAllowTechnicianPatches,
+                },
+                {
+                  key: "allowTechnicianVulnerabilities",
+                  label: "Work vulnerability findings",
+                  detail: "Acknowledge/remediate/reopen findings; accepting risk remains admin-only.",
+                  checked: allowTechnicianVulnerabilities,
+                  set: setAllowTechnicianVulnerabilities,
+                },
+                {
+                  key: "allowTechnicianDevices",
+                  label: "Edit device details and alerts",
+                  detail: "Assign sites, edit device notes, and resolve monitoring alerts.",
+                  checked: allowTechnicianDevices,
+                  set: setAllowTechnicianDevices,
+                },
+              ] as const
+            ).map((item) => (
+              <label
+                key={item.key}
+                className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs"
+              >
+                <input
+                  type="checkbox"
+                  checked={item.checked}
+                  onChange={(event) => item.set(event.target.checked)}
+                  className="mt-0.5"
+                  data-testid={`settings-${item.key}`}
+                />
+                <span>
+                  <span className="block font-semibold text-mist-200">{item.label}</span>
+                  <span className="mt-0.5 block text-[11px] leading-relaxed text-mist-500">{item.detail}</span>
+                </span>
+              </label>
+            ))}
           </div>
         </section>
 

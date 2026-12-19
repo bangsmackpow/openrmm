@@ -2,7 +2,7 @@ import { env, waitUntil } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { isAdminRole, requireAdmin, requireMember, writeAudit } from "#/server/authz";
+import { isAdminRole, requireAdmin, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { getSoftwareDefinition } from "#/server/software/catalog";
@@ -157,7 +157,7 @@ const workflowSchema = z.object({
 export const updateFindingWorkflowFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => workflowSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("vulnerabilities");
     if (data.action === "accept_risk" && !isAdminRole(ctx.role)) {
       throw new Error("Administrator permission is required to accept a vulnerability risk.");
     }
@@ -241,7 +241,7 @@ const ACTIVE_PATCH_STATUS_SQL = PATCH_ACTIVE_STATUSES.map((status) => `'${status
 export const remediateFindingFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => remediateSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("vulnerabilities");
     const row = await env.DB.prepare(
       `SELECT v.id, v.device_id, d.name AS device_name, v.cve_number, v.finding_type, v.product_key,
               v.app_id, v.installed_version, v.status, v.workflow_status, v.workflow_note,

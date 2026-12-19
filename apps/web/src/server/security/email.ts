@@ -1,3 +1,4 @@
+import { roleLabel } from "#/lib/access";
 import { parseSenderAddress } from "#/server/monitoring/email";
 
 export interface TransactionalEmailInput {
@@ -142,14 +143,14 @@ export async function sendWorkspaceInvitationEmail(
   input: {
     to: string;
     workspaceName: string;
-    role: "owner" | "admin" | "member";
+    role: "owner" | "admin" | "member" | "viewer";
     inviterName: string;
     url: string;
   },
 ): Promise<TransactionalEmailResult> {
-  const roleLabel = input.role === "owner" ? "Owner" : input.role === "admin" ? "Admin" : "Technician";
+  const inviteRoleLabel = roleLabel(input.role);
   const text = [
-    `You have been invited to join the "${input.workspaceName}" workspace on OpenRMM as ${roleLabel}.`,
+    `You have been invited to join the "${input.workspaceName}" workspace on OpenRMM as ${inviteRoleLabel}.`,
     "",
     "This one-time link expires in 7 days. If you do not have an account yet, you can create one from the link.",
     "",
@@ -163,7 +164,7 @@ export async function sendWorkspaceInvitationEmail(
     text,
     html: transactionalHtml({
       title: `Join ${input.workspaceName} on OpenRMM`,
-      body: `You have been invited to join the "${input.workspaceName}" workspace as ${roleLabel}.\n\nThis one-time link expires in 7 days. If you do not have an account yet, you can create one from the link.\n\nInvited by ${input.inviterName}.`,
+      body: `You have been invited to join the "${input.workspaceName}" workspace as ${inviteRoleLabel}.\n\nThis one-time link expires in 7 days. If you do not have an account yet, you can create one from the link.\n\nInvited by ${input.inviterName}.`,
       actionLabel: "Accept invitation",
       actionUrl: input.url,
     }),

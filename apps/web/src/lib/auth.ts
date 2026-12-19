@@ -3,6 +3,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { organization, twoFactor } from "better-auth/plugins";
+import { defaultRoles, memberAc } from "better-auth/plugins/organization/access";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 import * as schema from "#/db/schema";
 import { getDb } from "#/lib/db";
@@ -56,9 +57,11 @@ function createAuth() {
       expiresIn: 60 * 60 * 12,
       updateAge: 60 * 60,
       freshAge: 60 * 10,
+      // Access assurance requires immediate session revocation: skip Better
+      // Auth's cookie cache so every authenticated request checks the D1
+      // session row (revoked/expired sessions are rejected right away).
       cookieCache: {
-        enabled: true,
-        maxAge: 5 * 60,
+        enabled: false,
       },
     },
     rateLimit: {
@@ -173,6 +176,13 @@ function createAuth() {
         creatorRole: "owner",
         membershipLimit: 100,
         invitationExpiresIn: 7 * 24 * 60 * 60,
+        roles: {
+          // Read-only role for customer viewers/auditors. Operational
+          // permissions are enforced in server/authz.ts; Better Auth only
+          // needs to accept the role for invitations/member updates.
+          ...defaultRoles,
+          viewer: memberAc,
+        },
       }),
       twoFactor({
         issuer: "OpenRMM",

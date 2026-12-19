@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PatchRebootCountdown } from "#/components/PatchRebootBanner";
+import { useAppAccess } from "#/lib/access-client";
 import { formatDateTime, formatRelativeTime, friendlyError } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
@@ -249,6 +250,8 @@ function PatchesPage() {
   const initial = Route.useLoaderData();
   const search = Route.useSearch();
   const navigate = useNavigate();
+  const access = useAppAccess();
+  const canOperatePatches = access.permissions.patches;
   const [data, setData] = useState(initial);
   const [hydrated, setHydrated] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -426,7 +429,7 @@ function PatchesPage() {
   }
 
   function openInstallDialog(mode: "now" | "schedule") {
-    if (!selectedDevice || !selectedPatch) return;
+    if (!canOperatePatches || !selectedDevice || !selectedPatch) return;
     const targets = selectedPatch.updates.filter((update) => selectedIds.includes(update.updateId));
     if (targets.length === 0) {
       setNotice({ tone: "warn", text: "Select at least one update first." });
@@ -913,8 +916,14 @@ function PatchesPage() {
                 type="button"
                 className="btn btn-sm"
                 onClick={() => void handleScan(selectedDevice)}
-                disabled={!selectedDevice.online || scanningDeviceId === selectedDevice.id}
-                title={selectedDevice.online ? "Ask the agent to scan Windows Update now" : "Scan requires an online device"}
+                disabled={!canOperatePatches || !selectedDevice.online || scanningDeviceId === selectedDevice.id}
+                title={
+                  !canOperatePatches
+                    ? "Patch operations are disabled for your role or workspace policy"
+                    : selectedDevice.online
+                      ? "Ask the agent to scan Windows Update now"
+                      : "Scan requires an online device"
+                }
                 data-testid="patch-scan-now"
               >
                 {scanningDeviceId === selectedDevice.id ? (
@@ -935,8 +944,14 @@ function PatchesPage() {
                     error: null,
                   })
                 }
-                disabled={!selectedDevice.online}
-                title={selectedDevice.online ? "Restart the endpoint with a 60-second countdown" : "Restart requires an online device"}
+                disabled={!canOperatePatches || !selectedDevice.online}
+                title={
+                  !canOperatePatches
+                    ? "Patch operations are disabled for your role or workspace policy"
+                    : selectedDevice.online
+                      ? "Restart the endpoint with a 60-second countdown"
+                      : "Restart requires an online device"
+                }
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Restart device
@@ -1059,12 +1074,14 @@ function PatchesPage() {
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={selectedIds.length === 0 || !selectedDevice.online}
+                      disabled={!canOperatePatches || selectedIds.length === 0 || !selectedDevice.online}
                       onClick={() => openInstallDialog("now")}
                       title={
-                        selectedDevice.online
-                          ? "Install selected updates now"
-                          : "Device is offline — schedule the install for when it is online"
+                        !canOperatePatches
+                          ? "Patch operations are disabled for your role or workspace policy"
+                          : selectedDevice.online
+                            ? "Install selected updates now"
+                            : "Device is offline - schedule the install for when it is online"
                       }
                       data-testid="patch-install-selected"
                     >
@@ -1074,7 +1091,7 @@ function PatchesPage() {
                     <button
                       type="button"
                       className="btn btn-sm"
-                      disabled={selectedIds.length === 0}
+                      disabled={!canOperatePatches || selectedIds.length === 0}
                       onClick={() => openInstallDialog("schedule")}
                       data-testid="patch-schedule-selected"
                     >
@@ -1339,11 +1356,13 @@ function PatchesPage() {
                             type="button"
                             className="btn btn-sm"
                             onClick={() => void handleScan(device)}
-                            disabled={!device.online || scanningDeviceId === device.id}
+                            disabled={!canOperatePatches || !device.online || scanningDeviceId === device.id}
                             title={
-                              device.online
-                                ? `Scan Windows Update on ${device.name} now`
-                                : "Scan requires an online device"
+                              !canOperatePatches
+                                ? "Patch operations are disabled for your role or workspace policy"
+                                : device.online
+                                  ? `Scan Windows Update on ${device.name} now`
+                                  : "Scan requires an online device"
                             }
                             data-testid={`patch-scan-${device.id}`}
                           >
@@ -2336,6 +2355,8 @@ function OperationsList({
   onReschedule,
   onCancel,
 }: OperationsListProps) {
+  const access = useAppAccess();
+  const canManage = access.permissions.patches && !readOnly;
   return (
     <div className="divide-y divide-white/[0.05]">
       {operations.map((operation) => {
@@ -2404,7 +2425,7 @@ function OperationsList({
                   <span className="font-mono">{operation.id}</span>
                 </p>
               </div>
-              {!readOnly && (
+              {canManage && (
                 <div className="flex flex-wrap items-center justify-end gap-1.5">
                   {isScheduled && (
                     <>

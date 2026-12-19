@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { isAdminRole, requireAdmin, requireMember, writeAudit } from "#/server/authz";
+import { isAdminRole, requireAdmin, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { getSoftwareDefinition } from "#/server/software/catalog";
@@ -37,7 +37,7 @@ const deployInputSchema = z.object({
 export const deploySoftwareFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => deployInputSchema.parse(data))
   .handler(async ({ data }) => {
-    const ctx = await requireMember();
+    const ctx = await requirePermission("software");
     const definition = getSoftwareDefinition(data.appId);
     if (!definition) throw new Error("Unknown software application.");
 

@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { FileText, LoaderCircle, Monitor, Package, Terminal } from "lucide-react";
+import { useAppAccess } from "#/lib/access-client";
 
 export interface QuickActionDevice {
   id: string;
@@ -16,6 +17,8 @@ export function DeviceQuickActions({
   remoteStartingId: string | null;
   onRemote: (device: QuickActionDevice) => void;
 }) {
+  const access = useAppAccess();
+  const canRemote = access.permissions.remoteAccess;
   return (
     <div className="flex items-center gap-1.5" role="group" aria-label={`Quick actions for ${device.name}`}>
       <Link
@@ -52,17 +55,21 @@ export function DeviceQuickActions({
       <button
         type="button"
         className="btn btn-sm btn-icon"
-        disabled={!device.online || remoteStartingId !== null}
+        disabled={!canRemote || !device.online || remoteStartingId !== null}
         onClick={() => onRemote(device)}
         aria-label={
-          device.online
-            ? `Remote access on ${device.name}`
-            : `Remote access unavailable on ${device.name} (device offline)`
+          !canRemote
+            ? `Remote access unavailable on ${device.name} (not permitted)`
+            : device.online
+              ? `Remote access on ${device.name}`
+              : `Remote access unavailable on ${device.name} (device offline)`
         }
         title={
-          device.online
-            ? `Start an on-demand remote VNC session on ${device.name}`
-            : "Remote access requires an online device"
+          !canRemote
+            ? "Remote access is disabled for your role or workspace policy"
+            : device.online
+              ? `Start an on-demand remote VNC session on ${device.name}`
+              : "Remote access requires an online device"
         }
         data-testid={`device-remote-${device.id}`}
       >

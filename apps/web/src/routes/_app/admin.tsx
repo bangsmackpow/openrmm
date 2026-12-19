@@ -11,6 +11,7 @@ import {
   Users,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { roleLabel } from "#/lib/access";
 import { friendlyError, formatDateTime } from "#/lib/format";
 import {
   adminAddMemberFn,
@@ -43,11 +44,11 @@ function AdminPage() {
   const [moveTargetId, setMoveTargetId] = useState(initial.tenants[0]?.id ?? "");
   const [inviteTenantId, setInviteTenantId] = useState(initial.tenants[0]?.id ?? "");
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<"member" | "admin">("member");
+  const [inviteRole, setInviteRole] = useState<"member" | "admin" | "viewer">("member");
   const [lastInviteUrl, setLastInviteUrl] = useState<string | null>(null);
   const [addTenantId, setAddTenantId] = useState(initial.tenants[0]?.id ?? "");
   const [addEmail, setAddEmail] = useState("");
-  const [addRole, setAddRole] = useState<"owner" | "admin" | "member">("member");
+  const [addRole, setAddRole] = useState<"owner" | "admin" | "member" | "viewer">("member");
 
   const selectedSet = useMemo(() => new Set(selectedDeviceIds), [selectedDeviceIds]);
   const selectedCount = selectedDeviceIds.length;
@@ -187,7 +188,7 @@ function AdminPage() {
       setInviteEmail("");
       setLastInviteUrl(link);
       setNotice(
-        `Invitation created for ${invitation.email} to join "${invitation.tenantName}" as ${invitation.role === "admin" ? "Admin" : "Technician"}. ${
+        `Invitation created for ${invitation.email} to join "${invitation.tenantName}" as ${roleLabel(invitation.role)}. ${
           invitation.emailSent
             ? "It was also emailed; you can copy the link below."
             : `Email was not sent${invitation.emailError ? ` (${invitation.emailError})` : ""}; copy and share the link.`
@@ -212,7 +213,7 @@ function AdminPage() {
       });
       const tenant = data.tenants.find((item) => item.id === addTenantId);
       setAddEmail("");
-      setNotice(`Added ${result.email} to "${tenant?.name ?? "tenant"}" as ${result.role}.`);
+      setNotice(`Added ${result.email} to "${tenant?.name ?? "tenant"}" as ${roleLabel(result.role)}.`);
       await refresh();
     } catch (cause) {
       setError(friendlyError(cause));
@@ -504,9 +505,10 @@ function AdminPage() {
                     id="admin-invite-role"
                     className="input"
                     value={inviteRole}
-                    onChange={(event) => setInviteRole(event.target.value as "member" | "admin")}
+                    onChange={(event) => setInviteRole(event.target.value as "member" | "admin" | "viewer")}
                   >
                     <option value="member">Technician</option>
+                    <option value="viewer">Viewer (read-only)</option>
                     <option value="admin">Admin</option>
                   </select>
                 </div>
@@ -592,9 +594,10 @@ function AdminPage() {
                     id="admin-add-role"
                     className="input"
                     value={addRole}
-                    onChange={(event) => setAddRole(event.target.value as "owner" | "admin" | "member")}
+                    onChange={(event) => setAddRole(event.target.value as "owner" | "admin" | "member" | "viewer")}
                   >
                     <option value="member">Technician</option>
+                    <option value="viewer">Viewer (read-only)</option>
                     <option value="admin">Admin</option>
                     <option value="owner">Owner</option>
                   </select>
