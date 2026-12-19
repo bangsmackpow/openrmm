@@ -620,12 +620,16 @@ export class Gateway extends DurableObject<Env> {
             WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched')`,
         )
           .bind(
-            "Agent disconnected before auto-update started; retrying on reconnect.",
+            "Auto-update job was not acknowledged by the agent; will retry on a later nudge.",
             isoNow(),
             recentUpdate.id,
             att.tenantId,
           )
           .run();
+        // Do not immediately enqueue another update job: the failed row above
+        // counts as a recent attempt and suppresses further nudges for 30
+        // minutes. Falling through here caused a new failed job every minute.
+        continue;
       }
       const activeOtherJob = await this.env.DB.prepare(
         `SELECT id FROM jobs

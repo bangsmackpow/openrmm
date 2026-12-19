@@ -303,7 +303,7 @@ export const getDashboardFn = createServerFn({ method: "GET" }).handler(async ()
     listDeviceRows(ctx.tenant.id),
     gatewayStub(env).getOnlineDeviceIds(),
     env.DB.prepare(
-      "SELECT j.*, d.name AS device_name FROM jobs j LEFT JOIN devices d ON d.id = j.device_id AND d.tenant_id = j.tenant_id WHERE j.tenant_id = ? ORDER BY j.created_at DESC LIMIT 8",
+      "SELECT j.*, d.name AS device_name FROM jobs j LEFT JOIN devices d ON d.id = j.device_id AND d.tenant_id = j.tenant_id WHERE j.tenant_id = ? AND j.created_by IS NOT 'system:agent-update' ORDER BY j.created_at DESC LIMIT 8",
     )
       .bind(ctx.tenant.id)
       .all<JobRow & { device_name: string | null }>(),
@@ -432,7 +432,9 @@ export const getDeviceDetailFn = createServerFn({ method: "GET" })
 
     const [onlineIds, jobRows, noteRow, siteRows] = await Promise.all([
       gatewayStub(env).getOnlineDeviceIds(),
-      env.DB.prepare("SELECT * FROM jobs WHERE tenant_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 25")
+      env.DB.prepare(
+        "SELECT * FROM jobs WHERE tenant_id = ? AND device_id = ? AND created_by IS NOT 'system:agent-update' ORDER BY created_at DESC LIMIT 25",
+      )
         .bind(ctx.tenant.id, data.deviceId)
         .all<JobRow>(),
       env.DB.prepare(
@@ -660,7 +662,7 @@ export const listDeviceJobsFn = createServerFn({ method: "GET" })
       .first<{ id: string }>();
     if (!device) throw new Error("Device not found in this workspace.");
     const rows = await env.DB.prepare(
-      "SELECT * FROM jobs WHERE tenant_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 20",
+      "SELECT * FROM jobs WHERE tenant_id = ? AND device_id = ? AND created_by IS NOT 'system:agent-update' ORDER BY created_at DESC LIMIT 20",
     )
       .bind(ctx.tenant.id, data.deviceId)
       .all<JobRow>();
