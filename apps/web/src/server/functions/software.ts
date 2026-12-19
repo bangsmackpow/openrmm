@@ -72,14 +72,17 @@ export const deploySoftwareFn = createServerFn({ method: "POST" })
     for (const deviceId of deviceIds) {
       await env.DB.prepare(
         `INSERT INTO device_software
-           (tenant_id, device_id, app_id, target_version, installed_version, status, progress, message, created_at, updated_at)
-         VALUES (?, ?, ?, ?, NULL, 'pending', NULL, NULL, ?, ?)
+           (tenant_id, device_id, app_id, target_version, installed_version, status, progress, message,
+            rollout_delay_hours, rollout_not_before_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, NULL, 'pending', NULL, NULL, 0, NULL, ?, ?)
          ON CONFLICT(device_id, app_id) DO UPDATE SET
            target_version = excluded.target_version,
            status = 'pending',
            progress = NULL,
            message = NULL,
            source = 'manual',
+           rollout_delay_hours = 0,
+           rollout_not_before_at = NULL,
            updated_at = excluded.updated_at`,
       )
         .bind(ctx.tenant.id, deviceId, definition.id, release.version, now, now)

@@ -64,6 +64,56 @@ export const approvalRequests = sqliteTable(
   ],
 );
 
+/**
+ * Workspace report delivery subscriptions. The minute cron checks due
+ * schedules (UTC) and emails generated CSV reports as attachments.
+ */
+export const reportSchedules = sqliteTable(
+  "report_schedules",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    name: text("name").notNull(),
+    /** "all" (all four CSVs) or a ReportType value. */
+    reportType: text("report_type").notNull().default("all"),
+    /** "daily" or "weekly". */
+    frequency: text("frequency").notNull().default("weekly"),
+    /** UTC weekday for weekly schedules: 0 = Sunday .. 6 = Saturday. */
+    weekday: integer("weekday").notNull().default(1),
+    hourUtc: integer("hour_utc").notNull().default(6),
+    minuteUtc: integer("minute_utc").notNull().default(0),
+    /** Optional normalized recipient list; null means workspace alert recipients. */
+    recipientEmails: text("recipient_emails"),
+    enabled: integer("enabled").notNull().default(1),
+    lastAttemptAt: text("last_attempt_at"),
+    lastRunAt: text("last_run_at"),
+    lastStatus: text("last_status"),
+    lastError: text("last_error"),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("report_schedules_tenant_idx").on(table.tenantId),
+    uniqueIndex("report_schedules_tenant_name_uq").on(table.tenantId, table.name),
+  ],
+);
+
+/**
+ * Latest heartbeat for each background Worker tick, surfaced by operational
+ * observability and restore-drill checks.
+ */
+export const systemTicks = sqliteTable("system_ticks", {
+  tickName: text("tick_name").primaryKey(),
+  lastStartedAt: text("last_started_at").notNull(),
+  lastFinishedAt: text("last_finished_at"),
+  lastStatus: text("last_status").notNull().default("running"),
+  lastDurationMs: integer("last_duration_ms"),
+  lastSummaryJson: text("last_summary_json"),
+  lastError: text("last_error"),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export const enrollmentTokens = sqliteTable(
   "enrollment_tokens",
   {
@@ -245,6 +295,10 @@ export const deviceSoftware = sqliteTable(
     message: text("message"),
     /** Why this desired-state row exists: manual deploy, software policy, or auto-install. */
     source: text("source").notNull().default("manual"),
+    /** Hours a new release waits after catalog discovery before this row may update (0 = immediate). */
+    rolloutDelayHours: integer("rollout_delay_hours").notNull().default(0),
+    /** Earliest time this row's staged rollout becomes eligible (null = no pending gate). */
+    rolloutNotBeforeAt: text("rollout_not_before_at"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },
@@ -269,6 +323,8 @@ export const softwarePolicies = sqliteTable(
     targetType: text("target_type").notNull(),
     targetId: text("target_id"),
     enabled: integer("enabled").notNull().default(1),
+    /** Staged-rollout delay after a catalog release is published; devices matching multiple policies use the shortest delay. */
+    rolloutDelayHours: integer("rollout_delay_hours").notNull().default(0),
     createdBy: text("created_by"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),

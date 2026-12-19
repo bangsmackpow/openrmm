@@ -86,12 +86,37 @@ export interface ReportsTopApplication {
   affectedDevices: number;
 }
 
+export interface ReportScheduleView {
+  id: string;
+  name: string;
+  reportType: string;
+  reportLabel: string;
+  frequency: string;
+  weekday: number;
+  weekdayLabel: string;
+  hourUtc: number;
+  minuteUtc: number;
+  scheduleLabel: string;
+  recipientEmails: string | null;
+  enabled: boolean;
+  lastAttemptAt: string | null;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ReportsPageData {
   summary: ReportsSummary;
   devices: DevicePostureView[];
   topFindings: ReportsTopFinding[];
   topApplications: ReportsTopApplication[];
   generatedAt: string;
+  canAdmin: boolean;
+  schedules: ReportScheduleView[];
+  scheduledReportEmailsConfigured: boolean;
 }
 
 export interface ReportExportResult {

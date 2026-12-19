@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppAccess } from "#/lib/access-client";
-import { friendlyError, formatRelativeTime } from "#/lib/format";
+import { friendlyError, formatDateTime, formatRelativeTime } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
   POLICY_TARGET_TYPE_LABELS,
@@ -143,6 +143,7 @@ function SoftwarePage() {
     appId: string;
     targetType: PolicyTargetType;
     targetId: string;
+    rolloutDelayHours: string;
     enabled: boolean;
     submitting: boolean;
     error: string | null;
@@ -256,6 +257,7 @@ function SoftwarePage() {
       appId: data.apps[0]?.id ?? "chrome",
       targetType: "all",
       targetId: "",
+      rolloutDelayHours: "0",
       enabled: true,
       submitting: false,
       error: null,
@@ -270,6 +272,7 @@ function SoftwarePage() {
       appId: policy.appId,
       targetType: policy.targetType,
       targetId: policy.targetId ?? "",
+      rolloutDelayHours: String(policy.rolloutDelayHours),
       enabled: policy.enabled,
       submitting: false,
       error: null,
@@ -291,12 +294,20 @@ function SoftwarePage() {
       );
       return;
     }
+    const rolloutDelayHours = Number(policyForm.rolloutDelayHours);
+    if (!Number.isInteger(rolloutDelayHours) || rolloutDelayHours < 0 || rolloutDelayHours > 24 * 14) {
+      setPolicyForm((previous) =>
+        previous ? { ...previous, error: "Rollout delay must be a whole number of hours from 0 to 336." } : previous,
+      );
+      return;
+    }
     setPolicyForm((previous) => (previous ? { ...previous, submitting: true, error: null } : previous));
     const payload = {
       name,
       appId: policyForm.appId,
       targetType: policyForm.targetType,
       targetId: policyForm.targetType === "all" ? null : policyForm.targetId,
+      rolloutDelayHours,
       enabled: policyForm.enabled,
     };
     try {
@@ -668,6 +679,32 @@ function SoftwarePage() {
                     : "Choose a target to preview the current match count."}
               </p>
 
+              <div>
+                <label htmlFor="software-policy-rollout" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                  Rollout delay (hours)
+                </label>
+                <input
+                  id="software-policy-rollout"
+                  type="number"
+                  min={0}
+                  max={24 * 14}
+                  className="input mt-1.5 w-full"
+                  value={policyForm.rolloutDelayHours}
+                  onChange={(event) =>
+                    setPolicyForm((previous) =>
+                      previous ? { ...previous, rolloutDelayHours: event.target.value, error: null } : previous,
+                    )
+                  }
+                  disabled={policyForm.submitting}
+                  data-testid="software-policy-rollout-delay"
+                />
+                <p className="mt-1 text-[11px] leading-relaxed text-mist-500">
+                  0 updates immediately when a catalog release is discovered. Build staged rollout rings by targeting a
+                  pilot site/group with 0 and broader rings with longer delays (for example 24-168 hours). If multiple
+                  policies match a device, the shortest delay wins. Manual deployments bypass policy delays.
+                </p>
+              </div>
+
               <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5">
                 <input
                   id="software-policy-enabled"
@@ -795,6 +832,7 @@ function SoftwarePoliciesPanel({
                 <th className="px-3 py-2.5 font-bold">Application</th>
                 <th className="px-3 py-2.5 font-bold">Target</th>
                 <th className="px-3 py-2.5 text-right font-bold">Matches</th>
+                <th className="px-3 py-2.5 font-bold">Rollout</th>
                 <th className="px-3 py-2.5 font-bold">Status</th>
                 <th className="px-3 py-2.5 font-bold">Updated</th>
                 {canAdmin && <th className="px-5 py-2.5 text-right font-bold">Actions</th>}
@@ -817,6 +855,11 @@ function SoftwarePoliciesPanel({
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs text-mist-200">
                       {policy.matchedDeviceCount}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3">
+                      <span className={`badge ${policy.rolloutDelayHours > 0 ? "badge-warn" : "badge-muted"}`}>
+                        {policy.rolloutDelayHours > 0 ? `${policy.rolloutDelayHours}h delay` : "Immediate"}
+                      </span>
                     </td>
                     <td className="px-3 py-3">
                       <span className={policy.enabled ? "badge badge-ok" : "badge badge-muted"}>
@@ -1122,6 +1165,11 @@ function CatalogAppRows({
                             <p className="mt-0.5 truncate font-mono text-[10.5px] text-mist-500" suppressHydrationWarning>
                               {versionLine(deployment)} · {formatRelativeTime(deployment.updatedAt)}
                             </p>
+                            {deployment.rolloutNotBeforeAt && (
+                              <p className="mt-0.5 text-[10.5px] text-amber-200" suppressHydrationWarning>
+                                Staged rollout: eligible {formatDateTime(deployment.rolloutNotBeforeAt)}
+                              </p>
+                            )}
                           </div>
                           <span className={`${statusBadgeClass(deployment.status)} flex-none`}>
                             {isActive(deployment.status) && <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />}
@@ -1340,6 +1388,11 @@ function SoftwareRow({
             {deployment && (
               <p className="mt-1 font-mono text-[11px] text-mist-400" suppressHydrationWarning>
                 {versionLine(deployment)} · updated {formatRelativeTime(deployment.updatedAt)}
+              </p>
+            )}
+            {deployment?.rolloutNotBeforeAt && (
+              <p className="mt-0.5 text-[10.5px] text-amber-200" suppressHydrationWarning>
+                Staged rollout: eligible {formatDateTime(deployment.rolloutNotBeforeAt)}
               </p>
             )}
             {deployment?.message && (

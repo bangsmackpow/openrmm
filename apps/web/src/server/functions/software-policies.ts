@@ -17,6 +17,7 @@ const policyFieldsSchema = z.object({
   targetType: policyTargetSchema,
   targetId: z.string().trim().max(200).nullable().optional(),
   enabled: z.boolean().default(true),
+  rolloutDelayHours: z.number().int().min(0).max(24 * 14).default(0),
 });
 
 async function assertUniquePolicyName(tenantId: string, name: string, excludeId?: string): Promise<void> {
@@ -69,8 +70,9 @@ export const createSoftwarePolicyFn = createServerFn({ method: "POST" })
     const now = isoNow();
     await env.DB.prepare(
       `INSERT INTO software_policies
-         (id, tenant_id, name, app_id, target_type, target_id, enabled, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, tenant_id, name, app_id, target_type, target_id, enabled, rollout_delay_hours,
+          created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         id,
@@ -80,6 +82,7 @@ export const createSoftwarePolicyFn = createServerFn({ method: "POST" })
         data.targetType,
         target.targetId,
         data.enabled ? 1 : 0,
+        data.rolloutDelayHours,
         ctx.user.id,
         now,
         now,
@@ -101,6 +104,7 @@ export const createSoftwarePolicyFn = createServerFn({ method: "POST" })
         targetId: target.targetId,
         targetLabel: target.label,
         enabled: data.enabled,
+        rolloutDelayHours: data.rolloutDelayHours,
         addedDeployments: reconcile.added,
         removedDeployments: reconcile.removed,
       },
@@ -133,7 +137,8 @@ export const updateSoftwarePolicyFn = createServerFn({ method: "POST" })
     const now = isoNow();
     await env.DB.prepare(
       `UPDATE software_policies
-          SET name = ?, app_id = ?, target_type = ?, target_id = ?, enabled = ?, updated_at = ?
+          SET name = ?, app_id = ?, target_type = ?, target_id = ?, enabled = ?,
+              rollout_delay_hours = ?, updated_at = ?
         WHERE id = ? AND tenant_id = ?`,
     )
       .bind(
@@ -142,6 +147,7 @@ export const updateSoftwarePolicyFn = createServerFn({ method: "POST" })
         data.targetType,
         target.targetId,
         data.enabled ? 1 : 0,
+        data.rolloutDelayHours,
         now,
         data.policyId,
         ctx.tenant.id,
@@ -167,6 +173,7 @@ export const updateSoftwarePolicyFn = createServerFn({ method: "POST" })
         targetId: target.targetId,
         targetLabel: target.label,
         enabled: data.enabled,
+        rolloutDelayHours: data.rolloutDelayHours,
         addedDeployments: reconcile.added,
         removedDeployments: reconcile.removed,
       },

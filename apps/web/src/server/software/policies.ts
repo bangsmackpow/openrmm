@@ -2,6 +2,11 @@ import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { loadTenantGroups } from "#/server/groups";
 import { normalizePolicyTargetType, resolvePolicyTargetDeviceIds } from "#/lib/policy-targets";
+import {
+  effectiveRolloutDelayHours,
+  normalizeRolloutDelayHours,
+  softwareRolloutNotBeforeAt,
+} from "#/lib/software-rollout";
 
 export interface SoftwarePolicyRow {
   id: string;
@@ -11,6 +16,7 @@ export interface SoftwarePolicyRow {
   target_type: string;
   target_id: string | null;
   enabled: number;
+  rollout_delay_hours: number;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -53,17 +59,24 @@ export async function reconcileSoftwarePolicies(
     env.DB.prepare("SELECT * FROM software_policies WHERE tenant_id = ? AND enabled = 1")
       .bind(tenantId)
       .all<SoftwarePolicyRow>(),
-    env.DB.prepare("SELECT device_id, app_id, source FROM device_software WHERE tenant_id = ?")
+    env.DB.prepare(
+      "SELECT device_id, app_id, source, rollout_delay_hours FROM device_software WHERE tenant_id = ?",
+    )
       .bind(tenantId)
-      .all<{ device_id: string; app_id: string; source: string }>(),
-    env.DB.prepare("SELECT app_id, version FROM software_releases").all<{ app_id: string; version: string }>(),
+      .all<{ device_id: string; app_id: string; source: string; rollout_delay_hours: number }>(),
+    env.DB.prepare("SELECT app_id, version, updated_at FROM software_releases").all<{
+      app_id: string;
+      version: string;
+      updated_at: string;
+    }>(),
   ]);
 
   const policies = policyRows.results ?? [];
   const existing = existingRows.results ?? [];
-  const releases = new Map((releaseRows.results ?? []).map((row) => [row.app_id, row.version]));
+  const existingByKey = new Map(existing.map((row) => [pairKey(row.device_id, row.app_id), row]));
+  const releases = new Map((releaseRows.results ?? []).map((row) => [row.app_id, row]));
 
-  const desired = new Map<string, { deviceId: string; appId: string }>();
+  const desired = new Map<string, { deviceId: string; appId: string; delayHours: number }>();
   if (policies.length > 0) {
     const { groups, devices } = await loadTenantGroups(tenantId, undefined, env.DB);
     const groupMemberIds = new Map<string, string[]>(groups.map((group) => [group.id, group.memberIds]));
@@ -75,27 +88,57 @@ export async function reconcileSoftwarePolicies(
         devices,
         groupMemberIds,
       );
+      const policyDelay = normalizeRolloutDelayHours(policy.rollout_delay_hours);
       for (const deviceId of deviceIds) {
-        desired.set(pairKey(deviceId, policy.app_id), { deviceId, appId: policy.app_id });
+        const key = pairKey(deviceId, policy.app_id);
+        const previous = desired.get(key);
+        desired.set(key, {
+          deviceId,
+          appId: policy.app_id,
+          delayHours: previous
+            ? effectiveRolloutDelayHours(previous.delayHours, policyDelay)
+            : policyDelay,
+        });
       }
     }
   }
 
-  const existingKeys = new Set(existing.map((row) => pairKey(row.device_id, row.app_id)));
   const statements: D1PreparedStatement[] = [];
   let added = 0;
   let removed = 0;
 
   for (const [key, item] of desired) {
-    if (existingKeys.has(key)) continue;
-    const version = releases.get(item.appId);
-    if (!version) continue;
+    const existingRow = existingByKey.get(key);
+    if (existingRow) {
+      // Manual deployments keep their own immediate semantics; policy rows
+      // track the shortest matching ring delay and update without re-creating.
+      if (
+        existingRow.source === "policy" &&
+        normalizeRolloutDelayHours(existingRow.rollout_delay_hours) !== item.delayHours
+      ) {
+        statements.push(
+          env.DB.prepare(
+            `UPDATE device_software
+                SET rollout_delay_hours = ?,
+                    rollout_not_before_at = CASE WHEN ? = 0 THEN NULL ELSE rollout_not_before_at END,
+                    updated_at = ?
+              WHERE tenant_id = ? AND device_id = ? AND app_id = ? AND source = 'policy'`,
+          ).bind(item.delayHours, item.delayHours, now, tenantId, item.deviceId, item.appId),
+        );
+      }
+      continue;
+    }
+    const release = releases.get(item.appId);
+    if (!release) continue;
+    const computedNotBefore = softwareRolloutNotBeforeAt(release.updated_at, item.delayHours);
+    const notBefore = computedNotBefore && Date.parse(computedNotBefore) > Date.parse(now) ? computedNotBefore : null;
     statements.push(
       env.DB.prepare(
         `INSERT OR IGNORE INTO device_software
-           (tenant_id, device_id, app_id, target_version, status, source, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'pending', 'policy', ?, ?)`,
-      ).bind(tenantId, item.deviceId, item.appId, version, now, now),
+           (tenant_id, device_id, app_id, target_version, status, source, rollout_delay_hours,
+            rollout_not_before_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'pending', 'policy', ?, ?, ?, ?)`,
+      ).bind(tenantId, item.deviceId, item.appId, release.version, item.delayHours, notBefore, now, now),
     );
     added += 1;
   }

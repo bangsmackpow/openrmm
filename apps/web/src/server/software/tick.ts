@@ -1,10 +1,23 @@
 import { gatewayStub } from "#/server/gateway/stub";
+import { isSoftwareRolloutEligible } from "#/lib/software-rollout";
 
 export const SOFTWARE_UNINSTALL_OFFLINE_INTERRUPT_MS = 5 * 60 * 1000;
 export const SOFTWARE_UNINSTALL_ONLINE_TIMEOUT_MS = 30 * 60 * 1000;
 
 export interface SoftwareTickResult {
   markedInterrupted: number;
+  rolloutPromoted: number;
+}
+
+interface RolloutRow {
+  tenant_id: string;
+  device_id: string;
+  app_id: string;
+  target_version: string;
+  rollout_delay_hours: number;
+  rollout_not_before_at: string | null;
+  release_version: string;
+  release_updated_at: string;
 }
 
 interface ActiveUninstallRow {
@@ -21,7 +34,7 @@ interface ActiveUninstallRow {
  * Gateway DO; this sweep covers crashes/restarts and long-hung operations.
  */
 export async function runSoftwareTick(env: Env): Promise<SoftwareTickResult> {
-  const result: SoftwareTickResult = { markedInterrupted: 0 };
+  const result: SoftwareTickResult = { markedInterrupted: 0, rolloutPromoted: 0 };
   const nowMs = Date.now();
   const now = new Date(nowMs).toISOString();
   let onlineSet = new Set<string>();
@@ -64,6 +77,56 @@ export async function runSoftwareTick(env: Env): Promise<SoftwareTickResult> {
       await gatewayStub(env).broadcastSoftwareUninstall(row.tenant_id, row.device_id, row.id);
     } catch {
       // Best-effort console notification.
+    }
+  }
+
+  const rolloutRows = await env.DB.prepare(
+    `SELECT ds.tenant_id, ds.device_id, ds.app_id, ds.target_version, ds.rollout_delay_hours,
+            ds.rollout_not_before_at, sr.version AS release_version, sr.updated_at AS release_updated_at
+       FROM device_software ds
+       JOIN software_releases sr ON sr.app_id = ds.app_id
+      WHERE ds.target_version != sr.version OR ds.rollout_not_before_at IS NOT NULL
+      LIMIT 1000`,
+  ).all<RolloutRow>();
+  const rolloutStatements: D1PreparedStatement[] = [];
+  for (const row of rolloutRows.results ?? []) {
+    if (
+      !isSoftwareRolloutEligible(
+        nowMs,
+        row.release_updated_at,
+        Number(row.rollout_delay_hours ?? 0),
+        row.rollout_not_before_at,
+      )
+    ) {
+      continue;
+    }
+    if (row.target_version !== row.release_version) {
+      rolloutStatements.push(
+        env.DB.prepare(
+          `UPDATE device_software
+              SET target_version = ?, rollout_not_before_at = NULL, updated_at = ?
+            WHERE tenant_id = ? AND device_id = ? AND app_id = ?`,
+        ).bind(row.release_version, now, row.tenant_id, row.device_id, row.app_id),
+      );
+      result.rolloutPromoted += 1;
+    } else if (row.rollout_not_before_at) {
+      rolloutStatements.push(
+        env.DB.prepare(
+          `UPDATE device_software SET rollout_not_before_at = NULL, updated_at = ?
+            WHERE tenant_id = ? AND device_id = ? AND app_id = ?`,
+        ).bind(now, row.tenant_id, row.device_id, row.app_id),
+      );
+      result.rolloutPromoted += 1;
+    }
+  }
+  for (let index = 0; index < rolloutStatements.length; index += 40) {
+    await env.DB.batch(rolloutStatements.slice(index, index + 40));
+  }
+  if (result.rolloutPromoted > 0) {
+    try {
+      await gatewayStub(env).refreshAllSoftware();
+    } catch (error) {
+      console.warn("software tick: failed to push promoted rollout state", error);
     }
   }
 

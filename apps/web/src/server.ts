@@ -13,6 +13,8 @@ import { runSecurityPostureTick } from "#/server/security/posture-tick";
 import { runRetentionCleanup } from "#/server/security/retention";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
 import { runSoftwareTick } from "#/server/software/tick";
+import { runScheduledReportsTick } from "#/server/reports/scheduled";
+import { handleHealthRequest, runTrackedTick } from "#/server/observability/ticks";
 import { runVulnerabilityTick } from "#/server/vulnerabilities/assess";
 import { runThirdPartyTick } from "#/server/vulnerabilities/nvd";
 export { Gateway } from "#/server/gateway/do";
@@ -109,6 +111,10 @@ export default {
       const env = (await import("cloudflare:workers")).env;
       return handleTerminalConnect(request, env);
     }
+    if (url.pathname === "/api/health" && request.method === "GET") {
+      const workerEnv = (await import("cloudflare:workers")).env;
+      return withSecurityHeaders(await handleHealthRequest(workerEnv), request, workerEnv);
+    }
 
     // TanStack Start reads its own bindings from cloudflare:workers.
     const workerEnv = (await import("cloudflare:workers")).env;
@@ -119,7 +125,7 @@ export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     if (controller.cron === CATALOG_CRON) {
       ctx.waitUntil(
-        refreshSoftwareCatalogAndNotify(env)
+        runTrackedTick(env, "software-catalog", () => refreshSoftwareCatalogAndNotify(env))
           .then((result) => {
             console.log("software catalog sync", JSON.stringify(result));
           })
@@ -128,7 +134,7 @@ export default {
           }),
       );
       ctx.waitUntil(
-        runVulnerabilityTick(env, { force: false })
+        runTrackedTick(env, "vulnerability-os", () => runVulnerabilityTick(env, { force: false }))
           .then((result) => {
             console.log(
               "vulnerability sync",
@@ -149,7 +155,7 @@ export default {
     }
     if (controller.cron === THIRD_PARTY_CRON) {
       ctx.waitUntil(
-        runThirdPartyTick(env, { force: false, maxProducts: 1 })
+        runTrackedTick(env, "third-party-nvd", () => runThirdPartyTick(env, { force: false, maxProducts: 1 }))
           .then((result) => {
             console.log(
               "third-party vulnerability sync",
@@ -168,8 +174,9 @@ export default {
       );
       return;
     }
+    const scheduledMs = Number.isFinite(controller.scheduledTime) ? controller.scheduledTime : Date.now();
     ctx.waitUntil(
-      runMonitoringTick(env)
+      runTrackedTick(env, "monitoring", () => runMonitoringTick(env))
         .then((result) => {
           console.log("monitoring tick", JSON.stringify(result));
         })
@@ -178,8 +185,9 @@ export default {
         }),
     );
     ctx.waitUntil(
-      env.GATEWAY.get(env.GATEWAY.idFromName("global"))
-        .nudgeOutdatedAgents(MIN_AGENT_VERSION)
+      runTrackedTick(env, "agent-update-nudge", () =>
+        env.GATEWAY.get(env.GATEWAY.idFromName("global")).nudgeOutdatedAgents(MIN_AGENT_VERSION),
+      )
         .then((result) => {
           if (result.dispatched > 0) {
             console.log("agent update nudge", JSON.stringify({ minVersion: MIN_AGENT_VERSION, ...result }));
@@ -190,7 +198,7 @@ export default {
         }),
     );
     ctx.waitUntil(
-      runPatchTick(env)
+      runTrackedTick(env, "patch", () => runPatchTick(env))
         .then((result) => {
           if (result.dispatched || result.markedWaiting || result.markedMissed || result.markedInterrupted) {
             console.log("patch tick", JSON.stringify(result));
@@ -201,7 +209,7 @@ export default {
         }),
     );
     ctx.waitUntil(
-      runPatchPolicyTick(env)
+      runTrackedTick(env, "patch-policy", () => runPatchPolicyTick(env))
         .then((result) => {
           if (result.dispatched > 0) console.log("patch policy tick", JSON.stringify(result));
         })
@@ -210,18 +218,30 @@ export default {
         }),
     );
     ctx.waitUntil(
-      runSoftwareTick(env)
+      runTrackedTick(env, "software", () => runSoftwareTick(env))
         .then((result) => {
-          if (result.markedInterrupted > 0) console.log("software tick", JSON.stringify(result));
+          if (result.markedInterrupted > 0 || result.rolloutPromoted > 0) {
+            console.log("software tick", JSON.stringify(result));
+          }
         })
         .catch((error) => {
           console.error("software tick failed", error);
         }),
     );
-    const scheduledMs = Number.isFinite(controller.scheduledTime) ? controller.scheduledTime : Date.now();
+    ctx.waitUntil(
+      runTrackedTick(env, "scheduled-reports", () => runScheduledReportsTick(env, scheduledMs))
+        .then((result) => {
+          if (result.sent > 0 || result.failed > 0) {
+            console.log("scheduled reports tick", JSON.stringify(result));
+          }
+        })
+        .catch((error) => {
+          console.error("scheduled reports tick failed", error);
+        }),
+    );
     if (new Date(scheduledMs).getUTCMinutes() % 5 === 0) {
       ctx.waitUntil(
-        runSecurityPostureTick(env, scheduledMs)
+        runTrackedTick(env, "security-posture", () => runSecurityPostureTick(env, scheduledMs))
           .then((result) => {
             if (result.patchOverdueDevices || result.vulnerabilitySlaDevices || result.resolvedAlerts) {
               console.log("security posture tick", JSON.stringify(result));
@@ -234,7 +254,7 @@ export default {
     }
     if (new Date(scheduledMs).getUTCMinutes() === 17) {
       ctx.waitUntil(
-        runRetentionCleanup(env)
+        runTrackedTick(env, "retention", () => runRetentionCleanup(env))
           .then((result) => {
             if (
               result.jobs ||

@@ -285,13 +285,15 @@ export const remediateFindingFn = createServerFn({ method: "POST" })
       await env.DB.prepare(
         `INSERT INTO device_software
            (tenant_id, device_id, app_id, target_version, installed_version, status, progress, message, source,
-            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, 'manual', ?, ?)
+            rollout_delay_hours, rollout_not_before_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, 'manual', 0, NULL, ?, ?)
          ON CONFLICT(device_id, app_id) DO UPDATE SET
            target_version = excluded.target_version,
            status = 'pending',
            progress = NULL,
            message = NULL,
+           rollout_delay_hours = 0,
+           rollout_not_before_at = NULL,
            updated_at = excluded.updated_at`,
       )
         .bind(

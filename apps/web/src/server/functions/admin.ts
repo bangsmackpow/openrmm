@@ -6,6 +6,7 @@ import { requirePlatformAdmin, writeAudit } from "#/server/authz";
 import { sendWorkspaceInvitationEmail } from "#/server/security/email";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
+import { loadOperationalHealth, type OperationalHealthView } from "#/server/observability/ticks";
 import { reconcileSoftwarePolicies } from "#/server/software/policies";
 
 export interface AdminTenantView {
@@ -34,6 +35,7 @@ export interface AdminPageData {
   tenants: AdminTenantView[];
   devices: AdminDeviceView[];
   isPlatformAdmin: boolean;
+  operational: OperationalHealthView;
 }
 
 function isoFromMs(value: number | string | null | undefined): string {
@@ -55,7 +57,7 @@ function slugify(name: string): string {
 export const getAdminPageFn = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await requirePlatformAdmin();
   const now = Date.now();
-  const [tenantRows, deviceRows] = await Promise.all([
+  const [tenantRows, deviceRows, operationalResult] = await Promise.all([
     env.DB.prepare(
       `SELECT o.id, o.name, o.slug, o.created_at,
               (SELECT COUNT(*) FROM member m WHERE m.organization_id = o.id) AS member_count,
@@ -92,10 +94,13 @@ export const getAdminPageFn = createServerFn({ method: "GET" }).handler(async ()
       last_seen_at: string | null;
       tenant_name: string;
     }>(),
+    loadOperationalHealth(env),
   ]);
 
+  const operational = operationalResult as OperationalHealthView;
   const data: AdminPageData = {
     isPlatformAdmin: ctx.platformAdmin,
+    operational,
     tenants: (tenantRows.results ?? []).map((row) => ({
       id: row.id,
       name: row.name,

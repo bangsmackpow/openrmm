@@ -29,6 +29,8 @@ interface DeploymentRow {
   progress: number | null;
   message: string | null;
   source: string;
+  rollout_delay_hours: number;
+  rollout_not_before_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -43,6 +45,8 @@ export interface SoftwareDeploymentView {
   progress: number | null;
   message: string | null;
   source: string;
+  rolloutDelayHours: number;
+  rolloutNotBeforeAt: string | null;
   updatedAt: string;
 }
 
@@ -70,6 +74,7 @@ export interface SoftwarePolicyView {
   targetId: string | null;
   targetLabel: string;
   enabled: boolean;
+  rolloutDelayHours: number;
   matchedDeviceCount: number;
   createdAt: string;
   updatedAt: string;
@@ -136,6 +141,7 @@ export async function loadSoftwarePageData(tenantId: string, canAdmin: boolean):
         devices: deviceNames,
       }),
       enabled: Boolean(row.enabled),
+      rolloutDelayHours: Number(row.rollout_delay_hours ?? 0),
       matchedDeviceCount: resolvePolicyTargetDeviceIds(
         { targetType, targetId: row.target_id },
         devices,
@@ -160,6 +166,8 @@ export async function loadSoftwarePageData(tenantId: string, canAdmin: boolean):
         progress: row.progress,
         message: row.message,
         source: row.source ?? "manual",
+        rolloutDelayHours: Number(row.rollout_delay_hours ?? 0),
+        rolloutNotBeforeAt: row.rollout_not_before_at ?? null,
         updatedAt: row.updated_at,
       }))
       .sort((left, right) => left.deviceName.localeCompare(right.deviceName));

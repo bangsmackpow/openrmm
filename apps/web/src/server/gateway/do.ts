@@ -28,6 +28,7 @@ import {
   type PatchOperationRow,
 } from "#/server/patches/shared";
 import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
+import { isSoftwareRolloutEligible } from "#/lib/software-rollout";
 import { reconcileSoftwarePolicies } from "#/server/software/policies";
 import { BUILTIN_SCRIPTS } from "#/server/scripts/builtins";
 import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, stripAnsi, type JobRow } from "./shared";
@@ -76,6 +77,9 @@ interface DeviceSoftwareRow {
   status: string;
   progress: number | null;
   message: string | null;
+  source: string;
+  rollout_delay_hours: number;
+  rollout_not_before_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -84,6 +88,7 @@ interface DeviceSoftwareJoinedRow extends DeviceSoftwareRow {
   release_version: string;
   download_url: string;
   sha256: string | null;
+  release_updated_at: string;
 }
 
 interface SoftwareUninstallOperationRow {
@@ -1237,11 +1242,14 @@ export class Gateway extends DurableObject<Env> {
   }
 
   /**
-   * Ensure auto-install apps (PowerShell 7) are desired, retarget every desired
-   * app to the latest release, and push the resulting manifest to the agent.
+   * Ensure auto-install apps (PowerShell 7) are desired, retarget eligible
+   * desired apps to the latest release according to staged rollout delays, and
+   * push the eligible manifest to the agent. Ineligible (staged) apps are
+   * withheld from the manifest until their delay elapses.
    */
   private async refreshAndPushSoftware(att: AgentAttachment, ws: WebSocket): Promise<void> {
     const now = isoNow();
+    const nowMs = Date.parse(now);
 
     for (const definition of autoInstallApps()) {
       const release = await this.getSoftwareRelease(definition.id);
@@ -1255,18 +1263,9 @@ export class Gateway extends DurableObject<Env> {
         .run();
     }
 
-    await this.env.DB.prepare(
-      `UPDATE device_software
-          SET target_version = (SELECT version FROM software_releases WHERE app_id = device_software.app_id),
-              updated_at = ?
-        WHERE tenant_id = ? AND device_id = ?
-          AND EXISTS (SELECT 1 FROM software_releases WHERE app_id = device_software.app_id)`,
-    )
-      .bind(now, att.tenantId, att.deviceId)
-      .run();
-
     const joined = await this.env.DB.prepare(
-      `SELECT ds.*, sr.version AS release_version, sr.download_url, sr.sha256
+      `SELECT ds.*, sr.version AS release_version, sr.download_url, sr.sha256,
+              sr.updated_at AS release_updated_at
          FROM device_software ds
          JOIN software_releases sr ON sr.app_id = ds.app_id
         WHERE ds.tenant_id = ? AND ds.device_id = ?
@@ -1276,7 +1275,31 @@ export class Gateway extends DurableObject<Env> {
       .all<DeviceSoftwareJoinedRow>();
 
     const rows = joined.results ?? [];
+    const eligibleRows: DeviceSoftwareJoinedRow[] = [];
     for (const row of rows) {
+      const eligible = isSoftwareRolloutEligible(
+        nowMs,
+        row.release_updated_at,
+        Number(row.rollout_delay_hours ?? 0),
+        row.rollout_not_before_at,
+      );
+      if (!eligible) continue;
+
+      if (row.target_version !== row.release_version || row.rollout_not_before_at) {
+        await this.env.DB.prepare(
+          `UPDATE device_software
+              SET target_version = ?, rollout_not_before_at = NULL, updated_at = ?
+            WHERE tenant_id = ? AND device_id = ? AND app_id = ?`,
+        )
+          .bind(row.release_version, now, att.tenantId, att.deviceId, row.app_id)
+          .run();
+        row.target_version = row.release_version;
+        row.rollout_not_before_at = null;
+        row.updated_at = now;
+        this.broadcast(att.tenantId, { type: "software.update", software: rowToSoftwareView(row) });
+      }
+      eligibleRows.push(row);
+
       if (
         (row.status === "installed" || row.status === "reboot_required") &&
         (!row.installed_version || compareVersions(row.installed_version, row.release_version) < 0)
@@ -1294,7 +1317,7 @@ export class Gateway extends DurableObject<Env> {
     }
 
     const apps: SoftwareApp[] = [];
-    for (const row of rows) {
+    for (const row of eligibleRows) {
       const definition = getSoftwareDefinition(row.app_id);
       if (!definition) continue;
       apps.push({

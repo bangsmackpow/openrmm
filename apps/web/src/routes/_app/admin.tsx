@@ -1,5 +1,6 @@
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import {
+  Activity,
   ArrowRightLeft,
   Building2,
   Check,
@@ -258,6 +259,99 @@ function AdminPage() {
           <span>{notice}</span>
         </div>
       )}
+
+      <section className="panel overflow-hidden" data-testid="admin-operational-health">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-mist-500" />
+            <div>
+              <h2 className="text-sm font-semibold text-mist-100">Operational health</h2>
+              <p className="mt-0.5 text-xs text-mist-500">
+                Background ticks, platform dependencies, and in-flight fleet work.
+              </p>
+            </div>
+          </div>
+          <span className={`badge ${data.operational.status === "ok" ? "badge-ok" : "badge-warn"}`}>
+            {data.operational.status === "ok" ? "Healthy" : "Degraded"}
+          </span>
+        </div>
+        <div className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Dependencies</p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <span className={`badge ${data.operational.databaseOk ? "badge-ok" : "badge-fail"}`}>D1</span>
+              <span className={`badge ${data.operational.r2Ok ? "badge-ok" : "badge-fail"}`}>R2</span>
+              <span className={`badge ${data.operational.emailBindingConfigured ? "badge-ok" : "badge-warn"}`}>Email binding</span>
+              <span className={`badge ${data.operational.senderConfigured ? "badge-ok" : "badge-warn"}`}>Sender</span>
+            </div>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Fleet</p>
+            <p className="mt-1.5 text-lg font-semibold tabular-nums text-mist-100">
+              {data.operational.counts.onlineDevices}
+              <span className="text-xs font-normal text-mist-500"> / {data.operational.counts.devices} online</span>
+            </p>
+            <p className="mt-0.5 text-[11px] text-mist-500">
+              {data.operational.counts.openAlerts} open alert(s) - {data.operational.agentVersions.map((entry) => `${entry.version} (${entry.count})`).join(", ") || "no agents"}
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">In-flight work</p>
+            <p className="mt-1.5 font-mono text-[11px] leading-relaxed text-mist-300">
+              jobs {data.operational.counts.activeJobs} - patches {data.operational.counts.activePatchOperations} - uninstalls {data.operational.counts.activeSoftwareUninstalls}
+            </p>
+            <p className="mt-1 font-mono text-[11px] text-mist-300">
+              approvals {data.operational.counts.pendingApprovals} - remote {data.operational.counts.activeRemoteSessions} - schedules {data.operational.counts.enabledReportSchedules}
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Health endpoint</p>
+            <p className="mt-1.5 font-mono text-[11px] text-mist-300">GET /api/health</p>
+            <p className="mt-1 text-[11px] leading-relaxed text-mist-500">
+              Uptime checks return 200 when D1 responds and 503 otherwise.
+            </p>
+          </div>
+        </div>
+        {data.operational.issues.length > 0 && (
+          <div className="border-t border-amber-400/20 bg-amber-400/[0.05] px-4 py-3 text-[11.5px] leading-relaxed text-amber-100">
+            {data.operational.issues.join(" ")}
+          </div>
+        )}
+        <div className="overflow-x-auto border-t border-white/[0.06]">
+          <table className="w-full min-w-[760px] text-left text-[11px]">
+            <thead className="bg-white/[0.02] text-[10px] uppercase tracking-[0.12em] text-mist-500">
+              <tr>
+                <th className="px-4 py-2 font-semibold">Background tick</th>
+                <th className="px-4 py-2 font-semibold">Status</th>
+                <th className="px-4 py-2 font-semibold">Finished</th>
+                <th className="px-4 py-2 text-right font-semibold">Duration</th>
+                <th className="px-4 py-2 font-semibold">Last error</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.operational.ticks.map((tick) => (
+                <tr key={tick.name} className="border-t border-white/[0.04]">
+                  <td className="px-4 py-2 font-mono text-mist-200">{tick.name}</td>
+                  <td className="px-4 py-2">
+                    <span className={`badge ${tick.status === "ok" && !tick.stale ? "badge-ok" : tick.status === "error" ? "badge-fail" : "badge-warn"}`}>
+                      {tick.stale ? "stale" : tick.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2 text-mist-400" suppressHydrationWarning>
+                    {tick.lastFinishedAt ? formatDateTime(tick.lastFinishedAt) : "-"}
+                  </td>
+                  <td className="px-4 py-2 text-right font-mono text-mist-400">
+                    {tick.lastDurationMs !== null ? `${tick.lastDurationMs} ms` : "-"}
+                  </td>
+                  <td className="max-w-[360px] truncate px-4 py-2 text-red-200" title={tick.lastError ?? undefined}>
+                    {tick.lastError ?? "-"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="min-w-0 space-y-4">

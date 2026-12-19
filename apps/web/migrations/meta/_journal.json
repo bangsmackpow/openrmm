@@ -127,6 +127,13 @@
       "when": 1797693821465,
       "tag": "0017_chief_daredevil",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797703023945,
+      "tag": "0018_deep_wallow",
+      "breakpoints": true
     }
   ]
 }
