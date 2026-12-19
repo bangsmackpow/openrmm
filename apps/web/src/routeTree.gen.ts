@@ -27,6 +27,7 @@ import { Route as AppSecurityRouteImport } from './routes/_app/security'
 import { Route as AppSitesRouteImport } from './routes/_app/sites'
 import { Route as AppSoftwareRouteImport } from './routes/_app/software'
 import { Route as AppTeamRouteImport } from './routes/_app/team'
+import { Route as AppVulnerabilitiesRouteImport } from './routes/_app/vulnerabilities'
 import { Route as AppDevicesIndexRouteImport } from './routes/_app/devices.index'
 import { Route as AppDevicesDeviceIdRouteImport } from './routes/_app/devices.$deviceId'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -120,6 +121,11 @@ const AppTeamRoute = AppTeamRouteImport.update({
   path: '/team',
   getParentRoute: () => AppRoute,
 } as any)
+const AppVulnerabilitiesRoute = AppVulnerabilitiesRouteImport.update({
+  id: '/vulnerabilities',
+  path: '/vulnerabilities',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppDevicesIndexRoute = AppDevicesIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -154,6 +160,7 @@ export interface FileRoutesByFullPath {
   '/sites': typeof AppSitesRoute
   '/software': typeof AppSoftwareRoute
   '/team': typeof AppTeamRoute
+  '/vulnerabilities': typeof AppVulnerabilitiesRoute
   '/devices/$deviceId': typeof AppDevicesDeviceIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/devices/': typeof AppDevicesIndexRoute
@@ -174,6 +181,7 @@ export interface FileRoutesByTo {
   '/sites': typeof AppSitesRoute
   '/software': typeof AppSoftwareRoute
   '/team': typeof AppTeamRoute
+  '/vulnerabilities': typeof AppVulnerabilitiesRoute
   '/': typeof AppIndexRoute
   '/devices/$deviceId': typeof AppDevicesDeviceIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -198,6 +206,7 @@ export interface FileRoutesById {
   '/_app/sites': typeof AppSitesRoute
   '/_app/software': typeof AppSoftwareRoute
   '/_app/team': typeof AppTeamRoute
+  '/_app/vulnerabilities': typeof AppVulnerabilitiesRoute
   '/_app/': typeof AppIndexRoute
   '/_app/devices/$deviceId': typeof AppDevicesDeviceIdRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
@@ -223,6 +232,7 @@ export interface FileRouteTypes {
     | '/sites'
     | '/software'
     | '/team'
+    | '/vulnerabilities'
     | '/devices/$deviceId'
     | '/api/auth/$'
     | '/devices/'
@@ -243,6 +253,7 @@ export interface FileRouteTypes {
     | '/sites'
     | '/software'
     | '/team'
+    | '/vulnerabilities'
     | '/'
     | '/devices/$deviceId'
     | '/api/auth/$'
@@ -266,6 +277,7 @@ export interface FileRouteTypes {
     | '/_app/sites'
     | '/_app/software'
     | '/_app/team'
+    | '/_app/vulnerabilities'
     | '/_app/'
     | '/_app/devices/$deviceId'
     | '/api/auth/$'
@@ -410,6 +422,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppTeamRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/vulnerabilities': {
+      id: '/_app/vulnerabilities'
+      path: '/vulnerabilities'
+      fullPath: '/vulnerabilities'
+      preLoaderRoute: typeof AppVulnerabilitiesRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/devices/': {
       id: '/_app/devices/'
       path: '/'
@@ -460,6 +479,7 @@ interface AppRouteChildren {
   AppSitesRoute: typeof AppSitesRoute
   AppSoftwareRoute: typeof AppSoftwareRoute
   AppTeamRoute: typeof AppTeamRoute
+  AppVulnerabilitiesRoute: typeof AppVulnerabilitiesRoute
   AppIndexRoute: typeof AppIndexRoute
 }
 
@@ -475,6 +495,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppSitesRoute: AppSitesRoute,
   AppSoftwareRoute: AppSoftwareRoute,
   AppTeamRoute: AppTeamRoute,
+  AppVulnerabilitiesRoute: AppVulnerabilitiesRoute,
   AppIndexRoute: AppIndexRoute,
 }
 

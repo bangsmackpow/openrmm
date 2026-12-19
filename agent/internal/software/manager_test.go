@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"builtnetwork.com/rmm/agent/internal/apps"
-	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/apps"
+	"builtnetworks.com/rmm/agent/internal/protocol"
 )
 
 func TestCompareVersions(t *testing.T) {

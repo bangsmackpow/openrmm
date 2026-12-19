@@ -99,6 +99,53 @@ export const softwareStatusMessageSchema = z.object({
 });
 export type SoftwareStatusMessage = z.infer<typeof softwareStatusMessageSchema>;
 
+/** Full installed-software inventory and uninstall operations (agent 0.12.0+). */
+export const softwareRegistryScopeSchema = z.enum(["hklm64", "hklm32"]);
+export type SoftwareRegistryScope = z.infer<typeof softwareRegistryScopeSchema>;
+
+export const softwareInventoryItemSchema = z.object({
+  registryScope: softwareRegistryScopeSchema,
+  registryKey: z.string().min(1).max(512),
+  displayName: z.string().min(1).max(300),
+  displayVersion: z.string().max(120).optional(),
+  publisher: z.string().max(300).optional(),
+  installDate: z.string().max(32).optional(),
+  estimatedSizeKb: z.number().int().nonnegative().optional(),
+  installLocation: z.string().max(1000).optional(),
+});
+export type SoftwareInventoryItem = z.infer<typeof softwareInventoryItemSchema>;
+
+export const softwareInventoryUploadSchema = z.object({
+  scannedAt: z.string().min(1),
+  source: z.enum(["scheduled", "manual", "post_uninstall"]).default("scheduled"),
+  ok: z.boolean(),
+  error: z.string().max(2000).optional(),
+  items: z.array(softwareInventoryItemSchema).max(1500).default([]),
+});
+export type SoftwareInventoryUpload = z.infer<typeof softwareInventoryUploadSchema>;
+
+export const softwareInventoryScanMessageSchema = z.object({ type: z.literal("software_inventory_scan") });
+export type SoftwareInventoryScanMessage = z.infer<typeof softwareInventoryScanMessageSchema>;
+
+export const softwareUninstallMessageSchema = z.object({
+  type: z.literal("software_uninstall"),
+  operationId: z.string().min(1).max(128),
+  registryScope: softwareRegistryScopeSchema,
+  registryKey: z.string().min(1).max(512),
+});
+export type SoftwareUninstallMessage = z.infer<typeof softwareUninstallMessageSchema>;
+
+export const softwareUninstallStatusMessageSchema = z.object({
+  type: z.literal("software_uninstall_status"),
+  operationId: z.string().min(1).max(128),
+  status: z.enum(["running", "succeeded", "failed", "verification_failed"]),
+  stage: z.string().max(200).default(""),
+  message: z.string().max(1000).optional(),
+  removed: z.boolean().optional(),
+  rebootRequired: z.boolean().optional(),
+});
+export type SoftwareUninstallStatusMessage = z.infer<typeof softwareUninstallStatusMessageSchema>;
+
 /** Monitoring thresholds and collection settings pushed from the server. */
 export const monitoringPolicySchema = z.object({
   revision: z.number().int().positive(),
@@ -353,6 +400,8 @@ export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   patchCancelMessageSchema,
   patchRebootMessageSchema,
   patchRebootCancelMessageSchema,
+  softwareInventoryScanMessageSchema,
+  softwareUninstallMessageSchema,
 ]);
 export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
 
@@ -412,6 +461,7 @@ export const agentToServerMessageSchema = z.discriminatedUnion("type", [
   agentOutputMessageSchema,
   agentExitMessageSchema,
   softwareStatusMessageSchema,
+  softwareUninstallStatusMessageSchema,
   remoteSessionStatusMessageSchema,
   terminalOpenedMessageSchema,
   terminalOutputMessageSchema,
@@ -478,6 +528,8 @@ export const gatewayEventSchema = z.discriminatedUnion("type", [
     at: z.string(),
   }),
   z.object({ type: z.literal("software.update"), software: softwareViewSchema }),
+  z.object({ type: z.literal("software.inventory"), deviceId: z.string() }),
+  z.object({ type: z.literal("software.uninstall"), operationId: z.string(), deviceId: z.string() }),
   z.object({ type: z.literal("patch.status"), deviceId: z.string() }),
   z.object({ type: z.literal("patch.operation"), operationId: z.string(), deviceId: z.string() }),
 ]);

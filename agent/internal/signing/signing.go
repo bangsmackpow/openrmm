@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/protocol"
 )
 
 // PublicKeyBase64 is the raw 32-byte Ed25519 public key (base64).

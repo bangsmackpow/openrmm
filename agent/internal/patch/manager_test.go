@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"builtnetwork.com/rmm/agent/internal/protocol"
-	"builtnetwork.com/rmm/agent/internal/state"
+	"builtnetworks.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/state"
 )
 
 type uploadRecorder struct {

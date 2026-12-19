@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"builtnetwork.com/rmm/agent/internal/protocol"
-	"builtnetwork.com/rmm/agent/internal/winenv"
+	"builtnetworks.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/winenv"
 )
 
 const (

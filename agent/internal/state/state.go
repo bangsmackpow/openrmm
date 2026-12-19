@@ -139,7 +139,7 @@ func Load(dir string) (Identity, error) {
 func NormalizeServerURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", errors.New("server URL is required (for example https://rmm.builtnetwork.com)")
+		return "", errors.New("server URL is required (for example https://rmm.builtnetworks.com)")
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {

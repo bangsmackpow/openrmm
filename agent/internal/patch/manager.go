@@ -24,10 +24,10 @@ import (
 	"sync"
 	"time"
 
-	"builtnetwork.com/rmm/agent/internal/executor"
-	"builtnetwork.com/rmm/agent/internal/protocol"
-	"builtnetwork.com/rmm/agent/internal/state"
-	"builtnetwork.com/rmm/agent/internal/winenv"
+	"builtnetworks.com/rmm/agent/internal/executor"
+	"builtnetworks.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/state"
+	"builtnetworks.com/rmm/agent/internal/winenv"
 )
 
 //go:embed scripts/scan.ps1

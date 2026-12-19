@@ -290,6 +290,9 @@ const moveSchema = z.object({
 const DEVICE_TENANT_TABLES_WITH_DEVICE_ID = [
   "jobs",
   "device_software",
+  "device_software_inventory",
+  "device_software_scans",
+  "software_uninstall_operations",
   "device_health",
   "metric_rollups",
   "metric_samples",
@@ -299,6 +302,8 @@ const DEVICE_TENANT_TABLES_WITH_DEVICE_ID = [
   "remote_sessions",
   "device_patch_status",
   "patch_operations",
+  "device_vulnerability_status",
+  "device_vulnerabilities",
 ] as const;
 
 function placeholders(count: number): string {

@@ -188,7 +188,7 @@ function LoginPage() {
             </li>
           </ul>
         </div>
-        <p className="text-xs text-mist-500">BuiltNetwork RMM · builtnetwork.com</p>
+        <p className="text-xs text-mist-500">BuiltNetwork RMM · builtnetworks.com</p>
       </section>
 
       <section className="flex items-center justify-center px-5 py-12 sm:px-10">
@@ -267,7 +267,7 @@ function LoginPage() {
                         value={email}
                         onChange={(event) => setEmail(event.target.value)}
                         className="input pl-10"
-                        placeholder="you@builtnetwork.com"
+                        placeholder="you@builtnetworks.com"
                       />
                     </div>
                   </div>

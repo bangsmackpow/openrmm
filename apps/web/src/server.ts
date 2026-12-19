@@ -11,12 +11,14 @@ import { runPatchPolicyTick } from "#/server/patches/policy-tick";
 import { runPatchTick } from "#/server/patches/tick";
 import { runRetentionCleanup } from "#/server/security/retention";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
+import { runSoftwareTick } from "#/server/software/tick";
+import { runVulnerabilityTick } from "#/server/vulnerabilities/assess";
 export { Gateway } from "#/server/gateway/do";
 export { RemoteSession } from "#/server/gateway/remote-session";
 
 const CATALOG_CRON = "23 */6 * * *";
 /** Older online agents (>=0.10.0, which support `rmm-agent update`) are nudged by cron. */
-const MIN_AGENT_VERSION = "0.11.0";
+const MIN_AGENT_VERSION = "0.12.0";
 
 function websocketOriginOf(value: string | undefined): string {
   const raw = (value ?? "").trim();
@@ -122,6 +124,24 @@ export default {
             console.error("software catalog sync failed", error);
           }),
       );
+      ctx.waitUntil(
+        runVulnerabilityTick(env, { force: false })
+          .then((result) => {
+            console.log(
+              "vulnerability sync",
+              JSON.stringify({
+                releaseNumber: result.releaseNumber,
+                advisoryCount: result.advisoryCount,
+                evaluatedDevices: result.evaluatedDevices,
+                findingsWritten: result.findingsWritten,
+                errors: result.errors,
+              }),
+            );
+          })
+          .catch((error) => {
+            console.error("vulnerability sync failed", error);
+          }),
+      );
       return;
     }
     ctx.waitUntil(
@@ -163,6 +183,15 @@ export default {
         })
         .catch((error) => {
           console.error("patch policy tick failed", error);
+        }),
+    );
+    ctx.waitUntil(
+      runSoftwareTick(env)
+        .then((result) => {
+          if (result.markedInterrupted > 0) console.log("software tick", JSON.stringify(result));
+        })
+        .catch((error) => {
+          console.error("software tick failed", error);
         }),
     );
     const scheduledMs = Number.isFinite(controller.scheduledTime) ? controller.scheduledTime : Date.now();

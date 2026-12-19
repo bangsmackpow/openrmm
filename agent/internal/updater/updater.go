@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"builtnetwork.com/rmm/agent/internal/signing"
+	"builtnetworks.com/rmm/agent/internal/signing"
 )
 
 const (

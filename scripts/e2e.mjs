@@ -678,7 +678,7 @@ async function main() {
     agentProcess = spawn(AGENT_BIN, ["run", "--server", BASE, "--state-dir", stateDir], {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
-      env: { ...process.env, RMM_PATCH_TEST: "1" },
+      env: { ...process.env, RMM_PATCH_TEST: "1", RMM_SOFTWARE_TEST: "1" },
     });
     agentProcess.stdout.on("data", (chunk) => agentLogs.push(String(chunk)));
     agentProcess.stderr.on("data", (chunk) => agentLogs.push(String(chunk)));
@@ -1006,6 +1006,54 @@ async function main() {
     });
     console.log("   Windows patch scan, manual install, scheduled install, cancel, restart countdown, and device card all worked.");
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-patches.png"), fullPage: true });
+
+    console.log("13b. Checking full software inventory and verified typed-confirmation uninstall");
+    const inventoryPanel = page.getByTestId("device-software-inventory");
+    await inventoryPanel.waitFor({ timeout: 20_000 });
+    const inventoryRows = inventoryPanel.locator("tbody tr");
+    await waitUntil(
+      async () => (await inventoryRows.filter({ hasText: "OpenRMM Test App" }).count()) > 0,
+      {
+        timeout: 30_000,
+        label: "agent software inventory (test-mode apps) to appear",
+      },
+    );
+    assert.ok(
+      (await inventoryRows.filter({ hasText: "OpenRMM Legacy Helper" }).count()) > 0,
+      "expected second fake inventory app",
+    );
+    await page.getByTestId("inventory-scan-now").click();
+    await waitUntil(async () => (await inventoryPanel.innerText()).includes("Inventory scan requested."), {
+      timeout: 15_000,
+      label: "manual software inventory scan request notice",
+    });
+    await inventoryPanel.getByRole("button", { name: "Uninstall OpenRMM Test App" }).click();
+    const uninstallDialog = page.getByTestId("uninstall-dialog");
+    await uninstallDialog.waitFor({ timeout: 10_000 });
+    const uninstallInput = page.getByTestId("uninstall-confirm-input");
+    await uninstallInput.fill("NOT-THE-COMPUTER-NAME");
+    assert.equal(await page.getByTestId("uninstall-confirm-button").isDisabled(), true, "wrong confirmation name must keep confirm disabled");
+    await uninstallInput.fill(deviceName);
+    assert.equal(await page.getByTestId("uninstall-confirm-button").isDisabled(), false, "exact computer name must enable confirm");
+    await page.getByTestId("uninstall-confirm-button").click();
+    await waitUntil(async () => (await page.getByTestId("uninstall-dialog").count()) === 0, {
+      timeout: 15_000,
+      label: "uninstall dialog to close after dispatch",
+    });
+    await waitUntil(async () => (await inventoryPanel.innerText()).includes("Verified removed"), {
+      timeout: 30_000,
+      label: "verified software uninstall operation status",
+    });
+    await waitUntil(async () => (await inventoryRows.filter({ hasText: "OpenRMM Test App" }).count()) === 0, {
+      timeout: 30_000,
+      label: "uninstalled application to disappear from inventory",
+    });
+    assert.ok(
+      (await inventoryRows.filter({ hasText: "OpenRMM Legacy Helper" }).count()) > 0,
+      "other installed app should remain",
+    );
+    await page.screenshot({ path: path.join(ARTIFACTS, "e2e-software-inventory.png"), fullPage: true });
+    console.log("   Inventory scan, searchable app list, typed confirmation, verified uninstall, and post-uninstall rescan all worked.");
 
     console.log("14. Checking on-demand remote VNC session and relay");
     await page.getByRole("link", { name: "Devices", exact: true }).first().click();

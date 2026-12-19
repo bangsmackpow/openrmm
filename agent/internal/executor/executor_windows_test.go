@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/protocol"
 )
 
 func requireWindowsPowerShell(t *testing.T) {

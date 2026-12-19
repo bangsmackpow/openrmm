@@ -494,3 +494,184 @@ export const auditEvents = sqliteTable(
   },
   (table) => [index("audit_tenant_created_idx").on(table.tenantId, table.createdAt)],
 );
+
+/** Full installed-software inventory per device, refreshed from agent registry scans. */
+export const deviceSoftwareInventory = sqliteTable(
+  "device_software_inventory",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    registryScope: text("registry_scope").notNull(),
+    registryKey: text("registry_key").notNull(),
+    displayName: text("display_name").notNull(),
+    displayVersion: text("display_version"),
+    publisher: text("publisher"),
+    installDate: text("install_date"),
+    estimatedSizeKb: integer("estimated_size_kb"),
+    installLocation: text("install_location"),
+    firstSeenAt: text("first_seen_at").notNull(),
+    lastSeenAt: text("last_seen_at").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("device_software_inventory_device_key_uq").on(
+      table.deviceId,
+      table.registryScope,
+      table.registryKey,
+    ),
+    index("device_software_inventory_tenant_idx").on(table.tenantId),
+    index("device_software_inventory_device_name_idx").on(table.deviceId, table.displayName),
+  ],
+);
+
+/** Latest inventory scan state per device (one row, overwritten on each upload). */
+export const deviceSoftwareScans = sqliteTable(
+  "device_software_scans",
+  {
+    deviceId: text("device_id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    state: text("state").notNull().default("ok"),
+    error: text("error"),
+    source: text("source").notNull().default("scheduled"),
+    scannedAt: text("scanned_at"),
+    uploadedAt: text("uploaded_at"),
+    itemCount: integer("item_count").notNull().default(0),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("device_software_scans_tenant_idx").on(table.tenantId)],
+);
+
+/** Requested uninstall operations and their agent-reported verification status. */
+export const softwareUninstallOperations = sqliteTable(
+  "software_uninstall_operations",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    inventoryId: text("inventory_id").notNull(),
+    registryScope: text("registry_scope").notNull(),
+    registryKey: text("registry_key").notNull(),
+    displayName: text("display_name").notNull(),
+    displayVersion: text("display_version"),
+    publisher: text("publisher"),
+    requestedBy: text("requested_by"),
+    status: text("status").notNull().default("queued"),
+    stage: text("stage"),
+    message: text("message"),
+    removed: integer("removed").notNull().default(0),
+    rebootRequired: integer("reboot_required").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    dispatchedAt: text("dispatched_at"),
+    startedAt: text("started_at"),
+    completedAt: text("completed_at"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("software_uninstall_ops_tenant_created_idx").on(table.tenantId, table.createdAt),
+    index("software_uninstall_ops_device_created_idx").on(table.deviceId, table.createdAt),
+    index("software_uninstall_ops_status_idx").on(table.status),
+  ],
+);
+
+/** Microsoft Security Update Guide sync checkpoints (release advisories + per-product affected data). */
+export const vulnSyncState = sqliteTable("vuln_sync_state", {
+  scope: text("scope").primaryKey(),
+  syncedAt: text("synced_at").notNull(),
+  detailsJson: text("details_json"),
+});
+
+/** CVE advisory metadata from the latest Microsoft Security Update Guide release. */
+export const vulnAdvisories = sqliteTable(
+  "vuln_advisories",
+  {
+    releaseNumber: text("release_number").notNull(),
+    cveNumber: text("cve_number").notNull(),
+    title: text("title").notNull(),
+    description: text("description"),
+    severity: text("severity"),
+    baseScore: real("base_score"),
+    impact: text("impact"),
+    exploited: text("exploited"),
+    publiclyDisclosed: text("publicly_disclosed"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.releaseNumber, table.cveNumber] }),
+    index("vuln_advisories_release_idx").on(table.releaseNumber),
+  ],
+);
+
+/** Per-product CVE fixed builds and remediation KBs for supported Windows versions. */
+export const vulnAffectedProducts = sqliteTable(
+  "vuln_affected_products",
+  {
+    id: text("id").primaryKey(),
+    releaseNumber: text("release_number").notNull(),
+    productName: text("product_name").notNull(),
+    cveNumber: text("cve_number").notNull(),
+    architecture: text("architecture"),
+    baseProductVersion: text("base_product_version"),
+    severity: text("severity"),
+    kbArticlesJson: text("kb_articles_json").notNull().default("[]"),
+    syncedAt: text("synced_at").notNull(),
+  },
+  (table) => [
+    index("vuln_affected_release_product_idx").on(table.releaseNumber, table.productName),
+    index("vuln_affected_cve_idx").on(table.cveNumber),
+  ],
+);
+
+/** Per-device assessment status (assessed / unsupported OS / missing scan / pending sync). */
+export const deviceVulnerabilityStatus = sqliteTable(
+  "device_vulnerability_status",
+  {
+    deviceId: text("device_id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    releaseNumber: text("release_number"),
+    productName: text("product_name"),
+    installedBuild: text("installed_build"),
+    status: text("status").notNull().default("pending_sync"),
+    openCount: integer("open_count").notNull().default(0),
+    criticalCount: integer("critical_count").notNull().default(0),
+    importantCount: integer("important_count").notNull().default(0),
+    evaluatedAt: text("evaluated_at"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("device_vulnerability_status_tenant_idx").on(table.tenantId)],
+);
+
+/** Open/resolved CVE findings per device from the latest assessment. */
+export const deviceVulnerabilities = sqliteTable(
+  "device_vulnerabilities",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    cveNumber: text("cve_number").notNull(),
+    title: text("title").notNull(),
+    description: text("description"),
+    severity: text("severity"),
+    baseScore: real("base_score"),
+    impact: text("impact"),
+    exploited: text("exploited"),
+    publiclyDisclosed: text("publicly_disclosed"),
+    releaseNumber: text("release_number").notNull(),
+    productName: text("product_name"),
+    installedBuild: text("installed_build"),
+    fixedBuild: text("fixed_build"),
+    kbArticlesJson: text("kb_articles_json").notNull().default("[]"),
+    status: text("status").notNull().default("open"),
+    detectedAt: text("detected_at").notNull(),
+    resolvedAt: text("resolved_at"),
+    lastEvaluatedAt: text("last_evaluated_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("device_vulnerabilities_device_cve_uq").on(table.deviceId, table.cveNumber),
+    index("device_vulnerabilities_tenant_status_idx").on(table.tenantId, table.status),
+    index("device_vulnerabilities_device_idx").on(table.deviceId),
+    index("device_vulnerabilities_severity_idx").on(table.severity),
+  ],
+);

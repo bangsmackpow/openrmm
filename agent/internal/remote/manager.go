@@ -22,9 +22,9 @@ import (
 	"sync"
 	"time"
 
-	"builtnetwork.com/rmm/agent/internal/protocol"
-	"builtnetwork.com/rmm/agent/internal/signing"
-	"builtnetwork.com/rmm/agent/internal/state"
+	"builtnetworks.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/signing"
+	"builtnetworks.com/rmm/agent/internal/state"
 )
 
 const sasEventName = `Global\OpenRMM-GoVNC-SAS`

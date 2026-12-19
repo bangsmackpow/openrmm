@@ -13,6 +13,7 @@ import {
   type RemoteSessionStatusMessage,
   type SoftwareApp,
   type SoftwareStatusMessage,
+  type SoftwareUninstallStatusMessage,
   type SoftwareView,
   type TerminalExitMessage,
   type TerminalOpenedMessage,
@@ -83,6 +84,21 @@ interface DeviceSoftwareJoinedRow extends DeviceSoftwareRow {
   release_version: string;
   download_url: string;
   sha256: string | null;
+}
+
+interface SoftwareUninstallOperationRow {
+  id: string;
+  tenant_id: string;
+  device_id: string;
+  inventory_id: string;
+  registry_scope: string;
+  registry_key: string;
+  display_name: string;
+  status: string;
+  stage: string | null;
+  message: string | null;
+  removed: number;
+  reboot_required: number;
 }
 
 function rowToSoftwareView(row: DeviceSoftwareRow): SoftwareView {
@@ -894,6 +910,84 @@ export class Gateway extends DurableObject<Env> {
     return { pushed };
   }
 
+  /** RPC: ask a connected agent to rescan its installed-software inventory. */
+  async requestSoftwareInventoryScan(
+    tenantId: string,
+    deviceId: string,
+  ): Promise<{ delivered: boolean; reason?: string }> {
+    const target = this.findAgentSocket(deviceId, tenantId);
+    if (!target) return { delivered: false, reason: "Device is offline; software inventory scan requires a live agent connection." };
+    try {
+      target.send(JSON.stringify({ type: "software_inventory_scan" }));
+      return { delivered: true };
+    } catch {
+      return { delivered: false, reason: "Agent connection closed before the software inventory scan request could be sent." };
+    }
+  }
+
+  /** RPC: notify console sockets that a device's software inventory changed. */
+  async broadcastSoftwareInventory(tenantId: string, deviceId: string): Promise<void> {
+    this.broadcast(tenantId, { type: "software.inventory", deviceId });
+  }
+
+  /** RPC: notify console sockets that a software uninstall operation changed. */
+  async broadcastSoftwareUninstall(tenantId: string, deviceId: string, operationId: string): Promise<void> {
+    this.broadcast(tenantId, { type: "software.uninstall", operationId, deviceId });
+  }
+
+  /** RPC: push a queued software uninstall operation to the device agent. */
+  async dispatchSoftwareUninstall(
+    tenantId: string,
+    operationId: string,
+  ): Promise<{ delivered: boolean; reason?: string }> {
+    const row = await this.env.DB.prepare(
+      "SELECT * FROM software_uninstall_operations WHERE id = ? AND tenant_id = ?",
+    )
+      .bind(operationId, tenantId)
+      .first<SoftwareUninstallOperationRow>();
+    if (!row) return { delivered: false, reason: "Software uninstall operation not found." };
+    if (row.status !== "queued") return { delivered: false, reason: "Software uninstall operation is already dispatched or finished." };
+
+    const target = this.findAgentSocket(row.device_id, tenantId);
+    if (!target) return { delivered: false, reason: "Device is offline; software uninstall requires a live agent connection." };
+
+    const now = isoNow();
+    const claimed = await this.env.DB.prepare(
+      `UPDATE software_uninstall_operations
+          SET status = 'dispatched', dispatched_at = COALESCE(dispatched_at, ?), updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND status = 'queued'`,
+    )
+      .bind(now, now, row.id, tenantId)
+      .run();
+    if ((claimed.meta.changes ?? 0) === 0) {
+      return { delivered: false, reason: "Software uninstall operation is already dispatched or finished." };
+    }
+
+    try {
+      target.send(
+        JSON.stringify({
+          type: "software_uninstall",
+          operationId: row.id,
+          registryScope: row.registry_scope,
+          registryKey: row.registry_key,
+        }),
+      );
+    } catch {
+      await this.env.DB.prepare(
+        `UPDATE software_uninstall_operations
+            SET status = 'failed', message = ?, completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND status = 'dispatched'`,
+      )
+        .bind("Agent connection closed before the software uninstall request could be sent.", now, now, row.id, tenantId)
+        .run();
+      this.broadcast(tenantId, { type: "software.uninstall", operationId: row.id, deviceId: row.device_id });
+      return { delivered: false, reason: "Agent connection closed before the software uninstall request could be sent." };
+    }
+
+    this.broadcast(tenantId, { type: "software.uninstall", operationId: row.id, deviceId: row.device_id });
+    return { delivered: true };
+  }
+
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = this.attachment(ws);
     if (!att) return;
@@ -925,6 +1019,10 @@ export class Gateway extends DurableObject<Env> {
     }
     if (msg.type === "software_status") {
       await this.handleSoftwareStatus(att, msg);
+      return;
+    }
+    if (msg.type === "software_uninstall_status") {
+      await this.handleSoftwareUninstallStatus(att, msg);
       return;
     }
     if (msg.type === "remote_session_status") {
@@ -994,6 +1092,27 @@ export class Gateway extends DurableObject<Env> {
     await this.env.DB.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ? AND tenant_id = ?")
       .bind(now, att.deviceId, att.tenantId)
       .run();
+
+    try {
+      const interrupted = await this.env.DB.prepare(
+        `UPDATE software_uninstall_operations
+            SET status = 'interrupted', message = ?, completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE tenant_id = ? AND device_id = ? AND status IN ('queued', 'dispatched', 'running')
+          RETURNING id`,
+      )
+        .bind("Agent disconnected before reporting software uninstall completion.", now, now, att.tenantId, att.deviceId)
+        .all<{ id: string }>();
+      for (const operation of interrupted.results ?? []) {
+        this.broadcast(att.tenantId, {
+          type: "software.uninstall",
+          operationId: operation.id,
+          deviceId: att.deviceId,
+        });
+      }
+    } catch (error) {
+      console.warn("Gateway: failed to interrupt software uninstall operations on disconnect", error);
+    }
+
     this.broadcast(att.tenantId, { type: "device.presence", deviceId: att.deviceId, online: false, at: now });
   }
 
@@ -1267,6 +1386,94 @@ export class Gateway extends DurableObject<Env> {
       .bind(att.tenantId, att.deviceId, msg.appId)
       .first<DeviceSoftwareRow>();
     if (fresh) this.broadcast(att.tenantId, { type: "software.update", software: rowToSoftwareView(fresh) });
+  }
+
+  private async handleSoftwareUninstallStatus(
+    att: AgentAttachment,
+    msg: SoftwareUninstallStatusMessage,
+  ): Promise<void> {
+    const row = await this.env.DB.prepare(
+      "SELECT * FROM software_uninstall_operations WHERE id = ? AND tenant_id = ?",
+    )
+      .bind(msg.operationId, att.tenantId)
+      .first<SoftwareUninstallOperationRow>();
+    if (!row || row.device_id !== att.deviceId) return;
+    if (row.status === "succeeded" || row.status === "failed" || row.status === "verification_failed" || row.status === "interrupted" || row.status === "cancelled") {
+      return;
+    }
+
+    const now = isoNow();
+    if (msg.status === "running") {
+      await this.env.DB.prepare(
+        `UPDATE software_uninstall_operations
+            SET status = 'running', stage = ?, message = ?, started_at = COALESCE(started_at, ?),
+                dispatched_at = COALESCE(dispatched_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND device_id = ?
+            AND status IN ('queued', 'dispatched', 'running')`,
+      )
+        .bind(msg.stage || row.stage, msg.message ?? row.message, now, now, now, row.id, row.tenant_id, row.device_id)
+        .run();
+      this.broadcast(att.tenantId, { type: "software.uninstall", operationId: row.id, deviceId: row.device_id });
+      return;
+    }
+
+    const terminalStatus = msg.status;
+    await this.env.DB.prepare(
+      `UPDATE software_uninstall_operations
+          SET status = ?, stage = ?, message = ?, removed = ?, reboot_required = ?,
+              started_at = COALESCE(started_at, ?), dispatched_at = COALESCE(dispatched_at, ?),
+              completed_at = COALESCE(completed_at, ?), updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND device_id = ?
+          AND status IN ('queued', 'dispatched', 'running')`,
+    )
+      .bind(
+        terminalStatus,
+        msg.stage || terminalStatus,
+        msg.message ?? null,
+        msg.removed ? 1 : 0,
+        msg.rebootRequired ? 1 : 0,
+        now,
+        now,
+        now,
+        now,
+        row.id,
+        row.tenant_id,
+        row.device_id,
+      )
+      .run();
+
+    this.broadcast(att.tenantId, { type: "software.uninstall", operationId: row.id, deviceId: row.device_id });
+    try {
+      await this.env.DB.prepare(
+        `INSERT INTO audit_events
+           (id, tenant_id, actor_user_id, action, target_type, target_id, metadata_json, created_at)
+         VALUES (?, ?, NULL, ?, 'software_uninstall_operation', ?, ?, ?)`,
+      )
+        .bind(
+          `aud_${crypto.randomUUID()}`,
+          att.tenantId,
+          terminalStatus === "succeeded" ? "software.uninstall_succeeded" : "software.uninstall_failed",
+          row.id,
+          await sealText(
+            this.env,
+            JSON.stringify({
+              operationId: row.id,
+              deviceId: row.device_id,
+              inventoryId: row.inventory_id,
+              displayName: row.display_name,
+              status: terminalStatus,
+              stage: msg.stage || terminalStatus,
+              removed: Boolean(msg.removed),
+              rebootRequired: Boolean(msg.rebootRequired),
+              message: msg.message ?? null,
+            }),
+          ),
+          now,
+        )
+        .run();
+    } catch (error) {
+      console.warn("Gateway: failed to audit software uninstall completion", error);
+    }
   }
 
   private async handleAck(row: JobRow, phase: "received" | "started", at: string, engine?: string): Promise<void> {

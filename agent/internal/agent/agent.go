@@ -16,18 +16,19 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"builtnetwork.com/rmm/agent/internal/executor"
-	"builtnetwork.com/rmm/agent/internal/patch"
-	"builtnetwork.com/rmm/agent/internal/protocol"
-	"builtnetwork.com/rmm/agent/internal/remote"
-	"builtnetwork.com/rmm/agent/internal/signing"
-	"builtnetwork.com/rmm/agent/internal/software"
-	"builtnetwork.com/rmm/agent/internal/state"
-	"builtnetwork.com/rmm/agent/internal/telemetry"
-	"builtnetwork.com/rmm/agent/internal/terminal"
+	"builtnetworks.com/rmm/agent/internal/executor"
+	"builtnetworks.com/rmm/agent/internal/patch"
+	"builtnetworks.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/remote"
+	"builtnetworks.com/rmm/agent/internal/signing"
+	"builtnetworks.com/rmm/agent/internal/software"
+	"builtnetworks.com/rmm/agent/internal/softwareinv"
+	"builtnetworks.com/rmm/agent/internal/state"
+	"builtnetworks.com/rmm/agent/internal/telemetry"
+	"builtnetworks.com/rmm/agent/internal/terminal"
 )
 
-const AgentVersion = "0.11.0"
+const AgentVersion = "0.12.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -57,11 +58,12 @@ type Client struct {
 	activeMu   sync.Mutex
 	activeJobs map[string]context.CancelFunc
 
-	software  *software.Manager
-	telemetry *telemetry.Sender
-	remote    *remote.Manager
-	terminal  *terminal.Manager
-	patch     *patch.Manager
+	software    *software.Manager
+	softwareInv *softwareinv.Manager
+	telemetry   *telemetry.Sender
+	remote      *remote.Manager
+	terminal    *terminal.Manager
+	patch       *patch.Manager
 }
 
 func NewClient(identity state.Identity, stateDir string, serviceMode bool, logger *slog.Logger) *Client {
@@ -82,6 +84,13 @@ func NewClient(identity state.Identity, stateDir string, serviceMode bool, logge
 		client.executor.ConfigureAgentContext("", stateDir, serviceMode)
 	}
 	client.software = software.New(client.send, logger.With("component", "software"))
+	client.softwareInv = softwareinv.New(
+		identity,
+		logger.With("component", "software-inventory"),
+		func(msg protocol.SoftwareUninstallStatusMessage) {
+			client.send(msg, msg.Status != "running")
+		},
+	)
 	client.telemetry = telemetry.New(identity, logger.With("component", "telemetry"))
 	client.remote = remote.New(identity, stateDir, serviceMode, logger.With("component", "remote"),
 		func(status, sessionID, message, fingerprint string) {
@@ -129,6 +138,7 @@ func NewClient(identity state.Identity, stateDir string, serviceMode bool, logge
 
 func (c *Client) Run(ctx context.Context) error {
 	go c.software.Run(ctx)
+	go c.softwareInv.Run(ctx)
 	go c.telemetry.Run(ctx)
 	go c.patch.Run(ctx)
 	backoff := 250 * time.Millisecond
@@ -273,6 +283,15 @@ func (c *Client) runConnection(ctx context.Context) error {
 				continue
 			}
 			c.software.SetDesired(msg.Apps)
+		case "software_inventory_scan":
+			c.softwareInv.RequestScan("manual")
+		case "software_uninstall":
+			var msg protocol.SoftwareUninstallMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed software uninstall request", "error", err)
+				continue
+			}
+			c.softwareInv.Uninstall(msg)
 		case "monitoring_policy":
 			var msg protocol.MonitoringPolicyMessage
 			if err := json.Unmarshal(data, &msg); err != nil {

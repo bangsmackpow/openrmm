@@ -1,4 +1,4 @@
-module builtnetwork.com/rmm/agent
+module builtnetworks.com/rmm/agent
 
 go 1.26.0
 

@@ -16,8 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"builtnetwork.com/rmm/agent/internal/executor"
-	"builtnetwork.com/rmm/agent/internal/winenv"
+	"builtnetworks.com/rmm/agent/internal/executor"
+	"builtnetworks.com/rmm/agent/internal/winenv"
 )
 
 type Hooks struct {

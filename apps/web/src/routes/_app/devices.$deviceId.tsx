@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Cpu,
+  Download,
   History,
   LoaderCircle,
   MapPin,
@@ -14,10 +15,12 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Server,
   Shield,
   StickyNote,
   Terminal,
+  Trash2,
   Wifi,
   WifiOff,
   X,
@@ -53,7 +56,14 @@ import {
   requestPatchScanFn,
   type DevicePatchData,
 } from "#/server/functions/patches";
-import { getSoftwarePageFn } from "#/server/functions/software";
+import { deploySoftwareFn, getSoftwarePageFn } from "#/server/functions/software";
+import {
+  getDeviceSoftwareInventoryFn,
+  requestSoftwareInventoryScanFn,
+  requestSoftwareUninstallFn,
+  type DeviceSoftwareInventoryData,
+  type DeviceSoftwareInventoryItemView,
+} from "#/server/functions/software-inventory";
 import { isPatchOperationActive } from "#/server/patches/shared";
 
 const SAMPLE_WINDOWS_SCRIPT = `Get-Process
@@ -71,13 +81,14 @@ export const Route = createFileRoute("/_app/devices/$deviceId")({
     return {};
   },
   loader: async ({ params }) => {
-    const [result, software, patch] = await Promise.all([
+    const [result, software, patch, inventory] = await Promise.all([
       getDeviceDetailFn({ data: { deviceId: params.deviceId } }),
       getSoftwarePageFn(),
       getDevicePatchFn({ data: { deviceId: params.deviceId } }),
+      getDeviceSoftwareInventoryFn({ data: { deviceId: params.deviceId } }),
     ]);
     if (!result) throw notFound();
-    return { ...result, software, patch };
+    return { ...result, software, patch, inventory };
   },
   component: DeviceDetailPage,
 });
@@ -111,6 +122,17 @@ function DeviceDetailPage() {
   const [notesSaving, setNotesSaving] = useState(false);
   const [orgNotice, setOrgNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [softwareData, setSoftwareData] = useState(initial.software);
+  const [inventoryData, setInventoryData] = useState<DeviceSoftwareInventoryData>(initial.inventory);
+  const [inventorySearch, setInventorySearch] = useState("");
+  const [inventoryScanning, setInventoryScanning] = useState(false);
+  const [inventoryNotice, setInventoryNotice] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
+  const [inventoryUpdatingAppId, setInventoryUpdatingAppId] = useState<string | null>(null);
+  const [uninstallDialog, setUninstallDialog] = useState<{
+    item: DeviceSoftwareInventoryItemView;
+    confirmName: string;
+    submitting: boolean;
+    error: string | null;
+  } | null>(null);
   const [patchData, setPatchData] = useState<DevicePatchData | null>(initial.patch);
   const [patchNotice, setPatchNotice] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
   const [patchScanning, setPatchScanning] = useState(false);
@@ -171,20 +193,31 @@ function DeviceDetailPage() {
     }
   }
 
+  async function refreshInventoryData() {
+    try {
+      const fresh = await getDeviceSoftwareInventoryFn({ data: { deviceId } });
+      setInventoryData(fresh);
+    } catch {
+      // Keep the last known inventory when a background refresh fails.
+    }
+  }
+
   async function refreshDetail(showSpinner = false) {
     if (showSpinner) {
       setRefreshing(true);
       setRefreshError(null);
     }
     try {
-      const [fresh, patchFresh] = await Promise.all([
+      const [fresh, patchFresh, inventoryFresh] = await Promise.all([
         getDeviceDetailFn({ data: { deviceId } }),
         getDevicePatchFn({ data: { deviceId } }),
+        getDeviceSoftwareInventoryFn({ data: { deviceId } }),
       ]);
       if (!fresh) return;
       setDevice(fresh.device);
       setSites(fresh.sites);
       setPatchData(patchFresh);
+      setInventoryData(inventoryFresh);
       setJobs((prev) => {
         const merged = new Map(prev.map((job) => [job.id, job]));
         for (const job of fresh.jobs) {
@@ -222,6 +255,11 @@ function DeviceDetailPage() {
       return;
     }
 
+    if ((event.type === "software.inventory" || event.type === "software.uninstall") && event.deviceId === deviceId) {
+      void refreshInventoryData();
+      return;
+    }
+
     if ((event.type === "patch.status" || event.type === "patch.operation") && event.deviceId === deviceId) {
       void refreshPatchData();
       return;
@@ -236,9 +274,10 @@ function DeviceDetailPage() {
 
   const { connected } = useGatewayEvents(handleGatewayEvent);
 
-  // Refresh the patch card on mount: router loader data can be cached from an earlier visit.
+  // Refresh the patch card and software inventory on mount: router loader data can be cached.
   useEffect(() => {
     void refreshPatchData();
+    void refreshInventoryData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deviceId]);
 
@@ -421,6 +460,71 @@ function DeviceDetailPage() {
     }
   }
 
+  async function handleInventoryScan() {
+    setInventoryScanning(true);
+    setInventoryNotice(null);
+    try {
+      await requestSoftwareInventoryScanFn({ data: { deviceId } });
+      setInventoryNotice({
+        tone: "ok",
+        text: "Inventory scan requested. Installed software will refresh when the endpoint finishes.",
+      });
+    } catch (cause) {
+      setInventoryNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setInventoryScanning(false);
+    }
+  }
+
+  async function handleInventoryUpdate(item: DeviceSoftwareInventoryItemView) {
+    if (!item.catalogAppId) return;
+    setInventoryUpdatingAppId(item.catalogAppId);
+    setInventoryNotice(null);
+    try {
+      const page = await deploySoftwareFn({ data: { appId: item.catalogAppId, deviceIds: [deviceId] } });
+      setSoftwareData(page);
+      setInventoryNotice({
+        tone: "ok",
+        text: `Update to ${item.catalogLatestVersion ? `v${item.catalogLatestVersion}` : "the latest release"} requested for ${item.displayName}.`,
+      });
+      void refreshInventoryData();
+    } catch (cause) {
+      setInventoryNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setInventoryUpdatingAppId(null);
+    }
+  }
+
+  async function submitUninstallDialog() {
+    if (!uninstallDialog) return;
+    if (uninstallDialog.confirmName.trim() !== device.name) {
+      setUninstallDialog((previous) =>
+        previous ? { ...previous, error: `Type the exact computer name "${device.name}" to confirm.` } : previous,
+      );
+      return;
+    }
+    setUninstallDialog((previous) => (previous ? { ...previous, submitting: true, error: null } : previous));
+    try {
+      const result = await requestSoftwareUninstallFn({
+        data: {
+          deviceId,
+          inventoryId: uninstallDialog.item.id,
+          confirmDeviceName: uninstallDialog.confirmName.trim(),
+        },
+      });
+      setInventoryData(result.page);
+      setInventoryNotice({
+        tone: "ok",
+        text: `Uninstall requested for "${uninstallDialog.item.displayName}". The endpoint will report verification results below.`,
+      });
+      setUninstallDialog(null);
+    } catch (cause) {
+      setUninstallDialog((previous) =>
+        previous ? { ...previous, submitting: false, error: friendlyError(cause) } : previous,
+      );
+    }
+  }
+
   const selectedActive = selectedJob ? !isTerminal(selectedJob.status) : false;
   const loadedFullOutput = selectedJob && fullOutput?.jobId === selectedJob.id ? fullOutput.text : null;
   const outputText = selectedJob
@@ -451,6 +555,61 @@ function DeviceDetailPage() {
       : patchNotice?.tone === "warn"
         ? "border-amber-400/20 bg-amber-400/[0.07] text-amber-100"
         : "border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100";
+  const inventoryNoticeClass =
+    inventoryNotice?.tone === "error"
+      ? "border-red-400/25 bg-red-400/10 text-red-200"
+      : inventoryNotice?.tone === "warn"
+        ? "border-amber-400/20 bg-amber-400/[0.07] text-amber-100"
+        : "border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100";
+  const filteredInventory = useMemo(() => {
+    const query = inventorySearch.trim().toLowerCase();
+    if (!query) return inventoryData.items;
+    return inventoryData.items.filter((item) =>
+      `${item.displayName} ${item.displayVersion ?? ""} ${item.publisher ?? ""} ${item.installLocation ?? ""} ${item.catalogAppName ?? ""}`
+        .toLowerCase()
+        .includes(query),
+    );
+  }, [inventoryData.items, inventorySearch]);
+  const activeUninstallOperation =
+    inventoryData.operations.find((operation) =>
+      ["queued", "dispatched", "running"].includes(operation.status),
+    ) ?? null;
+
+  function uninstallStatusLabel(status: string): string {
+    switch (status) {
+      case "queued":
+        return "Queued";
+      case "dispatched":
+        return "Dispatched";
+      case "running":
+        return "Running";
+      case "succeeded":
+        return "Verified removed";
+      case "verification_failed":
+        return "Verification failed";
+      case "failed":
+        return "Failed";
+      case "interrupted":
+        return "Interrupted";
+      case "cancelled":
+        return "Canceled";
+      default:
+        return status;
+    }
+  }
+
+  function uninstallStatusClass(status: string): string {
+    if (status === "succeeded") return "badge badge-ok";
+    if (status === "failed" || status === "verification_failed" || status === "interrupted") return "badge badge-fail";
+    if (status === "queued" || status === "dispatched" || status === "running") return "badge badge-run";
+    return "badge badge-muted";
+  }
+
+  function formatInventorySize(kb: number | null): string {
+    if (!kb || kb <= 0) return "—";
+    const mb = kb / 1024;
+    return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.max(1, Math.round(mb))} MB`;
+  }
 
   return (
     <div className="fade-in space-y-6">
@@ -1135,6 +1294,314 @@ function DeviceDetailPage() {
           </section>
         </aside>
       </div>
+
+      <section className="panel overflow-hidden" data-testid="device-software-inventory">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Package className="h-4 w-4 text-mist-500" />
+              <h2 className="text-sm font-semibold text-mist-100">Installed software inventory</h2>
+              <span className="badge badge-muted">{inventoryData.items.length} apps</span>
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-mist-500">
+              Machine-wide applications from the Windows uninstall registry (64-bit and 32-bit). Last scan:{" "}
+              <span suppressHydrationWarning>
+                {inventoryData.scan?.scannedAt
+                  ? formatRelativeTime(inventoryData.scan.scannedAt)
+                  : "never"}
+              </span>
+              {inventoryData.scan
+                ? ` · source ${inventoryData.scan.source} · ${inventoryData.scan.itemCount} entries`
+                : " · agent 0.12.0+ reports this inventory automatically every 12 hours"}
+              .
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-full max-w-[240px] sm:w-auto">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-mist-500" />
+              <input
+                aria-label="Search installed software"
+                className="input w-full py-1.5 pl-9 text-xs"
+                value={inventorySearch}
+                onChange={(event) => setInventorySearch(event.target.value)}
+                placeholder="Search installed software…"
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleInventoryScan()}
+              disabled={!device.online || inventoryScanning}
+              title={device.online ? "Ask the agent to rescan installed software now" : "Scan requires an online device"}
+              data-testid="inventory-scan-now"
+            >
+              {inventoryScanning ? (
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              Scan software now
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-3 px-4 py-3.5">
+          {inventoryNotice && (
+            <div role="status" className={`rounded-lg border px-3 py-2 text-[11.5px] leading-relaxed ${inventoryNoticeClass}`}>
+              {inventoryNotice.text}
+            </div>
+          )}
+          {inventoryData.scan?.state === "error" && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-[11.5px] leading-relaxed text-red-200"
+            >
+              Last inventory scan failed: {inventoryData.scan.error ?? "unknown error"}. Previous inventory is kept.
+            </div>
+          )}
+
+          {inventoryData.operations.length > 0 && (
+            <div className="rounded-xl border border-white/[0.06] bg-black/10 px-3 py-2.5" data-testid="inventory-operations">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Recent uninstall operations</p>
+                {activeUninstallOperation && (
+                  <span className="flex items-center gap-1.5 text-[11px] text-brand-200">
+                    <LoaderCircle className="h-3 w-3 animate-spin" />
+                    {activeUninstallOperation.stage
+                      ? activeUninstallOperation.stage.replace(/_/g, " ")
+                      : activeUninstallOperation.status}
+                  </span>
+                )}
+              </div>
+              <ul className="mt-2 space-y-1.5">
+                {inventoryData.operations.slice(0, 5).map((operation) => (
+                  <li
+                    key={operation.id}
+                    className="flex flex-wrap items-start justify-between gap-2 text-[11.5px]"
+                    data-operation-id={operation.id}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span className="font-medium text-mist-200">{operation.displayName}</span>
+                      {operation.message && (
+                        <span className="ml-2 text-mist-500">{operation.message}</span>
+                      )}
+                      <span className="ml-2 text-[10.5px] text-mist-600" suppressHydrationWarning>
+                        {operation.completedAt
+                          ? formatRelativeTime(operation.completedAt)
+                          : formatRelativeTime(operation.updatedAt)}
+                      </span>
+                    </div>
+                    <span className={`${uninstallStatusClass(operation.status)} flex-none`}>
+                      {uninstallStatusLabel(operation.status)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {inventoryData.items.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-8 text-center text-xs leading-relaxed text-mist-500">
+              {inventoryData.scan
+                ? "No installed applications were reported by the registry scan."
+                : "No software inventory has been reported yet. Use Scan software now or wait for the agent's next automatic scan."}
+            </div>
+          ) : filteredInventory.length === 0 ? (
+            <p className="px-3 py-6 text-center text-xs text-mist-500">No installed software matches “{inventorySearch}”.</p>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-white/[0.06]">
+              <table className="w-full min-w-[960px] border-collapse text-left">
+                <thead>
+                  <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                    <th className="px-4 py-2.5 font-bold">Application</th>
+                    <th className="px-3 py-2.5 font-bold">Version</th>
+                    <th className="px-3 py-2.5 font-bold">Installed</th>
+                    <th className="px-3 py-2.5 text-right font-bold">Size</th>
+                    <th className="px-3 py-2.5 font-bold">Catalog</th>
+                    <th className="px-4 py-2.5 text-right font-bold">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredInventory.map((item) => (
+                    <tr
+                      key={item.id}
+                      className="table-row-hover border-t border-white/[0.05]"
+                      data-inventory-id={item.id}
+                    >
+                      <td className="px-4 py-3">
+                        <p className="text-[12.5px] font-semibold text-mist-100">{item.displayName}</p>
+                        <p className="mt-0.5 truncate text-[11px] text-mist-500">
+                          {item.publisher || "Unknown publisher"} · {item.registryScope === "hklm64" ? "64-bit" : "32-bit"}
+                          {item.installLocation ? ` · ${item.installLocation}` : ""}
+                        </p>
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-mist-300">
+                        {item.displayVersion || "—"}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3 text-xs text-mist-400">{item.installDate || "—"}</td>
+                      <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs text-mist-400">
+                        {formatInventorySize(item.estimatedSizeKb)}
+                      </td>
+                      <td className="px-3 py-3">
+                        {item.catalogAppName ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="badge badge-run">{item.catalogAppName}</span>
+                            {item.managedSource && (
+                              <span className="text-[10px] uppercase tracking-[0.08em] text-mist-500">
+                                {item.managedSource}
+                              </span>
+                            )}
+                            {item.updateAvailable && item.catalogLatestVersion && (
+                              <span className="text-[10.5px] text-amber-200">
+                                latest v{item.catalogLatestVersion}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-mist-600">—</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {item.catalogAppId && item.updateAvailable && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => void handleInventoryUpdate(item)}
+                              disabled={
+                                inventoryUpdatingAppId !== null ||
+                                item.managedSource === "auto" ||
+                                item.managedSource === "policy"
+                              }
+                              aria-label={`Update ${item.displayName}`}
+                              title={
+                                item.managedSource === "policy"
+                                  ? "This app is managed by a software policy; catalog releases roll out automatically"
+                                  : item.managedSource === "auto"
+                                    ? "Installed automatically and kept current by the catalog"
+                                    : `Update ${item.displayName} through the managed software catalog`
+                              }
+                            >
+                              {inventoryUpdatingAppId === item.catalogAppId ? (
+                                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5" />
+                              )}
+                              Update
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-sm text-red-200"
+                            onClick={() =>
+                              setUninstallDialog({
+                                item,
+                                confirmName: "",
+                                submitting: false,
+                                error: null,
+                              })
+                            }
+                            disabled={
+                              !device.online ||
+                              activeUninstallOperation !== null ||
+                              item.managedSource === "auto" ||
+                              item.managedSource === "policy"
+                            }
+                            aria-label={`Uninstall ${item.displayName}`}
+                            title={
+                              item.managedSource === "policy"
+                                ? "Managed by a software policy; disable or delete the policy before uninstalling"
+                                : item.managedSource === "auto"
+                                  ? "Installed automatically on every endpoint and cannot be uninstalled"
+                                  : device.online
+                                    ? "Uninstall with typed computer-name confirmation"
+                                    : "Uninstall requires an online device"
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Uninstall
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {uninstallDialog && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+          <div className="panel w-full max-w-md p-5" data-testid="uninstall-dialog">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-red-300">Uninstall software</p>
+                <h2 className="mt-1 text-base font-semibold text-mist-100">Uninstall {uninstallDialog.item.displayName}?</h2>
+              </div>
+              <button
+                type="button"
+                className="rounded p-1 text-mist-500 hover:text-mist-100"
+                onClick={() => setUninstallDialog(null)}
+                disabled={uninstallDialog.submitting}
+                aria-label="Close uninstall dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-mist-400">
+              This runs the registered uninstaller on <strong className="text-mist-100">{device.name}</strong> as
+              LocalSystem and verifies the registry entry disappears. Save work on the endpoint first. If the application
+              is managed by a software policy, remove the policy before uninstalling.
+            </p>
+            <div className="mt-4">
+              <label htmlFor="uninstall-confirm-name" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                Type <span className="font-mono normal-case text-mist-200">{device.name}</span> to confirm
+              </label>
+              <input
+                id="uninstall-confirm-name"
+                className="input mt-1.5 w-full"
+                value={uninstallDialog.confirmName}
+                onChange={(event) =>
+                  setUninstallDialog((previous) =>
+                    previous ? { ...previous, confirmName: event.target.value, error: null } : previous,
+                  )
+                }
+                placeholder={device.name}
+                disabled={uninstallDialog.submitting}
+                autoComplete="off"
+                data-testid="uninstall-confirm-input"
+              />
+            </div>
+            {uninstallDialog.error && (
+              <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200">
+                <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                <span>{uninstallDialog.error}</span>
+              </div>
+            )}
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setUninstallDialog(null)}
+                disabled={uninstallDialog.submitting}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void submitUninstallDialog()}
+                disabled={uninstallDialog.submitting || uninstallDialog.confirmName.trim() !== device.name}
+                data-testid="uninstall-confirm-button"
+              >
+                {uninstallDialog.submitting && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                Uninstall application
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {patchRebootConfirm && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">

@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/protocol"
 )
 
 type cpuSampler struct{}

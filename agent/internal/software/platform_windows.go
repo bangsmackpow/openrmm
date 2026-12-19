@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
-	"builtnetwork.com/rmm/agent/internal/winenv"
+	"builtnetworks.com/rmm/agent/internal/winenv"
 )
 
 const createNoWindow = 0x08000000

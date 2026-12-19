@@ -20,9 +20,9 @@ import (
 	"sync"
 	"time"
 
-	"builtnetwork.com/rmm/agent/internal/netinfo"
-	"builtnetwork.com/rmm/agent/internal/protocol"
-	"builtnetwork.com/rmm/agent/internal/state"
+	"builtnetworks.com/rmm/agent/internal/netinfo"
+	"builtnetworks.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/state"
 )
 
 const (

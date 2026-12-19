@@ -16,7 +16,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"builtnetwork.com/rmm/agent/internal/signing"
+	"builtnetworks.com/rmm/agent/internal/signing"
 )
 
 var testSigningKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))

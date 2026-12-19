@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"builtnetwork.com/rmm/agent/internal/agent"
-	"builtnetwork.com/rmm/agent/internal/state"
-	"builtnetwork.com/rmm/agent/internal/updater"
+	"builtnetworks.com/rmm/agent/internal/agent"
+	"builtnetworks.com/rmm/agent/internal/state"
+	"builtnetworks.com/rmm/agent/internal/updater"
 )
 
 // runDaemon loads the device identity (or consumes bootstrap.json once) and

@@ -1,5 +1,5 @@
 import { Link, Outlet, createFileRoute, redirect, useNavigate, useRouter } from "@tanstack/react-router";
-import { Activity, Building2, FileText, Layers, LayoutDashboard, LoaderCircle, LogOut, MapPin, MonitorSmartphone, Package, ScrollText, Shield, ShieldCheck, Users } from "lucide-react";
+import { Activity, Building2, FileText, Layers, LayoutDashboard, LoaderCircle, LogOut, MapPin, MonitorSmartphone, Package, ScrollText, Shield, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "#/components/Brand";
 import { authClient } from "#/lib/auth-client";
@@ -86,6 +86,9 @@ function AppLayout() {
           <Link to="/patches" activeProps={{ "data-status": "active" }} className="nav-link">
             <Shield className="h-4 w-4" /> Patches
           </Link>
+          <Link to="/vulnerabilities" activeProps={{ "data-status": "active" }} className="nav-link">
+            <ShieldAlert className="h-4 w-4" /> Vulnerabilities
+          </Link>
           <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link">
             <Activity className="h-4 w-4" /> Monitoring
           </Link>
@@ -153,6 +156,9 @@ function AppLayout() {
             </Link>
             <Link to="/patches" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Shield className="h-4 w-4" />
+            </Link>
+            <Link to="/vulnerabilities" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <ShieldAlert className="h-4 w-4" />
             </Link>
             <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Activity className="h-4 w-4" />

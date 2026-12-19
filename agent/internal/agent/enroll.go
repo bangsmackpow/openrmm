@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"builtnetwork.com/rmm/agent/internal/executor"
-	"builtnetwork.com/rmm/agent/internal/protocol"
-	"builtnetwork.com/rmm/agent/internal/state"
+	"builtnetworks.com/rmm/agent/internal/executor"
+	"builtnetworks.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/state"
 )
 
 // EnrollmentError is returned when the control plane rejects an enrollment

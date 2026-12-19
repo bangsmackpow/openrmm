@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"builtnetwork.com/rmm/agent/internal/protocol"
+	"builtnetworks.com/rmm/agent/internal/protocol"
 )
 
 func TestVerifyWithKey(t *testing.T) {

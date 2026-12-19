@@ -46,6 +46,9 @@ export async function handleAgentApi(request: Request, env: Env): Promise<Respon
   if (url.pathname === "/agent/v1/patches" && request.method === "POST") {
     return (await import("./patch-api")).handlePatchUpload(request, env);
   }
+  if (url.pathname === "/agent/v1/software/inventory" && request.method === "POST") {
+    return (await import("./software-api")).handleSoftwareInventoryUpload(request, env);
+  }
 
   return errorJson("not_found", 404);
 }

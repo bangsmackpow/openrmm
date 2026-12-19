@@ -98,6 +98,43 @@ type SoftwareStatusMessage struct {
 	Message          string `json:"message,omitempty"`
 }
 
+type SoftwareInventoryItem struct {
+	RegistryScope   string `json:"registryScope"`
+	RegistryKey     string `json:"registryKey"`
+	DisplayName     string `json:"displayName"`
+	DisplayVersion  string `json:"displayVersion,omitempty"`
+	Publisher       string `json:"publisher,omitempty"`
+	InstallDate     string `json:"installDate,omitempty"`
+	EstimatedSizeKb int64  `json:"estimatedSizeKb,omitempty"`
+	InstallLocation string `json:"installLocation,omitempty"`
+}
+
+type SoftwareInventoryUpload struct {
+	Type      string                  `json:"type,omitempty"`
+	ScannedAt string                  `json:"scannedAt"`
+	Source    string                  `json:"source"`
+	OK        bool                    `json:"ok"`
+	Error     string                  `json:"error,omitempty"`
+	Items     []SoftwareInventoryItem `json:"items"`
+}
+
+type SoftwareUninstallMessage struct {
+	Type          string `json:"type"`
+	OperationID   string `json:"operationId"`
+	RegistryScope string `json:"registryScope"`
+	RegistryKey   string `json:"registryKey"`
+}
+
+type SoftwareUninstallStatusMessage struct {
+	Type           string `json:"type"`
+	OperationID    string `json:"operationId"`
+	Status         string `json:"status"`
+	Stage          string `json:"stage"`
+	Message        string `json:"message,omitempty"`
+	Removed        *bool  `json:"removed,omitempty"`
+	RebootRequired *bool  `json:"rebootRequired,omitempty"`
+}
+
 type DiskInfo struct {
 	Mount      string `json:"mount"`
 	TotalBytes uint64 `json:"totalBytes"`

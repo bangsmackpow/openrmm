@@ -14,12 +14,12 @@ func TestNormalizeServerURL(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{name: "https", input: "https://rmm.builtnetwork.com/", want: "https://rmm.builtnetwork.com"},
+		{name: "https", input: "https://rmm.builtnetworks.com/", want: "https://rmm.builtnetworks.com"},
 		{name: "http with port", input: "http://localhost:3000", want: "http://localhost:3000"},
-		{name: "trims spaces", input: "  https://rmm.builtnetwork.com  ", want: "https://rmm.builtnetwork.com"},
-		{name: "rejects missing scheme", input: "rmm.builtnetwork.com", wantErr: true},
-		{name: "rejects path", input: "https://rmm.builtnetwork.com/app", wantErr: true},
-		{name: "rejects query", input: "https://rmm.builtnetwork.com?x=1", wantErr: true},
+		{name: "trims spaces", input: "  https://rmm.builtnetworks.com  ", want: "https://rmm.builtnetworks.com"},
+		{name: "rejects missing scheme", input: "rmm.builtnetworks.com", wantErr: true},
+		{name: "rejects path", input: "https://rmm.builtnetworks.com/app", wantErr: true},
+		{name: "rejects query", input: "https://rmm.builtnetworks.com?x=1", wantErr: true},
 		{name: "rejects empty", input: "", wantErr: true},
 	}
 	for _, test := range tests {
