@@ -513,10 +513,17 @@ function DeviceDetailPage() {
         },
       });
       setInventoryData(result.page);
-      setInventoryNotice({
-        tone: "ok",
-        text: `Uninstall requested for "${uninstallDialog.item.displayName}". The endpoint will report verification results below.`,
-      });
+      if (result.approvalRequired) {
+        setInventoryNotice({
+          tone: "warn",
+          text: `Uninstall approval requested for "${uninstallDialog.item.displayName}". A different workspace administrator must approve it on the Approvals page before it is dispatched.`,
+        });
+      } else {
+        setInventoryNotice({
+          tone: "ok",
+          text: `Uninstall requested for "${uninstallDialog.item.displayName}". The endpoint will report verification results below.`,
+        });
+      }
       setUninstallDialog(null);
     } catch (cause) {
       setUninstallDialog((previous) =>

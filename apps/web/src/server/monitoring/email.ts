@@ -7,6 +7,10 @@ export interface AlertEmailInput {
   deviceId: string;
   deviceName: string;
   openedAt: string;
+  /** Optional workspace recipients; falls back to Worker-level ALERT_EMAIL_TO. */
+  recipients?: string[];
+  /** Relative console path used for the "open" link (defaults to /monitoring). */
+  consolePath?: string;
 }
 
 export interface EmailResult {
@@ -52,17 +56,19 @@ function parseRecipients(value: string): string[] {
  */
 export async function sendAlertEmail(env: Env, input: AlertEmailInput): Promise<EmailResult> {
   const from = env.ALERT_EMAIL_FROM?.trim();
-  const rawRecipients = env.ALERT_EMAIL_TO?.trim();
+  const overrideRecipients = input.recipients?.map((recipient) => recipient.trim()).filter(Boolean) ?? [];
+  const rawRecipients = overrideRecipients.length > 0 ? overrideRecipients.join(", ") : env.ALERT_EMAIL_TO?.trim();
   if (!env.EMAIL || !from || !rawRecipients) {
     return {
       sent: false,
-      error: "Email is not configured (add the EMAIL binding and set ALERT_EMAIL_FROM and ALERT_EMAIL_TO).",
+      error: "Email is not configured (add the EMAIL binding, set ALERT_EMAIL_FROM, and configure workspace alert recipients or ALERT_EMAIL_TO).",
     };
   }
   const recipients = parseRecipients(rawRecipients);
-  if (recipients.length === 0) return { sent: false, error: "ALERT_EMAIL_TO has no recipients." };
+  if (recipients.length === 0) return { sent: false, error: "No alert email recipients are configured." };
 
-  const consoleUrl = env.BETTER_AUTH_URL ? `${env.BETTER_AUTH_URL.replace(/\/+$/, "")}/monitoring` : "";
+  const consolePath = (input.consolePath ?? "/monitoring").startsWith("/") ? (input.consolePath ?? "/monitoring") : "/monitoring";
+  const consoleUrl = env.BETTER_AUTH_URL ? `${env.BETTER_AUTH_URL.replace(/\/+$/, "")}${consolePath}` : "";
   const subject = `[OpenRMM][${input.severity.toUpperCase()}] ${input.title} — ${input.deviceName}`;
   const lines = [
     `Alert: ${input.title}`,

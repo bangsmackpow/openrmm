@@ -105,14 +105,16 @@ function laterIso(left: string | null | undefined, right: string | null | undefi
   return (left ?? "") >= (right ?? "") ? (left ?? "") : (right ?? "");
 }
 
-async function loadDeviceAssessmentRows(env: Env): Promise<DeviceAssessmentRow[]> {
-  const rows = await env.DB.prepare(
-    `SELECT d.id, d.tenant_id, d.name, d.os, d.os_version, d.arch,
+async function loadDeviceAssessmentRows(env: Env, deviceIds?: string[]): Promise<DeviceAssessmentRow[]> {
+  const filter = deviceIds && deviceIds.length > 0 ? [...new Set(deviceIds)] : null;
+  const sql = `SELECT d.id, d.tenant_id, d.name, d.os, d.os_version, d.arch,
             ps.state AS patch_state, ps.os_caption, ps.os_build
        FROM devices d
        LEFT JOIN device_patch_status ps ON ps.device_id = d.id AND ps.tenant_id = d.tenant_id
-      ORDER BY d.name COLLATE NOCASE`,
-  ).all<DeviceAssessmentRow>();
+      ${filter ? `WHERE d.id IN (${filter.map(() => "?").join(", ")})` : ""}
+      ORDER BY d.name COLLATE NOCASE`;
+  const statement = env.DB.prepare(sql);
+  const rows = await (filter ? statement.bind(...filter) : statement).all<DeviceAssessmentRow>();
   return rows.results ?? [];
 }
 
@@ -131,10 +133,10 @@ async function applyStatements(env: Env, statements: D1PreparedStatement[]): Pro
  */
 export async function runVulnerabilityTick(
   env: Env,
-  options: { force?: boolean } = {},
+  options: { force?: boolean; deviceIds?: string[] } = {},
 ): Promise<VulnerabilityTickResult> {
   const force = Boolean(options.force);
-  const devices = await loadDeviceAssessmentRows(env);
+  const devices = await loadDeviceAssessmentRows(env, options.deviceIds);
   const withProducts = devices.map((device) => ({
     device,
     result: resolveWindowsProduct({
@@ -245,9 +247,10 @@ export async function runVulnerabilityTick(
         statusStatements.push(
           env.DB.prepare(
             `UPDATE device_vulnerabilities
-                SET status = 'resolved', resolved_at = COALESCE(resolved_at, ?), last_evaluated_at = ?, updated_at = ?
+                SET status = 'resolved', workflow_status = 'resolved', workflow_updated_at = COALESCE(workflow_updated_at, ?),
+                    resolved_at = COALESCE(resolved_at, ?), last_evaluated_at = ?, updated_at = ?
               WHERE tenant_id = ? AND device_id = ? AND status = 'open'`,
-          ).bind(now, now, now, device.tenant_id, device.id),
+          ).bind(now, now, now, now, device.tenant_id, device.id),
         );
         statusesUpdated += 1;
       }
@@ -411,6 +414,18 @@ export async function runVulnerabilityTick(
              fixed_build = excluded.fixed_build,
              kb_articles_json = excluded.kb_articles_json,
              status = 'open',
+             workflow_status = CASE
+               WHEN device_vulnerabilities.status = 'resolved' THEN 'open'
+               ELSE device_vulnerabilities.workflow_status
+             END,
+             patch_operation_id = CASE
+               WHEN device_vulnerabilities.status = 'resolved' THEN NULL
+               ELSE device_vulnerabilities.patch_operation_id
+             END,
+             detected_at = CASE
+               WHEN device_vulnerabilities.status = 'resolved' THEN excluded.detected_at
+               ELSE device_vulnerabilities.detected_at
+             END,
              resolved_at = NULL,
              last_evaluated_at = excluded.last_evaluated_at,
              updated_at = excluded.updated_at`,
@@ -445,9 +460,10 @@ export async function runVulnerabilityTick(
       findingStatements.push(
         env.DB.prepare(
           `UPDATE device_vulnerabilities
-              SET status = 'resolved', resolved_at = ?, last_evaluated_at = ?, updated_at = ?
+              SET status = 'resolved', workflow_status = 'resolved', workflow_updated_at = COALESCE(workflow_updated_at, ?),
+                  resolved_at = ?, last_evaluated_at = ?, updated_at = ?
             WHERE id = ? AND tenant_id = ?`,
-        ).bind(now, now, now, row.id, device.tenant_id),
+        ).bind(now, now, now, now, row.id, device.tenant_id),
       );
     }
 

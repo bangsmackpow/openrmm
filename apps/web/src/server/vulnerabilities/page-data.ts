@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import {
+  normalizeVulnerabilityWorkflowStatus,
   parseVulnerabilityKbArticles,
   type DeviceVulnerabilitySummaryView,
   type VulnerabilityCatalogStatus,
@@ -37,6 +38,10 @@ interface FindingJoinRow {
   fixed_build: string | null;
   kb_articles_json: string;
   status: string;
+  workflow_status: string;
+  workflow_updated_at: string | null;
+  workflow_note: string | null;
+  patch_operation_id: string | null;
   detected_at: string;
   resolved_at: string | null;
   last_evaluated_at: string;
@@ -148,7 +153,8 @@ export async function loadVulnerabilitiesPageData(
     env.DB.prepare(
       `SELECT v.id, v.device_id, d.name AS device_name, v.cve_number, v.title, v.description, v.severity,
               v.base_score, v.impact, v.exploited, v.publicly_disclosed, v.release_number, v.product_name,
-              v.installed_build, v.fixed_build, v.kb_articles_json, v.status, v.detected_at, v.resolved_at,
+              v.installed_build, v.fixed_build, v.kb_articles_json, v.status, v.workflow_status,
+              v.workflow_updated_at, v.workflow_note, v.patch_operation_id, v.detected_at, v.resolved_at,
               v.last_evaluated_at
          FROM device_vulnerabilities v
          LEFT JOIN devices d ON d.id = v.device_id AND d.tenant_id = v.tenant_id
@@ -255,6 +261,10 @@ export async function loadVulnerabilitiesPageData(
     fixedBuild: row.fixed_build,
     kbArticles: parseVulnerabilityKbArticles(row.kb_articles_json),
     status: row.status === "resolved" ? "resolved" : "open",
+    workflowStatus: normalizeVulnerabilityWorkflowStatus(row.workflow_status, row.status),
+    workflowUpdatedAt: row.workflow_updated_at,
+    workflowNote: row.workflow_note,
+    patchOperationId: row.patch_operation_id,
     detectedAt: row.detected_at,
     resolvedAt: row.resolved_at,
     lastEvaluatedAt: row.last_evaluated_at,

@@ -9,6 +9,7 @@ import {
 import { runMonitoringTick } from "#/server/monitoring/tick";
 import { runPatchPolicyTick } from "#/server/patches/policy-tick";
 import { runPatchTick } from "#/server/patches/tick";
+import { runSecurityPostureTick } from "#/server/security/posture-tick";
 import { runRetentionCleanup } from "#/server/security/retention";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
 import { runSoftwareTick } from "#/server/software/tick";
@@ -195,6 +196,19 @@ export default {
         }),
     );
     const scheduledMs = Number.isFinite(controller.scheduledTime) ? controller.scheduledTime : Date.now();
+    if (new Date(scheduledMs).getUTCMinutes() % 5 === 0) {
+      ctx.waitUntil(
+        runSecurityPostureTick(env, scheduledMs)
+          .then((result) => {
+            if (result.patchOverdueDevices || result.vulnerabilitySlaDevices || result.resolvedAlerts) {
+              console.log("security posture tick", JSON.stringify(result));
+            }
+          })
+          .catch((error) => {
+            console.error("security posture tick failed", error);
+          }),
+      );
+    }
     if (new Date(scheduledMs).getUTCMinutes() === 17) {
       ctx.waitUntil(
         runRetentionCleanup(env)

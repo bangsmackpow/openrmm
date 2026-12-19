@@ -1,4 +1,7 @@
 import {
+  normalizeMaintenanceDays,
+  normalizeMaintenanceMinute,
+  normalizeMaintenanceTimezone,
   normalizePatchRebootMode,
   normalizePatchUpdateScope,
   selectEffectivePatchPolicy,
@@ -18,6 +21,11 @@ export interface PatchPolicyRow {
   deferral_days: number;
   update_scope: string;
   reboot_mode: string;
+  maintenance_days: string | null;
+  maintenance_start_minute: number | null;
+  maintenance_end_minute: number | null;
+  maintenance_timezone: string | null;
+  deadline_days: number | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
@@ -34,6 +42,11 @@ export function rowToPatchPolicyRecord(row: PatchPolicyRow): PatchPolicyRecord {
     deferralDays: row.deferral_days,
     updateScope: normalizePatchUpdateScope(row.update_scope) ?? "security_critical",
     rebootMode: normalizePatchRebootMode(row.reboot_mode) ?? "never",
+    maintenanceDays: normalizeMaintenanceDays(row.maintenance_days),
+    maintenanceStartMinute: normalizeMaintenanceMinute(row.maintenance_start_minute),
+    maintenanceEndMinute: normalizeMaintenanceMinute(row.maintenance_end_minute),
+    maintenanceTimezone: normalizeMaintenanceTimezone(row.maintenance_timezone),
+    deadlineDays: Math.max(0, Math.round(Number(row.deadline_days ?? 0) || 0)),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

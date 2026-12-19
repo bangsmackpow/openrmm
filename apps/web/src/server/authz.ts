@@ -8,6 +8,7 @@ import { getDb } from "#/lib/db";
 import { isoNow } from "#/server/gateway/shared";
 import type { JobRow } from "#/server/gateway/shared";
 import { decryptJobRow, sealText } from "#/server/security/data-crypto";
+import { loadTenantSettings } from "#/server/settings";
 import type { JobView } from "@rmm/protocol";
 
 export type AppRole = "owner" | "admin" | "member";
@@ -25,6 +26,8 @@ export interface AppContext {
   role: string | null;
   workspaces: WorkspaceMembership[];
   platformAdmin: boolean;
+  twoFactorEnabled: boolean;
+  twoFactorRequired: boolean;
 }
 
 export function isPlatformAdminEmail(email: string | null | undefined): boolean {
@@ -55,16 +58,21 @@ export async function getAppContext(): Promise<AppContext | null> {
   if (!session) return null;
 
   const db = getDb();
-  const rows = await db
-    .select({
-      tenantId: schema.member.organizationId,
-      role: schema.member.role,
-      name: schema.organization.name,
-      slug: schema.organization.slug,
-    })
-    .from(schema.member)
-    .innerJoin(schema.organization, eq(schema.member.organizationId, schema.organization.id))
-    .where(eq(schema.member.userId, session.user.id));
+  const [rows, twoFactorRow] = await Promise.all([
+    db
+      .select({
+        tenantId: schema.member.organizationId,
+        role: schema.member.role,
+        name: schema.organization.name,
+        slug: schema.organization.slug,
+      })
+      .from(schema.member)
+      .innerJoin(schema.organization, eq(schema.member.organizationId, schema.organization.id))
+      .where(eq(schema.member.userId, session.user.id)),
+    env.DB.prepare("SELECT two_factor_enabled FROM user WHERE id = ? LIMIT 1")
+      .bind(session.user.id)
+      .first<{ two_factor_enabled: number | boolean | null }>(),
+  ]);
 
   const workspaces: WorkspaceMembership[] = rows
     .map((row) => ({ id: row.tenantId, name: row.name, slug: row.slug, role: row.role }))
@@ -72,12 +80,16 @@ export async function getAppContext(): Promise<AppContext | null> {
 
   const activeId = (session.session as { activeOrganizationId?: string | null }).activeOrganizationId;
   const active = (activeId && workspaces.find((workspace) => workspace.id === activeId)) || workspaces[0] || null;
+  const twoFactorEnabled = Boolean(twoFactorRow?.two_factor_enabled);
+  const settings = active ? await loadTenantSettings(env, active.id) : null;
   return {
     user: { id: session.user.id, name: session.user.name, email: session.user.email },
     tenant: active,
     role: active?.role ?? null,
     workspaces,
     platformAdmin: isPlatformAdminEmail(session.user.email),
+    twoFactorEnabled,
+    twoFactorRequired: Boolean(settings?.requireTwoFactor),
   };
 }
 
@@ -91,15 +103,25 @@ export interface MemberContext extends AppContext {
   role: string;
 }
 
-export async function requireMember(): Promise<MemberContext> {
+export interface RequireMemberOptions {
+  /** Security/account pages must stay reachable so a user can enroll 2FA. */
+  allowWithoutTwoFactor?: boolean;
+}
+
+export async function requireMember(options: RequireMemberOptions = {}): Promise<MemberContext> {
   const ctx = await getAppContext();
   if (!ctx) throw new Error("You must sign in.");
   if (!ctx.tenant) throw new Error("No workspace exists for this account.");
+  if (ctx.twoFactorRequired && !ctx.twoFactorEnabled && !options.allowWithoutTwoFactor) {
+    throw new Error(
+      "Two-factor authentication is required by this workspace. Open the Security page and enable an authenticator app before continuing.",
+    );
+  }
   return ctx as MemberContext;
 }
 
-export async function requireAdmin(): Promise<AdminContext> {
-  const ctx = await requireMember();
+export async function requireAdmin(options: RequireMemberOptions = {}): Promise<AdminContext> {
+  const ctx = await requireMember(options);
   if (!isAdminRole(ctx.role)) throw new Error("Administrator permission is required.");
   return ctx as AdminContext;
 }

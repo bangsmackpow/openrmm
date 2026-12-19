@@ -1,5 +1,7 @@
 import { DEFAULT_MONITORING_POLICY, type MonitoringPolicy, type TelemetryEvent, type TelemetryMetric } from "@rmm/protocol";
+import { parseAlertRecipientList, shouldSendAlertEmail, type AlertCategory } from "#/lib/settings";
 import { isoNow } from "#/server/gateway/shared";
+import { loadTenantSettings } from "#/server/settings";
 import { sendAlertEmail, type AlertSeverity } from "./email";
 
 export const OFFLINE_THRESHOLD_MS = 3 * 60 * 1000;
@@ -21,6 +23,7 @@ export interface OpenAlertInput extends DeviceRef {
   title: string;
   detail: string;
   evidenceJson?: string | null;
+  category?: AlertCategory;
 }
 
 interface AlertRow {
@@ -100,6 +103,20 @@ export async function openAlert(env: Env, input: OpenAlertInput): Promise<void> 
     )
     .run();
 
+  const category: AlertCategory = input.category ?? "monitoring";
+  const settings = await loadTenantSettings(env, input.tenantId);
+  if (!shouldSendAlertEmail(settings, input.severity, category)) {
+    await env.DB.prepare("UPDATE alerts SET last_notified_at = NULL, notify_error = ? WHERE fingerprint = ?")
+      .bind(
+        category !== "monitoring" && !settings.notifySecurityAlerts
+          ? "Suppressed: security alert emails are disabled in workspace settings."
+          : `Suppressed: alert severity is below the workspace minimum (${settings.alertMinSeverity}).`,
+        fingerprint,
+      )
+      .run();
+    return;
+  }
+  const workspaceRecipients = parseAlertRecipientList(settings.alertEmailTo);
   const email = await sendAlertEmail(env, {
     severity: input.severity,
     title: input.title,
@@ -107,6 +124,13 @@ export async function openAlert(env: Env, input: OpenAlertInput): Promise<void> 
     deviceId: input.deviceId,
     deviceName: input.deviceName,
     openedAt: now,
+    ...(workspaceRecipients.length > 0 ? { recipients: workspaceRecipients } : {}),
+    consolePath:
+      category === "vulnerability"
+        ? "/vulnerabilities"
+        : category === "patch"
+          ? "/patches"
+          : "/monitoring",
   });
   await env.DB.prepare("UPDATE alerts SET last_notified_at = ?, notify_error = ? WHERE fingerprint = ?")
     .bind(email.sent ? isoNow() : null, email.sent ? null : (email.error ?? "Email delivery failed"), fingerprint)

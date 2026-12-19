@@ -20,7 +20,13 @@ import { PatchRebootCountdown } from "#/components/PatchRebootBanner";
 import { formatDateTime, formatRelativeTime, friendlyError } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
+  describeMaintenanceWindow,
+  formatMinuteOfDay,
+  parseTimeInputToMinute,
+  PATCH_MAINTENANCE_DAY_LABELS,
+  PATCH_MAINTENANCE_TIMEZONES,
   PATCH_POLICY_DEFAULT_PRECEDENCE,
+  PATCH_POLICY_MAX_DEADLINE_DAYS,
   PATCH_POLICY_MAX_DEFERRAL_DAYS,
   PATCH_POLICY_MAX_PRECEDENCE,
   PATCH_REBOOT_MODES,
@@ -262,6 +268,11 @@ function PatchesPage() {
     deferralDays: number;
     updateScope: PatchUpdateScope;
     rebootMode: PatchRebootMode;
+    maintenanceDays: number[];
+    maintenanceStart: string;
+    maintenanceEnd: string;
+    maintenanceTimezone: string;
+    deadlineDays: number;
     submitting: boolean;
     error: string | null;
   } | null>(null);
@@ -573,6 +584,11 @@ function PatchesPage() {
       deferralDays: 0,
       updateScope: "security_critical",
       rebootMode: "never",
+      maintenanceDays: [],
+      maintenanceStart: "",
+      maintenanceEnd: "",
+      maintenanceTimezone: "UTC",
+      deadlineDays: 0,
       submitting: false,
       error: null,
     });
@@ -590,6 +606,11 @@ function PatchesPage() {
       deferralDays: policy.deferralDays,
       updateScope: policy.updateScope,
       rebootMode: policy.rebootMode,
+      maintenanceDays: [...policy.maintenanceDays],
+      maintenanceStart: formatMinuteOfDay(policy.maintenanceStartMinute),
+      maintenanceEnd: formatMinuteOfDay(policy.maintenanceEndMinute),
+      maintenanceTimezone: policy.maintenanceTimezone,
+      deadlineDays: policy.deadlineDays,
       submitting: false,
       error: null,
     });
@@ -626,6 +647,34 @@ function PatchesPage() {
       setPolicyError(`Deferral days must be a whole number from 0 to ${PATCH_POLICY_MAX_DEFERRAL_DAYS}.`);
       return;
     }
+    if (
+      !Number.isInteger(policyForm.deadlineDays) ||
+      policyForm.deadlineDays < 0 ||
+      policyForm.deadlineDays > PATCH_POLICY_MAX_DEADLINE_DAYS
+    ) {
+      setPolicyError(`Deadline days must be a whole number from 0 to ${PATCH_POLICY_MAX_DEADLINE_DAYS}.`);
+      return;
+    }
+    const startText = policyForm.maintenanceStart.trim();
+    const endText = policyForm.maintenanceEnd.trim();
+    if ((startText === "") !== (endText === "")) {
+      setPolicyError("Set both a maintenance window start and end time, or leave both empty.");
+      return;
+    }
+    let maintenanceStartMinute: number | null = null;
+    let maintenanceEndMinute: number | null = null;
+    if (startText !== "" && endText !== "") {
+      maintenanceStartMinute = parseTimeInputToMinute(startText);
+      maintenanceEndMinute = parseTimeInputToMinute(endText);
+      if (maintenanceStartMinute === null || maintenanceEndMinute === null) {
+        setPolicyError("Enter valid maintenance window times in 24-hour HH:MM format.");
+        return;
+      }
+      if (maintenanceStartMinute === maintenanceEndMinute) {
+        setPolicyError("Maintenance window start and end must be different.");
+        return;
+      }
+    }
     setPolicyForm((previous) => (previous ? { ...previous, submitting: true, error: null } : previous));
     const payload = {
       name,
@@ -636,6 +685,11 @@ function PatchesPage() {
       deferralDays: policyForm.deferralDays,
       updateScope: policyForm.updateScope,
       rebootMode: policyForm.rebootMode,
+      maintenanceDays: policyForm.maintenanceDays,
+      maintenanceStartMinute,
+      maintenanceEndMinute,
+      maintenanceTimezone: policyForm.maintenanceTimezone,
+      deadlineDays: policyForm.deadlineDays,
     };
     try {
       const response = policyForm.policyId
@@ -905,7 +959,11 @@ function PatchesPage() {
                 {selectedDevice.policy.targetLabel}, precedence {selectedDevice.policy.precedence}, deferral{" "}
                 {selectedDevice.policy.deferralDays} day{selectedDevice.policy.deferralDays === 1 ? "" : "s"},{" "}
                 {PATCH_UPDATE_SCOPE_LABELS[selectedDevice.policy.updateScope]}, restart{" "}
-                {selectedDevice.policy.rebootMode === "if_required" ? "if required" : "never"}).
+                {selectedDevice.policy.rebootMode === "if_required" ? "if required" : "never"}, window{" "}
+                {describeMaintenanceWindow(selectedDevice.policy)}, deadline{" "}
+                {selectedDevice.policy.deadlineDays > 0
+                  ? `${selectedDevice.policy.deadlineDays} day(s)`
+                  : "workspace default"}).
               </p>
             )}
             <PatchRebootCountdown
@@ -1890,12 +1948,156 @@ function PatchesPage() {
                 </div>
               </div>
 
+              <div className="rounded-lg border border-white/[0.06] bg-black/15 p-3">
+                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Maintenance window &amp; deadline</p>
+                <div className="mt-2.5">
+                  <p className="text-[11px] text-mist-400">Allowed days (none selected = every day)</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {PATCH_MAINTENANCE_DAY_LABELS.map((label, day) => {
+                      const selected = policyForm.maintenanceDays.includes(day);
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          className={`btn btn-sm ${selected ? "btn-primary" : ""}`}
+                          aria-pressed={selected}
+                          onClick={() =>
+                            setPolicyForm((previous) =>
+                              previous
+                                ? {
+                                    ...previous,
+                                    maintenanceDays: selected
+                                      ? previous.maintenanceDays.filter((value) => value !== day)
+                                      : [...previous.maintenanceDays, day].sort((left, right) => left - right),
+                                    error: null,
+                                  }
+                                : previous,
+                            )
+                          }
+                          disabled={policyForm.submitting}
+                          data-testid={`patch-policy-day-${day}`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="patch-policy-window-start" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                      Window start
+                    </label>
+                    <input
+                      id="patch-policy-window-start"
+                      type="time"
+                      className="input mt-1.5 w-full"
+                      value={policyForm.maintenanceStart}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, maintenanceStart: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="patch-policy-window-end" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                      Window end
+                    </label>
+                    <input
+                      id="patch-policy-window-end"
+                      type="time"
+                      className="input mt-1.5 w-full"
+                      value={policyForm.maintenanceEnd}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, maintenanceEnd: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="patch-policy-timezone" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                      Time zone
+                    </label>
+                    <select
+                      id="patch-policy-timezone"
+                      className="input mt-1.5 w-full"
+                      value={policyForm.maintenanceTimezone}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, maintenanceTimezone: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                    >
+                      {Array.from(new Set<string>([...PATCH_MAINTENANCE_TIMEZONES, policyForm.maintenanceTimezone])).map(
+                        (timezone) => (
+                          <option key={timezone} value={timezone}>
+                            {timezone}
+                          </option>
+                        ),
+                      )}
+                    </select>
+                  </div>
+                </div>
+                <p className="mt-2 text-[11px] text-mist-500">
+                  Current window:{" "}
+                  <span className="text-mist-300">
+                    {describeMaintenanceWindow({
+                      maintenanceDays: policyForm.maintenanceDays,
+                      maintenanceStartMinute: parseTimeInputToMinute(policyForm.maintenanceStart),
+                      maintenanceEndMinute: parseTimeInputToMinute(policyForm.maintenanceEnd),
+                      maintenanceTimezone: policyForm.maintenanceTimezone,
+                    })}
+                  </span>
+                  . Auto-install only runs inside the window; windows crossing midnight are supported. Leave both times
+                  empty to allow installs at any time.
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="patch-policy-deadline" className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                      Install deadline days (0 = workspace default)
+                    </label>
+                    <input
+                      id="patch-policy-deadline"
+                      type="number"
+                      min={0}
+                      max={PATCH_POLICY_MAX_DEADLINE_DAYS}
+                      step={1}
+                      className="input mt-1.5 w-full"
+                      value={policyForm.deadlineDays}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous
+                            ? {
+                                ...previous,
+                                deadlineDays: event.target.value === "" ? 0 : Number(event.target.value),
+                                error: null,
+                              }
+                            : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                      data-testid="patch-policy-deadline"
+                    />
+                    <p className="mt-1 text-[11px] text-mist-500">
+                      0 uses the Workspace settings deadline ({PATCH_POLICY_MAX_DEADLINE_DAYS} max). Overdue security
+                      updates trigger alerts and count as critical posture.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
               <p className="rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5 text-[11px] leading-relaxed text-mist-500">
                 Deferral is measured from the first scan that reported an update missing on the device. Each minute the
-                scheduler installs eligible updates on online matching devices after the deferral period. Drivers are
-                never auto-installed; devices with an active operation or pending restart are skipped, and retries wait
-                six hours after an attempt. When multiple policies match, the highest precedence wins; ties prefer the
-                more specific target (device, then group, then site, then all devices).
+                scheduler installs eligible updates on online matching devices after the deferral period and inside the
+                maintenance window. Drivers are never auto-installed; devices with an active operation or pending
+                restart are skipped, and retries wait six hours after an attempt. When multiple policies match, the
+                highest precedence wins; ties prefer the more specific target (device, then group, then site, then all
+                devices).
               </p>
 
               <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5">
@@ -2017,12 +2219,13 @@ function PatchPoliciesPanel({
         </p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1060px] border-collapse text-left">
+          <table className="w-full min-w-[1320px] border-collapse text-left">
             <thead>
               <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
                 <th className="px-4 py-2.5 font-bold">Policy</th>
                 <th className="px-3 py-2.5 font-bold">Target</th>
                 <th className="px-3 py-2.5 font-bold">Scope</th>
+                <th className="px-3 py-2.5 font-bold">Maintenance window / deadline</th>
                 <th className="px-3 py-2.5 text-right font-bold">Deferral</th>
                 <th className="px-3 py-2.5 text-right font-bold">Precedence</th>
                 <th className="px-3 py-2.5 font-bold">Restart</th>
@@ -2047,6 +2250,12 @@ function PatchPoliciesPanel({
                     </p>
                   </td>
                   <td className="px-3 py-3 text-xs text-mist-300">{PATCH_UPDATE_SCOPE_LABELS[policy.updateScope]}</td>
+                  <td className="px-3 py-3 text-xs text-mist-300">
+                    <p>{describeMaintenanceWindow(policy)}</p>
+                    <p className="mt-0.5 text-[10.5px] text-mist-500">
+                      Deadline: {policy.deadlineDays > 0 ? `${policy.deadlineDays} day(s)` : "workspace default"}
+                    </p>
+                  </td>
                   <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs text-mist-200">
                     {policy.deferralDays === 0 ? "None" : `${policy.deferralDays}d`}
                   </td>

@@ -17,13 +17,16 @@ import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppAdminRouteImport } from './routes/_app/admin'
+import { Route as AppApprovalsRouteImport } from './routes/_app/approvals'
 import { Route as AppAuditRouteImport } from './routes/_app/audit'
 import { Route as AppDevicesRouteImport } from './routes/_app/devices'
 import { Route as AppGroupsRouteImport } from './routes/_app/groups'
 import { Route as AppMonitoringRouteImport } from './routes/_app/monitoring'
 import { Route as AppPatchesRouteImport } from './routes/_app/patches'
+import { Route as AppReportsRouteImport } from './routes/_app/reports'
 import { Route as AppScriptsRouteImport } from './routes/_app/scripts'
 import { Route as AppSecurityRouteImport } from './routes/_app/security'
+import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppSitesRouteImport } from './routes/_app/sites'
 import { Route as AppSoftwareRouteImport } from './routes/_app/software'
 import { Route as AppTeamRouteImport } from './routes/_app/team'
@@ -71,6 +74,11 @@ const AppAdminRoute = AppAdminRouteImport.update({
   path: '/admin',
   getParentRoute: () => AppRoute,
 } as any)
+const AppApprovalsRoute = AppApprovalsRouteImport.update({
+  id: '/approvals',
+  path: '/approvals',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppAuditRoute = AppAuditRouteImport.update({
   id: '/audit',
   path: '/audit',
@@ -96,6 +104,11 @@ const AppPatchesRoute = AppPatchesRouteImport.update({
   path: '/patches',
   getParentRoute: () => AppRoute,
 } as any)
+const AppReportsRoute = AppReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppScriptsRoute = AppScriptsRouteImport.update({
   id: '/scripts',
   path: '/scripts',
@@ -104,6 +117,11 @@ const AppScriptsRoute = AppScriptsRouteImport.update({
 const AppSecurityRoute = AppSecurityRouteImport.update({
   id: '/security',
   path: '/security',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSettingsRoute = AppSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSitesRoute = AppSitesRouteImport.update({
@@ -150,13 +168,16 @@ export interface FileRoutesByFullPath {
   '/reset-password': typeof ResetPasswordRoute
   '/setup': typeof SetupRoute
   '/admin': typeof AppAdminRoute
+  '/approvals': typeof AppApprovalsRoute
   '/audit': typeof AppAuditRoute
   '/devices': typeof AppDevicesRouteWithChildren
   '/groups': typeof AppGroupsRoute
   '/monitoring': typeof AppMonitoringRoute
   '/patches': typeof AppPatchesRoute
+  '/reports': typeof AppReportsRoute
   '/scripts': typeof AppScriptsRoute
   '/security': typeof AppSecurityRoute
+  '/settings': typeof AppSettingsRoute
   '/sites': typeof AppSitesRoute
   '/software': typeof AppSoftwareRoute
   '/team': typeof AppTeamRoute
@@ -172,12 +193,15 @@ export interface FileRoutesByTo {
   '/reset-password': typeof ResetPasswordRoute
   '/setup': typeof SetupRoute
   '/admin': typeof AppAdminRoute
+  '/approvals': typeof AppApprovalsRoute
   '/audit': typeof AppAuditRoute
   '/groups': typeof AppGroupsRoute
   '/monitoring': typeof AppMonitoringRoute
   '/patches': typeof AppPatchesRoute
+  '/reports': typeof AppReportsRoute
   '/scripts': typeof AppScriptsRoute
   '/security': typeof AppSecurityRoute
+  '/settings': typeof AppSettingsRoute
   '/sites': typeof AppSitesRoute
   '/software': typeof AppSoftwareRoute
   '/team': typeof AppTeamRoute
@@ -196,13 +220,16 @@ export interface FileRoutesById {
   '/reset-password': typeof ResetPasswordRoute
   '/setup': typeof SetupRoute
   '/_app/admin': typeof AppAdminRoute
+  '/_app/approvals': typeof AppApprovalsRoute
   '/_app/audit': typeof AppAuditRoute
   '/_app/devices': typeof AppDevicesRouteWithChildren
   '/_app/groups': typeof AppGroupsRoute
   '/_app/monitoring': typeof AppMonitoringRoute
   '/_app/patches': typeof AppPatchesRoute
+  '/_app/reports': typeof AppReportsRoute
   '/_app/scripts': typeof AppScriptsRoute
   '/_app/security': typeof AppSecurityRoute
+  '/_app/settings': typeof AppSettingsRoute
   '/_app/sites': typeof AppSitesRoute
   '/_app/software': typeof AppSoftwareRoute
   '/_app/team': typeof AppTeamRoute
@@ -222,13 +249,16 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/setup'
     | '/admin'
+    | '/approvals'
     | '/audit'
     | '/devices'
     | '/groups'
     | '/monitoring'
     | '/patches'
+    | '/reports'
     | '/scripts'
     | '/security'
+    | '/settings'
     | '/sites'
     | '/software'
     | '/team'
@@ -244,12 +274,15 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/setup'
     | '/admin'
+    | '/approvals'
     | '/audit'
     | '/groups'
     | '/monitoring'
     | '/patches'
+    | '/reports'
     | '/scripts'
     | '/security'
+    | '/settings'
     | '/sites'
     | '/software'
     | '/team'
@@ -267,13 +300,16 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/setup'
     | '/_app/admin'
+    | '/_app/approvals'
     | '/_app/audit'
     | '/_app/devices'
     | '/_app/groups'
     | '/_app/monitoring'
     | '/_app/patches'
+    | '/_app/reports'
     | '/_app/scripts'
     | '/_app/security'
+    | '/_app/settings'
     | '/_app/sites'
     | '/_app/software'
     | '/_app/team'
@@ -352,6 +388,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAdminRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/approvals': {
+      id: '/_app/approvals'
+      path: '/approvals'
+      fullPath: '/approvals'
+      preLoaderRoute: typeof AppApprovalsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/audit': {
       id: '/_app/audit'
       path: '/audit'
@@ -387,6 +430,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppPatchesRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/reports': {
+      id: '/_app/reports'
+      path: '/reports'
+      fullPath: '/reports'
+      preLoaderRoute: typeof AppReportsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/scripts': {
       id: '/_app/scripts'
       path: '/scripts'
@@ -399,6 +449,13 @@ declare module '@tanstack/react-router' {
       path: '/security'
       fullPath: '/security'
       preLoaderRoute: typeof AppSecurityRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/settings': {
+      id: '/_app/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof AppSettingsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/sites': {
@@ -469,13 +526,16 @@ const AppDevicesRouteWithChildren = AppDevicesRoute._addFileChildren(
 
 interface AppRouteChildren {
   AppAdminRoute: typeof AppAdminRoute
+  AppApprovalsRoute: typeof AppApprovalsRoute
   AppAuditRoute: typeof AppAuditRoute
   AppDevicesRoute: typeof AppDevicesRouteWithChildren
   AppGroupsRoute: typeof AppGroupsRoute
   AppMonitoringRoute: typeof AppMonitoringRoute
   AppPatchesRoute: typeof AppPatchesRoute
+  AppReportsRoute: typeof AppReportsRoute
   AppScriptsRoute: typeof AppScriptsRoute
   AppSecurityRoute: typeof AppSecurityRoute
+  AppSettingsRoute: typeof AppSettingsRoute
   AppSitesRoute: typeof AppSitesRoute
   AppSoftwareRoute: typeof AppSoftwareRoute
   AppTeamRoute: typeof AppTeamRoute
@@ -485,13 +545,16 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppAdminRoute: AppAdminRoute,
+  AppApprovalsRoute: AppApprovalsRoute,
   AppAuditRoute: AppAuditRoute,
   AppDevicesRoute: AppDevicesRouteWithChildren,
   AppGroupsRoute: AppGroupsRoute,
   AppMonitoringRoute: AppMonitoringRoute,
   AppPatchesRoute: AppPatchesRoute,
+  AppReportsRoute: AppReportsRoute,
   AppScriptsRoute: AppScriptsRoute,
   AppSecurityRoute: AppSecurityRoute,
+  AppSettingsRoute: AppSettingsRoute,
   AppSitesRoute: AppSitesRoute,
   AppSoftwareRoute: AppSoftwareRoute,
   AppTeamRoute: AppTeamRoute,

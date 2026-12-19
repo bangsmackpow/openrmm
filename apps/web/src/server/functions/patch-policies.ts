@@ -8,6 +8,12 @@ import { validatePolicyTarget } from "#/server/functions/policy-targets";
 import { loadPatchesPageData } from "#/server/patches/page-data";
 import { loadPatchPolicyRows } from "#/server/patches/policies";
 import {
+  formatMaintenanceDays,
+  isValidTimezone,
+  normalizeMaintenanceDays,
+  normalizeMaintenanceMinute,
+  normalizeMaintenanceTimezone,
+  PATCH_POLICY_MAX_DEADLINE_DAYS,
   PATCH_POLICY_MAX_DEFERRAL_DAYS,
   PATCH_POLICY_MAX_PRECEDENCE,
   PATCH_REBOOT_MODES,
@@ -15,16 +21,38 @@ import {
 } from "#/lib/patch-policies";
 import { POLICY_TARGET_TYPES } from "#/lib/policy-targets";
 
-const patchPolicyFieldsSchema = z.object({
-  name: z.string().trim().min(2).max(80),
-  targetType: z.enum(POLICY_TARGET_TYPES),
-  targetId: z.string().trim().max(200).nullable().optional(),
-  enabled: z.boolean().default(true),
-  precedence: z.number().int().min(0).max(PATCH_POLICY_MAX_PRECEDENCE),
-  deferralDays: z.number().int().min(0).max(PATCH_POLICY_MAX_DEFERRAL_DAYS),
-  updateScope: z.enum(PATCH_UPDATE_SCOPES),
-  rebootMode: z.enum(PATCH_REBOOT_MODES),
-});
+const patchPolicyFieldsSchema = z
+  .object({
+    name: z.string().trim().min(2).max(80),
+    targetType: z.enum(POLICY_TARGET_TYPES),
+    targetId: z.string().trim().max(200).nullable().optional(),
+    enabled: z.boolean().default(true),
+    precedence: z.number().int().min(0).max(PATCH_POLICY_MAX_PRECEDENCE),
+    deferralDays: z.number().int().min(0).max(PATCH_POLICY_MAX_DEFERRAL_DAYS),
+    updateScope: z.enum(PATCH_UPDATE_SCOPES),
+    rebootMode: z.enum(PATCH_REBOOT_MODES),
+    maintenanceDays: z.array(z.number().int().min(0).max(6)).max(7).default([]),
+    maintenanceStartMinute: z.number().int().min(0).max(1439).nullable().default(null),
+    maintenanceEndMinute: z.number().int().min(0).max(1439).nullable().default(null),
+    maintenanceTimezone: z
+      .string()
+      .trim()
+      .max(64)
+      .default("UTC")
+      .refine((value) => isValidTimezone(value), "Choose a valid time zone."),
+    deadlineDays: z.number().int().min(0).max(PATCH_POLICY_MAX_DEADLINE_DAYS).default(0),
+  })
+  .refine(
+    (data) => (data.maintenanceStartMinute === null) === (data.maintenanceEndMinute === null),
+    { message: "Set both a maintenance window start and end time, or leave both empty.", path: ["maintenanceEndMinute"] },
+  )
+  .refine(
+    (data) =>
+      data.maintenanceStartMinute === null ||
+      data.maintenanceEndMinute === null ||
+      data.maintenanceStartMinute !== data.maintenanceEndMinute,
+    { message: "Maintenance window start and end must be different.", path: ["maintenanceEndMinute"] },
+  );
 
 async function assertUniquePolicyName(tenantId: string, name: string, excludeId?: string): Promise<void> {
   const duplicate = await env.DB.prepare(
@@ -47,11 +75,16 @@ export const createPatchPolicyFn = createServerFn({ method: "POST" })
 
     const id = `ppol_${randomUUID()}`;
     const now = isoNow();
+    const maintenanceDays = normalizeMaintenanceDays(data.maintenanceDays);
+    const maintenanceStartMinute = normalizeMaintenanceMinute(data.maintenanceStartMinute);
+    const maintenanceEndMinute = normalizeMaintenanceMinute(data.maintenanceEndMinute);
+    const maintenanceTimezone = normalizeMaintenanceTimezone(data.maintenanceTimezone);
     await env.DB.prepare(
       `INSERT INTO patch_policies
          (id, tenant_id, name, target_type, target_id, enabled, precedence, deferral_days, update_scope,
-          reboot_mode, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          reboot_mode, maintenance_days, maintenance_start_minute, maintenance_end_minute, maintenance_timezone,
+          deadline_days, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         id,
@@ -64,6 +97,11 @@ export const createPatchPolicyFn = createServerFn({ method: "POST" })
         data.deferralDays,
         data.updateScope,
         data.rebootMode,
+        formatMaintenanceDays(maintenanceDays),
+        maintenanceStartMinute,
+        maintenanceEndMinute,
+        maintenanceTimezone,
+        data.deadlineDays,
         ctx.user.id,
         now,
         now,
@@ -86,6 +124,11 @@ export const createPatchPolicyFn = createServerFn({ method: "POST" })
         deferralDays: data.deferralDays,
         updateScope: data.updateScope,
         rebootMode: data.rebootMode,
+        maintenanceDays,
+        maintenanceStartMinute,
+        maintenanceEndMinute,
+        maintenanceTimezone,
+        deadlineDays: data.deadlineDays,
       },
     });
     return {
@@ -108,10 +151,15 @@ export const updatePatchPolicyFn = createServerFn({ method: "POST" })
     await assertUniquePolicyName(ctx.tenant.id, name, data.policyId);
     const target = await validatePolicyTarget(ctx.tenant.id, data.targetType, data.targetId);
     const now = isoNow();
+    const maintenanceDays = normalizeMaintenanceDays(data.maintenanceDays);
+    const maintenanceStartMinute = normalizeMaintenanceMinute(data.maintenanceStartMinute);
+    const maintenanceEndMinute = normalizeMaintenanceMinute(data.maintenanceEndMinute);
+    const maintenanceTimezone = normalizeMaintenanceTimezone(data.maintenanceTimezone);
     await env.DB.prepare(
       `UPDATE patch_policies
           SET name = ?, target_type = ?, target_id = ?, enabled = ?, precedence = ?, deferral_days = ?,
-              update_scope = ?, reboot_mode = ?, updated_at = ?
+              update_scope = ?, reboot_mode = ?, maintenance_days = ?, maintenance_start_minute = ?,
+              maintenance_end_minute = ?, maintenance_timezone = ?, deadline_days = ?, updated_at = ?
         WHERE id = ? AND tenant_id = ?`,
     )
       .bind(
@@ -123,6 +171,11 @@ export const updatePatchPolicyFn = createServerFn({ method: "POST" })
         data.deferralDays,
         data.updateScope,
         data.rebootMode,
+        formatMaintenanceDays(maintenanceDays),
+        maintenanceStartMinute,
+        maintenanceEndMinute,
+        maintenanceTimezone,
+        data.deadlineDays,
         now,
         data.policyId,
         ctx.tenant.id,
@@ -152,6 +205,11 @@ export const updatePatchPolicyFn = createServerFn({ method: "POST" })
         updateScope: data.updateScope,
         previousRebootMode: existing.reboot_mode,
         rebootMode: data.rebootMode,
+        maintenanceDays,
+        maintenanceStartMinute,
+        maintenanceEndMinute,
+        maintenanceTimezone,
+        deadlineDays: data.deadlineDays,
       },
     });
     return {

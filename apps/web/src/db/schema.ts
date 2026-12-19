@@ -8,6 +8,52 @@ import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from
  * read/written identically from Drizzle and the Durable Object.
  */
 
+/**
+ * Workspace-scoped security and notification settings. Absent rows fall back
+ * to conservative defaults in server/settings.ts.
+ */
+export const tenantSettings = sqliteTable("tenant_settings", {
+  tenantId: text("tenant_id").primaryKey(),
+  alertEmailTo: text("alert_email_to"),
+  alertMinSeverity: text("alert_min_severity").notNull().default("info"),
+  notifySecurityAlerts: integer("notify_security_alerts").notNull().default(1),
+  requireTwoFactor: integer("require_two_factor").notNull().default(0),
+  requireUninstallApproval: integer("require_uninstall_approval").notNull().default(0),
+  patchDeadlineDays: integer("patch_deadline_days").notNull().default(14),
+  vulnerabilitySlaDays: integer("vulnerability_sla_days").notNull().default(7),
+  updatedBy: text("updated_by"),
+  updatedAt: text("updated_at").notNull(),
+});
+
+/**
+ * Two-person approval requests for high-risk operations (currently software
+ * uninstalls). Payloads are executed only after a different admin approves.
+ */
+export const approvalRequests = sqliteTable(
+  "approval_requests",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    action: text("action").notNull(),
+    payloadJson: text("payload_json").notNull(),
+    reason: text("reason"),
+    requestedBy: text("requested_by").notNull(),
+    status: text("status").notNull().default("pending"),
+    decidedBy: text("decided_by"),
+    decidedAt: text("decided_at"),
+    decisionNote: text("decision_note"),
+    executedAt: text("executed_at"),
+    resultJson: text("result_json"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("approval_requests_tenant_status_idx").on(table.tenantId, table.status),
+    index("approval_requests_tenant_created_idx").on(table.tenantId, table.createdAt),
+  ],
+);
+
 export const enrollmentTokens = sqliteTable(
   "enrollment_tokens",
   {
@@ -473,6 +519,13 @@ export const patchPolicies = sqliteTable(
     deferralDays: integer("deferral_days").notNull().default(0),
     updateScope: text("update_scope").notNull().default("security_critical"),
     rebootMode: text("reboot_mode").notNull().default("never"),
+    /** Comma-separated day numbers (0=Sunday..6=Saturday); empty means any day. */
+    maintenanceDays: text("maintenance_days").notNull().default(""),
+    maintenanceStartMinute: integer("maintenance_start_minute"),
+    maintenanceEndMinute: integer("maintenance_end_minute"),
+    maintenanceTimezone: text("maintenance_timezone").notNull().default("UTC"),
+    /** Days after first seen missing before a policy update is overdue (0 = workspace setting). */
+    deadlineDays: integer("deadline_days").notNull().default(0),
     createdBy: text("created_by"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
@@ -662,7 +715,14 @@ export const deviceVulnerabilities = sqliteTable(
     installedBuild: text("installed_build"),
     fixedBuild: text("fixed_build"),
     kbArticlesJson: text("kb_articles_json").notNull().default("[]"),
+    /** Machine status: open or resolved (auto-resolved when build reaches fixed build). */
     status: text("status").notNull().default("open"),
+    /** Operator workflow: open, acknowledged, accepted_risk, remediating, resolved. */
+    workflowStatus: text("workflow_status").notNull().default("open"),
+    workflowUpdatedBy: text("workflow_updated_by"),
+    workflowUpdatedAt: text("workflow_updated_at"),
+    workflowNote: text("workflow_note"),
+    patchOperationId: text("patch_operation_id"),
     detectedAt: text("detected_at").notNull(),
     resolvedAt: text("resolved_at"),
     lastEvaluatedAt: text("last_evaluated_at").notNull(),

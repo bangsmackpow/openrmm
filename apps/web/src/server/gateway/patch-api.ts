@@ -1,5 +1,6 @@
 import { patchScanUploadSchema } from "@rmm/protocol";
 import { computePatchCounts, parseJsonArray, type StoredPatchUpdate } from "#/server/patches/shared";
+import { runVulnerabilityTick } from "#/server/vulnerabilities/assess";
 import { authenticateDevice, recordDeviceWanIp } from "./agent-api";
 import { isoNow } from "./shared";
 import { gatewayStub } from "./stub";
@@ -129,6 +130,24 @@ export async function handlePatchUpload(request: Request, env: Env): Promise<Res
         now,
       )
       .run();
+  }
+
+  if (input.ok) {
+    // Reassess this device against the cached Microsoft catalog immediately so
+    // patched CVEs resolve right after the post-install scan (and one-click
+    // remediation shows resolution without waiting for the six-hour cron).
+    // Skip when the release catalog is missing or stale; the cron will refresh.
+    try {
+      const release = await env.DB.prepare(
+        "SELECT synced_at FROM vuln_sync_state WHERE scope LIKE 'release:%' ORDER BY synced_at DESC LIMIT 1",
+      ).first<{ synced_at: string }>();
+      const syncedMs = release ? Date.parse(release.synced_at) : NaN;
+      if (Number.isFinite(syncedMs) && Date.now() - syncedMs < 24 * 60 * 60 * 1000) {
+        await runVulnerabilityTick(env, { deviceIds: [device.id] });
+      }
+    } catch (error) {
+      console.warn("patch upload: vulnerability reassessment failed", error);
+    }
   }
 
   try {

@@ -1,5 +1,5 @@
 import { Link, Outlet, createFileRoute, redirect, useNavigate, useRouter } from "@tanstack/react-router";
-import { Activity, Building2, FileText, Layers, LayoutDashboard, LoaderCircle, LogOut, MapPin, MonitorSmartphone, Package, ScrollText, Shield, ShieldAlert, ShieldCheck, Users } from "lucide-react";
+import { Activity, BarChart3, Building2, ClipboardCheck, FileText, Layers, LayoutDashboard, LoaderCircle, LogOut, MapPin, MonitorSmartphone, Package, ScrollText, Settings, Shield, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "#/components/Brand";
 import { authClient } from "#/lib/auth-client";
@@ -89,12 +89,23 @@ function AppLayout() {
           <Link to="/vulnerabilities" activeProps={{ "data-status": "active" }} className="nav-link">
             <ShieldAlert className="h-4 w-4" /> Vulnerabilities
           </Link>
+          <Link to="/reports" activeProps={{ "data-status": "active" }} className="nav-link">
+            <BarChart3 className="h-4 w-4" /> Reports
+          </Link>
+          <Link to="/approvals" activeProps={{ "data-status": "active" }} className="nav-link">
+            <ClipboardCheck className="h-4 w-4" /> Approvals
+          </Link>
           <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link">
             <Activity className="h-4 w-4" /> Monitoring
           </Link>
           {canAdmin && (
             <Link to="/audit" activeProps={{ "data-status": "active" }} className="nav-link">
               <ScrollText className="h-4 w-4" /> Audit log
+            </Link>
+          )}
+          {canAdmin && (
+            <Link to="/settings" activeProps={{ "data-status": "active" }} className="nav-link">
+              <Settings className="h-4 w-4" /> Workspace settings
             </Link>
           )}
           <Link to="/security" activeProps={{ "data-status": "active" }} className="nav-link">
@@ -160,12 +171,23 @@ function AppLayout() {
             <Link to="/vulnerabilities" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <ShieldAlert className="h-4 w-4" />
             </Link>
+            <Link to="/reports" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <BarChart3 className="h-4 w-4" />
+            </Link>
+            <Link to="/approvals" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <ClipboardCheck className="h-4 w-4" />
+            </Link>
             <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Activity className="h-4 w-4" />
             </Link>
             {canAdmin && (
               <Link to="/audit" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
                 <ScrollText className="h-4 w-4" />
+              </Link>
+            )}
+            {canAdmin && (
+              <Link to="/settings" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+                <Settings className="h-4 w-4" />
               </Link>
             )}
             <Link to="/security" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
@@ -192,6 +214,20 @@ function AppLayout() {
         </header>
 
         <main className="mx-auto w-full max-w-[1320px] px-4 py-6 sm:px-7 lg:px-10 lg:py-9">
+          {app.twoFactorRequired && !app.twoFactorEnabled && (
+            <div
+              role="alert"
+              className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.08] px-4 py-3 text-sm text-amber-100"
+            >
+              <span>
+                This workspace requires two-factor authentication. Enable an authenticator app before using workspace
+                pages and actions.
+              </span>
+              <Link to="/security" className="btn btn-primary btn-sm no-underline">
+                Open Security
+              </Link>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

@@ -18,7 +18,7 @@ export const getAuthEmailStatusFn = createServerFn({ method: "GET" }).handler(as
 }));
 
 export const getSecurityOverviewFn = createServerFn({ method: "GET" }).handler(async () => {
-  const ctx = await requireMember();
+  const ctx = await requireMember({ allowWithoutTwoFactor: true });
   const row = await env.DB.prepare(
     "SELECT email_verified, two_factor_enabled FROM user WHERE id = ? LIMIT 1",
   )

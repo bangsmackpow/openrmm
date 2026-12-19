@@ -1,27 +1,36 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
   ExternalLink,
   LoaderCircle,
   RefreshCw,
+  RotateCcw,
   Search,
   Shield,
+  ShieldOff,
+  Wrench,
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatDateTime, formatRelativeTime, friendlyError } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
+  isExploitedVulnerability,
   VULNERABILITY_SEVERITY_OPTIONS,
+  VULNERABILITY_WORKFLOW_LABELS,
   vulnerabilitySeverityClass,
+  vulnerabilityWorkflowBadgeClass,
   type VulnerabilitiesPageData,
   type VulnerabilityFindingView,
 } from "#/lib/vulnerabilities";
 import {
   getVulnerabilitiesPageFn,
+  remediateFindingFn,
   syncVulnerabilityCatalogFn,
+  updateFindingWorkflowFn,
 } from "#/server/functions/vulnerabilities";
 
 export const Route = createFileRoute("/_app/vulnerabilities")({
@@ -92,6 +101,7 @@ function VulnerabilitiesPage() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [busyFinding, setBusyFinding] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
 
@@ -180,6 +190,54 @@ function VulnerabilitiesPage() {
     }
   }
 
+  async function handleWorkflow(finding: VulnerabilityFindingView, action: "acknowledge" | "accept_risk" | "reopen") {
+    let note: string | undefined;
+    if (action === "accept_risk") {
+      const entered = window.prompt(
+        `Accept the risk for ${finding.cveNumber} on ${finding.deviceName}? Enter a short justification (required) - the finding stays visible and suppresses CVE SLA alerts.`,
+      );
+      if (entered === null) return;
+      note = entered.trim();
+      if (note.length < 3) {
+        setError("Add a short note explaining why this vulnerability risk is accepted.");
+        return;
+      }
+    }
+    setBusyFinding(`${action}:${finding.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await updateFindingWorkflowFn({ data: { findingId: finding.id, action, note } });
+      await load(query, "refresh");
+      setNotice({
+        tone: "ok",
+        text: `${finding.cveNumber} on ${finding.deviceName} is now ${VULNERABILITY_WORKFLOW_LABELS[result.workflowStatus].toLowerCase()}.`,
+      });
+    } catch (cause) {
+      setError(friendlyError(cause));
+    } finally {
+      setBusyFinding(null);
+    }
+  }
+
+  async function handleRemediate(finding: VulnerabilityFindingView) {
+    setBusyFinding(`remediate:${finding.id}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await remediateFindingFn({ data: { findingId: finding.id, rebootMode: "never" } });
+      await load(query, "refresh");
+      setNotice({
+        tone: "ok",
+        text: `Remediation started for ${finding.cveNumber} on ${finding.deviceName}: installing ${result.updateCount} Windows update(s). The finding resolves automatically after the patch scan reports the fixed build.`,
+      });
+    } catch (cause) {
+      setError(friendlyError(cause));
+    } finally {
+      setBusyFinding(null);
+    }
+  }
+
   const totalPages = Math.max(1, Math.ceil(data.totalFindings / data.pageSize));
   const hasFilters = Boolean(query.search || query.severity || query.deviceId || query.status !== "open");
   const requestSequence = data.findings.length === 0 ? 0 : data.page * data.pageSize + 1;
@@ -195,8 +253,10 @@ function VulnerabilitiesPage() {
           </h1>
           <p className="mt-1.5 max-w-3xl text-sm leading-relaxed text-mist-500">
             Windows OS CVE assessment from the Microsoft Security Update Guide using each endpoint&apos;s reported OS
-            build and patch-scan data. Remediation links point to the fixing KB and the endpoint&apos;s patch workflow.
-            Third-party application vulnerability assessment is planned for a later phase.
+            build and patch-scan data. Remediate an open finding with one click - it installs the matching missing
+            Windows update and resolves automatically once the endpoint reports the fixed build. Acknowledge, accept
+            risk with a note, or reopen findings to track the workflow. Third-party application vulnerability
+            assessment is planned for a later phase.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -460,7 +520,7 @@ function VulnerabilitiesPage() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1320px] border-collapse text-left" data-testid="vuln-findings-table">
+            <table className="w-full min-w-[1580px] border-collapse text-left" data-testid="vuln-findings-table">
               <thead>
                 <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
                   <th className="px-4 py-2.5 font-bold">Device</th>
@@ -468,6 +528,7 @@ function VulnerabilitiesPage() {
                   <th className="px-3 py-2.5 font-bold">Severity</th>
                   <th className="px-3 py-2.5 font-bold">Build</th>
                   <th className="px-3 py-2.5 font-bold">Remediation</th>
+                  <th className="px-3 py-2.5 font-bold">Status &amp; actions</th>
                   <th className="px-4 py-2.5 font-bold">Detected</th>
                 </tr>
               </thead>
@@ -498,7 +559,7 @@ function VulnerabilitiesPage() {
                             {finding.cveNumber}
                             <ExternalLink className="h-2.5 w-2.5" />
                           </a>
-                          {finding.exploited && finding.exploited.toLowerCase() === "yes" && (
+                          {isExploitedVulnerability(finding.exploited) && (
                             <span className="badge badge-fail">Exploited</span>
                           )}
                           {finding.status === "resolved" && <span className="badge badge-ok">Resolved</span>}
@@ -558,10 +619,96 @@ function VulnerabilitiesPage() {
                           </p>
                         )}
                       </td>
+                      <td className="px-3 py-3 align-top">
+                        <span className={vulnerabilityWorkflowBadgeClass(finding.workflowStatus)}>
+                          {VULNERABILITY_WORKFLOW_LABELS[finding.workflowStatus]}
+                        </span>
+                        {finding.workflowNote && finding.workflowStatus !== "resolved" && (
+                          <p className="mt-1 max-w-[190px] text-[10.5px] leading-snug text-mist-500" title={finding.workflowNote}>
+                            {finding.workflowNote}
+                          </p>
+                        )}
+                        {finding.status === "open" && (
+                          <div className="mt-1.5 flex max-w-[210px] flex-wrap gap-1.5">
+                            {finding.workflowStatus !== "accepted_risk" && (
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => void handleRemediate(finding)}
+                                disabled={busyFinding !== null}
+                                data-testid={`vuln-remediate-${finding.id}`}
+                                title={`Install the missing Windows update that fixes ${finding.cveNumber}`}
+                              >
+                                {busyFinding === `remediate:${finding.id}` ? (
+                                  <LoaderCircle className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Wrench className="h-3 w-3" />
+                                )}
+                                Remediate
+                              </button>
+                            )}
+                            {finding.workflowStatus === "open" && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleWorkflow(finding, "acknowledge")}
+                                disabled={busyFinding !== null}
+                                data-testid={`vuln-ack-${finding.id}`}
+                              >
+                                {busyFinding === `acknowledge:${finding.id}` ? (
+                                  <LoaderCircle className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Check className="h-3 w-3" />
+                                )}
+                                Acknowledge
+                              </button>
+                            )}
+                            {finding.workflowStatus === "open" && data.canAdmin && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleWorkflow(finding, "accept_risk")}
+                                disabled={busyFinding !== null}
+                                data-testid={`vuln-accept-${finding.id}`}
+                                title="Accept the risk with a required justification note"
+                              >
+                                <ShieldOff className="h-3 w-3" />
+                                Accept risk
+                              </button>
+                            )}
+                            {finding.workflowStatus !== "open" && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => void handleWorkflow(finding, "reopen")}
+                                disabled={busyFinding !== null}
+                                data-testid={`vuln-reopen-${finding.id}`}
+                              >
+                                {busyFinding === `reopen:${finding.id}` ? (
+                                  <LoaderCircle className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="h-3 w-3" />
+                                )}
+                                Reopen
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {finding.patchOperationId && finding.workflowStatus !== "resolved" && (
+                          <p className="mt-1 font-mono text-[10px] text-mist-600" title="Remediation patch operation">
+                            {finding.patchOperationId}
+                          </p>
+                        )}
+                      </td>
                       <td className="whitespace-nowrap px-4 py-3 align-top text-[11px] text-mist-500">
                         <span title={formatDateTime(finding.detectedAt)} suppressHydrationWarning>
                           {formatRelativeTime(finding.detectedAt)}
                         </span>
+                        {finding.resolvedAt && (
+                          <p className="mt-0.5 text-[10px] text-emerald-300" suppressHydrationWarning title={formatDateTime(finding.resolvedAt)}>
+                            Resolved {formatRelativeTime(finding.resolvedAt)}
+                          </p>
+                        )}
                       </td>
                     </tr>
                   );
@@ -604,8 +751,10 @@ function VulnerabilitiesPage() {
       <p className="text-[11px] leading-relaxed text-mist-500">
         Assessment covers Windows OS security vulnerabilities published in the latest Microsoft Security Update Guide
         release. Endpoint OS builds come from the Windows Update scan; devices without a scan or with an unsupported
-        Windows build are listed in the device assessment table. Third-party software CVE assessment is planned for a
-        later phase.
+        Windows build are listed in the device assessment table. Remediation installs the matching missing Windows
+        update from the latest scan, and findings auto-resolve when the reported build reaches the fixed build. Accepted
+        risk requires an administrator note and exempts the finding from CVE SLA alerts. Third-party software CVE
+        assessment is planned for a later phase.
       </p>
     </div>
   );

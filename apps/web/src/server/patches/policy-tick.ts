@@ -3,6 +3,8 @@ import { writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import {
+  hasMaintenanceWindow,
+  isWithinMaintenanceWindow,
   patchUpdateIsEligible,
   sortPatchUpdatesByPriority,
 } from "#/lib/patch-policies";
@@ -81,6 +83,7 @@ export async function runPatchPolicyTick(env: Env): Promise<PatchPolicyTickResul
     for (const device of context.devices) {
       const policy = context.effectiveByDeviceId.get(device.id);
       if (!policy || !policy.enabled) continue;
+      if (hasMaintenanceWindow(policy) && !isWithinMaintenanceWindow(nowMs, policy)) continue;
       if (activeDevices.has(device.id) || coolingDevices.has(device.id)) continue;
       if (!onlineSet.has(device.id)) continue;
       const status = statusByDevice.get(device.id);

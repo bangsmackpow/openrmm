@@ -1,0 +1,87 @@
+import type { DevicePostureLevel } from "#/lib/posture";
+
+export const REPORT_TYPES = [
+  "posture-summary",
+  "patch-compliance",
+  "vulnerabilities",
+  "software-inventory",
+] as const;
+export type ReportType = (typeof REPORT_TYPES)[number];
+
+export const REPORT_LABELS: Record<ReportType, string> = {
+  "posture-summary": "Device security posture",
+  "patch-compliance": "Windows patch compliance",
+  vulnerabilities: "Vulnerability findings",
+  "software-inventory": "Installed software inventory",
+};
+
+export interface DevicePostureView {
+  deviceId: string;
+  deviceName: string;
+  siteName: string | null;
+  os: string;
+  osVersion: string | null;
+  agentVersion: string;
+  online: boolean;
+  posture: DevicePostureLevel;
+  reasons: string[];
+  patchScanned: boolean;
+  patchError: string | null;
+  scannedAt: string | null;
+  effectivePolicyName: string | null;
+  deadlineDays: number;
+  missingTotal: number;
+  missingSecurity: number;
+  missingCritical: number;
+  overdueSecurity: number;
+  overdueCritical: number;
+  rebootRequired: boolean;
+  vulnStatus: string;
+  vulnAssessed: boolean;
+  openCritical: number;
+  openImportant: number;
+  exploitedOpen: number;
+  acceptedRiskOpen: number;
+  openTotal: number;
+}
+
+export interface ReportsSummary {
+  totalDevices: number;
+  scannedDevices: number;
+  patchCompliantDevices: number;
+  patchCompliancePercent: number;
+  assessedDevices: number;
+  postureCounts: Record<DevicePostureLevel, number>;
+  openFindings: number;
+  openCritical: number;
+  openImportant: number;
+  exploitedOpen: number;
+  acceptedRiskOpen: number;
+  resolvedLast30Days: number;
+  remediationRatePercent: number;
+  patchOperationsLast30Days: number;
+  patchOperationSuccessRatePercent: number;
+}
+
+export interface ReportsTopFinding {
+  cveNumber: string;
+  title: string;
+  severity: string | null;
+  exploited: boolean;
+  affectedDevices: number;
+}
+
+export interface ReportsPageData {
+  summary: ReportsSummary;
+  devices: DevicePostureView[];
+  topFindings: ReportsTopFinding[];
+  generatedAt: string;
+}
+
+export interface ReportExportResult {
+  type: ReportType;
+  filename: string;
+  csv: string;
+  rowCount: number;
+  generatedAt: string;
+}
