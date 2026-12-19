@@ -9,12 +9,14 @@ import {
   Cpu,
   History,
   LoaderCircle,
+  MapPin,
   Package,
   Play,
   RefreshCw,
   RotateCcw,
   Server,
   Shield,
+  StickyNote,
   Terminal,
   Wifi,
   WifiOff,
@@ -36,7 +38,14 @@ import {
   stageMs,
 } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
-import { cancelJobFn, getDeviceDetailFn, getJobOutputFn, runCommandFn } from "#/server/functions/devices";
+import {
+  cancelJobFn,
+  getDeviceDetailFn,
+  getJobOutputFn,
+  runCommandFn,
+  updateDeviceNotesFn,
+  updateDeviceSiteFn,
+} from "#/server/functions/devices";
 import {
   cancelPatchRebootFn,
   getDevicePatchFn,
@@ -93,6 +102,14 @@ function DeviceDetailPage() {
   const search = Route.useSearch();
 
   const [device, setDevice] = useState(initial.device);
+  const [sites, setSites] = useState(initial.sites);
+  const [selectedSiteId, setSelectedSiteId] = useState(initial.device.siteId ?? "");
+  const [siteSaving, setSiteSaving] = useState(false);
+  const [notesText, setNotesText] = useState(initial.notes?.text ?? "");
+  const [notesSaved, setNotesSaved] = useState(initial.notes?.text ?? "");
+  const [notesUpdatedAt, setNotesUpdatedAt] = useState<string | null>(initial.notes?.updatedAt ?? null);
+  const [notesSaving, setNotesSaving] = useState(false);
+  const [orgNotice, setOrgNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [softwareData, setSoftwareData] = useState(initial.software);
   const [patchData, setPatchData] = useState<DevicePatchData | null>(initial.patch);
   const [patchNotice, setPatchNotice] = useState<{ tone: "ok" | "warn" | "error"; text: string } | null>(null);
@@ -166,6 +183,7 @@ function DeviceDetailPage() {
       ]);
       if (!fresh) return;
       setDevice(fresh.device);
+      setSites(fresh.sites);
       setPatchData(patchFresh);
       setJobs((prev) => {
         const merged = new Map(prev.map((job) => [job.id, job]));
@@ -366,6 +384,40 @@ function DeviceDetailPage() {
       setPatchRebootConfirm(false);
     } finally {
       setPatchRebootSubmitting(false);
+    }
+  }
+
+  async function handleSaveSite() {
+    if (siteSaving) return;
+    setSiteSaving(true);
+    setOrgNotice(null);
+    try {
+      const result = await updateDeviceSiteFn({
+        data: { deviceId, siteId: selectedSiteId.trim() ? selectedSiteId : null },
+      });
+      setDevice((previous) => ({ ...previous, siteId: result.siteId, siteName: result.siteName }));
+      setOrgNotice({ tone: "ok", text: result.siteName ? `Assigned to ${result.siteName}.` : "Device is now unassigned." });
+    } catch (cause) {
+      setOrgNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setSiteSaving(false);
+    }
+  }
+
+  async function handleSaveNotes() {
+    if (notesSaving || notesText === notesSaved) return;
+    setNotesSaving(true);
+    setOrgNotice(null);
+    try {
+      const result = await updateDeviceNotesFn({ data: { deviceId, notes: notesText } });
+      setNotesText(result.notes);
+      setNotesSaved(result.notes);
+      setNotesUpdatedAt(result.updatedAt);
+      setOrgNotice({ tone: "ok", text: "Device notes saved." });
+    } catch (cause) {
+      setOrgNotice({ tone: "error", text: friendlyError(cause) });
+    } finally {
+      setNotesSaving(false);
     }
   }
 
@@ -781,6 +833,8 @@ function DeviceDetailPage() {
               >
                 {device.wanIp ?? "—"}
               </dd>
+              <dt className="text-mist-500">Site</dt>
+              <dd className="truncate text-right font-medium text-mist-100">{device.siteName ?? "Unassigned"}</dd>
               <dt className="text-mist-500">System</dt>
               <dd className="truncate text-right text-mist-100">{osLabel(device.os, device.arch)}</dd>
               <dt className="text-mist-500">Version</dt>
@@ -808,6 +862,103 @@ function DeviceDetailPage() {
                 Scripts execute with the agent&apos;s Windows service identity (LocalSystem). Keep commands scoped and
                 review the output before chaining follow-up actions.
               </p>
+            </div>
+          </section>
+
+          <section className="panel overflow-hidden" data-testid="device-organization">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+              <div className="flex items-center gap-2">
+                <MapPin className="h-4 w-4 text-mist-500" />
+                <h2 className="text-sm font-semibold text-mist-100">Site &amp; notes</h2>
+              </div>
+              <Link
+                to="/sites"
+                className="text-[11px] font-medium text-brand-300 no-underline hover:text-brand-200"
+              >
+                Manage sites
+              </Link>
+            </div>
+            <div className="space-y-3 px-4 py-3.5 text-[12.5px]">
+              {orgNotice && (
+                <div
+                  role={orgNotice.tone === "error" ? "alert" : "status"}
+                  className={`rounded-lg border px-3 py-2 text-[11.5px] leading-relaxed ${
+                    orgNotice.tone === "error"
+                      ? "border-red-400/25 bg-red-400/10 text-red-200"
+                      : "border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100"
+                  }`}
+                >
+                  {orgNotice.text}
+                </div>
+              )}
+              <div>
+                <label htmlFor="device-site" className="label">
+                  Site
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    id="device-site"
+                    className="input min-w-0 flex-1 py-1.5 text-xs"
+                    value={selectedSiteId}
+                    onChange={(event) => setSelectedSiteId(event.target.value)}
+                  >
+                    <option value="">Unassigned</option>
+                    {sites.map((site) => (
+                      <option key={site.id} value={site.id}>
+                        {site.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleSaveSite()}
+                    disabled={siteSaving || selectedSiteId === (device.siteId ?? "")}
+                  >
+                    {siteSaving ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <MapPin className="h-3.5 w-3.5" />}
+                    Save
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="device-notes" className="label">
+                    <StickyNote className="mr-1 inline h-3 w-3" /> Notes
+                  </label>
+                  {notesUpdatedAt && (
+                    <span className="mb-1.5 text-[10.5px] text-mist-500" suppressHydrationWarning>
+                      Updated {formatRelativeTime(notesUpdatedAt)}
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  id="device-notes"
+                  className="input resize-y text-xs leading-relaxed"
+                  rows={5}
+                  maxLength={8000}
+                  value={notesText}
+                  onChange={(event) => setNotesText(event.target.value)}
+                  placeholder="Warranty info, installed hardware, site contact, maintenance quirks..."
+                />
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-mist-500">
+                    {notesText.length} / 8000{notesText !== notesSaved ? " · unsaved changes" : ""}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleSaveNotes()}
+                    disabled={notesSaving || notesText === notesSaved}
+                  >
+                    {notesSaving ? (
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Check className="h-3.5 w-3.5" />
+                    )}
+                    Save notes
+                  </button>
+                </div>
+              </div>
             </div>
           </section>
 

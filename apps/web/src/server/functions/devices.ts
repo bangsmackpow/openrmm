@@ -18,6 +18,7 @@ import { mintRealtimeTicket, randomToken, sha256Hex } from "#/server/gateway/cry
 import { isoNow, type JobRow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { decryptJobRow, openText, sealText } from "#/server/security/data-crypto";
+import { loadTenantGroups, type DeviceGroupView, type GroupDevice } from "#/server/groups";
 
 /**
  * Origin used by machine clients (agent, installer, downloads, realtime WSS).
@@ -54,6 +55,8 @@ export interface DeviceView {
   id: string;
   name: string;
   hostname: string;
+  siteId: string | null;
+  siteName: string | null;
   os: string;
   osVersion: string | null;
   arch: string;
@@ -75,6 +78,9 @@ export interface DeviceListView extends DeviceView {
 interface DeviceRow {
   id: string;
   tenant_id: string;
+  site_id: string | null;
+  site_name?: string | null;
+  os_caption?: string | null;
   name: string;
   hostname: string;
   os: string;
@@ -114,7 +120,14 @@ function parseCapabilities(value: string): AgentCapabilities {
 }
 
 async function listDeviceRows(tenantId: string): Promise<DeviceRow[]> {
-  const result = await env.DB.prepare("SELECT * FROM devices WHERE tenant_id = ? ORDER BY created_at DESC")
+  const result = await env.DB.prepare(
+    `SELECT d.*, s.name AS site_name, ps.os_caption
+       FROM devices d
+       LEFT JOIN sites s ON s.id = d.site_id AND s.tenant_id = d.tenant_id
+       LEFT JOIN device_patch_status ps ON ps.device_id = d.id AND ps.tenant_id = d.tenant_id
+      WHERE d.tenant_id = ?
+      ORDER BY d.created_at DESC`,
+  )
     .bind(tenantId)
     .all<DeviceRow>();
   return result.results ?? [];
@@ -125,6 +138,8 @@ function toDeviceView(row: DeviceRow, online: boolean): DeviceView {
     id: row.id,
     name: row.name,
     hostname: row.hostname,
+    siteId: row.site_id ?? null,
+    siteName: row.site_name ?? null,
     os: row.os,
     osVersion: row.os_version,
     arch: row.arch,
@@ -137,6 +152,26 @@ function toDeviceView(row: DeviceRow, online: boolean): DeviceView {
     lastSeenAt: row.last_seen_at,
     createdAt: row.created_at,
   };
+}
+
+function toGroupDevice(row: DeviceRow): GroupDevice {
+  return {
+    id: row.id,
+    name: row.name,
+    hostname: row.hostname,
+    os: row.os,
+    osVersion: row.os_version,
+    arch: row.arch,
+    agentVersion: row.agent_version,
+    siteId: row.site_id ?? null,
+    siteName: row.site_name ?? null,
+    osCaption: row.os_caption ?? null,
+  };
+}
+
+export interface SiteOptionView {
+  id: string;
+  name: string;
 }
 
 function parseHealth(row: DeviceHealthRow): DeviceHealthView {
@@ -177,7 +212,7 @@ const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await requireMember();
   const now = isoNow();
-  const [rows, onlineIds, healthResult, alertResult, tokenResult] = await Promise.all([
+  const [rows, onlineIds, healthResult, alertResult, tokenResult, siteResult] = await Promise.all([
     listDeviceRows(ctx.tenant.id),
     gatewayStub(env).getOnlineDeviceIds(),
     env.DB.prepare(
@@ -209,7 +244,12 @@ export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () 
     )
       .bind(ctx.tenant.id, now)
       .all<EnrollmentTokenRow>(),
+    env.DB.prepare("SELECT id, name FROM sites WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
+      .bind(ctx.tenant.id)
+      .all<SiteOptionView>(),
   ]);
+  const groupsResult = await loadTenantGroups(ctx.tenant.id, rows.map(toGroupDevice));
+  const groups: DeviceGroupView[] = groupsResult.groups;
   const online = new Set(onlineIds);
   const healthByDevice = new Map((healthResult.results ?? []).map((row) => [row.device_id, parseHealth(row)]));
   const alertsByDevice = new Map<string, DeviceAlertSummary>();
@@ -247,7 +287,10 @@ export const listDevicesFn = createServerFn({ method: "GET" }).handler(async () 
     : [];
   return {
     devices,
-    enrollmentTokens, canAdmin,
+    enrollmentTokens,
+    canAdmin,
+    sites: siteResult.results ?? [],
+    groups,
     fetchedAt: now,
     agentOrigin: agentOrigin(),
   };
@@ -375,22 +418,123 @@ export const getDeviceDetailFn = createServerFn({ method: "GET" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
     const ctx = await requireMember();
-    const row = await env.DB.prepare("SELECT * FROM devices WHERE id = ? AND tenant_id = ?")
+    const row = await env.DB.prepare(
+      `SELECT d.*, s.name AS site_name, ps.os_caption
+         FROM devices d
+         LEFT JOIN sites s ON s.id = d.site_id AND s.tenant_id = d.tenant_id
+         LEFT JOIN device_patch_status ps ON ps.device_id = d.id AND ps.tenant_id = d.tenant_id
+        WHERE d.id = ? AND d.tenant_id = ?`,
+    )
       .bind(data.deviceId, ctx.tenant.id)
       .first<DeviceRow>();
     if (!row) return null;
 
-    const [onlineIds, jobRows] = await Promise.all([
+    const [onlineIds, jobRows, noteRow, siteRows] = await Promise.all([
       gatewayStub(env).getOnlineDeviceIds(),
       env.DB.prepare("SELECT * FROM jobs WHERE tenant_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 25")
         .bind(ctx.tenant.id, data.deviceId)
         .all<JobRow>(),
+      env.DB.prepare(
+        "SELECT notes, updated_at FROM device_notes WHERE tenant_id = ? AND device_id = ? LIMIT 1",
+      )
+        .bind(ctx.tenant.id, data.deviceId)
+        .first<{ notes: string; updated_at: string }>(),
+      env.DB.prepare("SELECT id, name FROM sites WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
+        .bind(ctx.tenant.id)
+        .all<SiteOptionView>(),
     ]);
 
     return {
       device: toDeviceView(row, onlineIds.includes(row.id)),
       jobs: await Promise.all((jobRows.results ?? []).map((jobRow) => decryptJobRow(env, jobRow))),
+      notes: noteRow ? { text: await openText(env, noteRow.notes), updatedAt: noteRow.updated_at } : null,
+      sites: siteRows.results ?? [],
     };
+  });
+
+const updateDeviceSiteSchema = z.object({
+  deviceId: z.string().min(1),
+  siteId: z.string().min(1).nullable(),
+});
+
+export const updateDeviceSiteFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => updateDeviceSiteSchema.parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireMember();
+    const device = await env.DB.prepare(
+      "SELECT id, name, site_id FROM devices WHERE id = ? AND tenant_id = ?",
+    )
+      .bind(data.deviceId, ctx.tenant.id)
+      .first<{ id: string; name: string; site_id: string | null }>();
+    if (!device) throw new Error("Device not found in this workspace.");
+    let site: { id: string; name: string } | null = null;
+    if (data.siteId) {
+      site = await env.DB.prepare("SELECT id, name FROM sites WHERE id = ? AND tenant_id = ?")
+        .bind(data.siteId, ctx.tenant.id)
+        .first<{ id: string; name: string }>();
+      if (!site) throw new Error("Site not found in this workspace.");
+    }
+    const now = isoNow();
+    await env.DB.prepare("UPDATE devices SET site_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?")
+      .bind(site?.id ?? null, now, device.id, ctx.tenant.id)
+      .run();
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "device.site_updated",
+      targetType: "device",
+      targetId: device.id,
+      metadata: {
+        deviceName: device.name,
+        previousSiteId: device.site_id,
+        siteId: site?.id ?? null,
+        siteName: site?.name ?? null,
+      },
+    });
+    return { deviceId: device.id, siteId: site?.id ?? null, siteName: site?.name ?? null };
+  });
+
+const updateDeviceNotesSchema = z.object({
+  deviceId: z.string().min(1),
+  notes: z.string().max(8000),
+});
+
+export const updateDeviceNotesFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => updateDeviceNotesSchema.parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requireMember();
+    const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
+      .bind(data.deviceId, ctx.tenant.id)
+      .first<{ id: string; name: string }>();
+    if (!device) throw new Error("Device not found in this workspace.");
+    const now = isoNow();
+    const notes = data.notes.replace(/\r\n/g, "\n").trim();
+    if (!notes) {
+      await env.DB.prepare("DELETE FROM device_notes WHERE device_id = ? AND tenant_id = ?")
+        .bind(device.id, ctx.tenant.id)
+        .run();
+    } else {
+      await env.DB.prepare(
+        `INSERT INTO device_notes (device_id, tenant_id, notes, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(device_id) DO UPDATE SET
+           tenant_id = excluded.tenant_id,
+           notes = excluded.notes,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      )
+        .bind(device.id, ctx.tenant.id, await sealText(env, notes), ctx.user.id, now)
+        .run();
+    }
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "device.notes_updated",
+      targetType: "device",
+      targetId: device.id,
+      metadata: { deviceName: device.name, length: notes.length, cleared: notes.length === 0 },
+    });
+    return { deviceId: device.id, notes, updatedAt: notes ? now : null };
   });
 
 export const runCommandFn = createServerFn({ method: "POST" })

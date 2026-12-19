@@ -31,11 +31,30 @@ export const enrollmentTokens = sqliteTable(
   ],
 );
 
+/** Workspace-scoped site/location used to organize devices and target policies. */
+export const sites = sqliteTable(
+  "sites",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    name: text("name").notNull(),
+    description: text("description"),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("sites_tenant_name_uq").on(table.tenantId, table.name),
+    index("sites_tenant_idx").on(table.tenantId),
+  ],
+);
+
 export const devices = sqliteTable(
   "devices",
   {
     id: text("id").primaryKey(),
     tenantId: text("tenant_id").notNull(),
+    siteId: text("site_id"),
     name: text("name").notNull(),
     hostname: text("hostname").notNull(),
     os: text("os").notNull(),
@@ -52,7 +71,62 @@ export const devices = sqliteTable(
     updatedAt: text("updated_at").notNull(),
     lastSeenAt: text("last_seen_at"),
   },
-  (table) => [index("devices_tenant_idx").on(table.tenantId)],
+  (table) => [
+    index("devices_tenant_idx").on(table.tenantId),
+    index("devices_tenant_site_idx").on(table.tenantId, table.siteId),
+  ],
+);
+
+/** Free-form operator notes per device (AES-GCM sealed with DATA_ENCRYPTION_KEY). */
+export const deviceNotes = sqliteTable(
+  "device_notes",
+  {
+    deviceId: text("device_id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    notes: text("notes").notNull(),
+    updatedBy: text("updated_by"),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("device_notes_tenant_idx").on(table.tenantId)],
+);
+
+/**
+ * Custom device groups: static (explicit membership table) or smart (rule
+ * evaluator). Predefined OS groups are code-defined and not stored here.
+ */
+export const deviceGroups = sqliteTable(
+  "device_groups",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    name: text("name").notNull(),
+    description: text("description"),
+    kind: text("kind").notNull().default("static"),
+    rulesJson: text("rules_json"),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("device_groups_tenant_name_uq").on(table.tenantId, table.name),
+    index("device_groups_tenant_idx").on(table.tenantId),
+  ],
+);
+
+export const deviceGroupMemberships = sqliteTable(
+  "device_group_memberships",
+  {
+    groupId: text("group_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    tenantId: text("tenant_id").notNull(),
+    addedBy: text("added_by"),
+    addedAt: text("added_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.groupId, table.deviceId] }),
+    index("device_group_memberships_tenant_idx").on(table.tenantId),
+    index("device_group_memberships_device_idx").on(table.deviceId),
+  ],
 );
 
 export const jobs = sqliteTable(

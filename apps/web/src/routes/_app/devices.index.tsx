@@ -11,8 +11,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { friendlyError, formatDateTime, formatRelativeTime } from "#/lib/format";
+import type { DeviceGroupView } from "#/lib/groups";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
   createEnrollmentTokenFn,
@@ -126,6 +127,10 @@ function HealthSnapshot({ device }: { device: DeviceListView }) {
 function DevicesPage() {
   const initial = Route.useLoaderData();
   const [devices, setDevices] = useState(initial.devices);
+  const [sites, setSites] = useState(initial.sites);
+  const [groups, setGroups] = useState<DeviceGroupView[]>(initial.groups);
+  const [siteFilter, setSiteFilter] = useState("all");
+  const [groupFilter, setGroupFilter] = useState("all");
   const [tokens, setTokens] = useState<EnrollmentTokenView[]>(initial.enrollmentTokens);
   const [fetchedAt, setFetchedAt] = useState(initial.fetchedAt);
   const [refreshing, setRefreshing] = useState(false);
@@ -157,6 +162,8 @@ function DevicesPage() {
     try {
       const next = await listDevicesFn();
       setDevices(next.devices);
+      setSites(next.sites);
+      setGroups(next.groups);
       setTokens(next.enrollmentTokens);
       setFetchedAt(next.fetchedAt);
     } catch {
@@ -249,6 +256,22 @@ function DevicesPage() {
     : "";
 
   const onlineCount = devices.filter((device) => device.online).length;
+  const selectedGroup = groups.find((group) => group.id === groupFilter) ?? null;
+  const filteredDevices = useMemo(() => {
+    const groupMembers = selectedGroup ? new Set(selectedGroup.memberIds) : null;
+    return devices.filter((device) => {
+      if (siteFilter === "unassigned") {
+        if (device.siteId) return false;
+      } else if (siteFilter !== "all" && device.siteId !== siteFilter) {
+        return false;
+      }
+      if (groupMembers && !groupMembers.has(device.id)) return false;
+      return true;
+    });
+  }, [devices, groupFilter, selectedGroup, siteFilter]);
+  const filtersActive = siteFilter !== "all" || groupFilter !== "all";
+  const predefinedGroupOptions = groups.filter((group) => group.predefined);
+  const customGroupOptions = groups.filter((group) => !group.predefined);
 
   return (
     <div className="fade-in space-y-6" data-hydrated={hydrated}>
@@ -530,22 +553,100 @@ function DevicesPage() {
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-mist-600" /> Never seen
               </span>
+              <span className="ml-auto text-mist-500">
+                Showing {filteredDevices.length} of {devices.length}
+              </span>
             </div>
+            <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.06] bg-black/10 px-5 py-2.5">
+              <label htmlFor="device-site-filter" className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                Site
+              </label>
+              <select
+                id="device-site-filter"
+                className="input w-auto py-1.5 text-xs"
+                value={siteFilter}
+                onChange={(event) => setSiteFilter(event.target.value)}
+              >
+                <option value="all">All sites</option>
+                <option value="unassigned">Unassigned</option>
+                {sites.map((site) => (
+                  <option key={site.id} value={site.id}>
+                    {site.name}
+                  </option>
+                ))}
+              </select>
+              <label htmlFor="device-group-filter" className="ml-1 text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                Group
+              </label>
+              <select
+                id="device-group-filter"
+                className="input w-auto py-1.5 text-xs"
+                value={groupFilter}
+                onChange={(event) => setGroupFilter(event.target.value)}
+              >
+                <option value="all">All groups</option>
+                <optgroup label="Predefined OS groups">
+                  {predefinedGroupOptions.map((group) => (
+                    <option key={group.id} value={group.id}>
+                      {group.name} ({group.memberIds.length})
+                    </option>
+                  ))}
+                </optgroup>
+                {customGroupOptions.length > 0 && (
+                  <optgroup label="Custom groups">
+                    {customGroupOptions.map((group) => (
+                      <option key={group.id} value={group.id}>
+                        {group.name} ({group.memberIds.length})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              {filtersActive && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setSiteFilter("all");
+                    setGroupFilter("all");
+                  }}
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
+            {filteredDevices.length === 0 ? (
+              <div className="px-6 py-12 text-center">
+                <p className="text-sm font-medium text-mist-300">No devices match these filters</p>
+                <p className="mt-1 text-xs text-mist-500">Try another site or group, or clear the filters.</p>
+                <button
+                  type="button"
+                  className="btn btn-sm mt-4"
+                  onClick={() => {
+                    setSiteFilter("all");
+                    setGroupFilter("all");
+                  }}
+                >
+                  Clear filters
+                </button>
+              </div>
+            ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1080px] border-collapse text-left">
+              <table className="w-full min-w-[1180px] border-collapse text-left">
                 <thead>
                   <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
                     <th className="w-10 px-4 py-2.5 font-bold">
                       <span className="sr-only">Status</span>
                     </th>
                     <th className="px-2 py-2.5 font-bold">Computer</th>
+                    <th className="px-3 py-2.5 font-bold">Site</th>
                     <th className="px-3 py-2.5 font-bold">LAN IP</th>
                     <th className="px-3 py-2.5 font-bold">CPU / disk / memory</th>
                     <th className="px-5 py-2.5 text-right font-bold">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {devices.map((device) => {
+                  {filteredDevices.map((device) => {
                     const status = healthTone(device);
                     const styles = TONE_STYLES[status.tone];
                     return (
@@ -576,10 +677,17 @@ function DevicesPage() {
                             </span>
                           </Link>
                         </td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-xs">
+                          {device.siteName ? (
+                            <span className="text-mist-300">{device.siteName}</span>
+                          ) : (
+                            <span className="text-mist-600">Unassigned</span>
+                          )}
+                        </td>
                         <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs text-mist-300">
                           {device.lanIp ?? (
                             <span className="text-mist-600" title="Reported by agent 0.6.0+">
-                              —
+                              -
                             </span>
                           )}
                         </td>
@@ -601,6 +709,7 @@ function DevicesPage() {
                 </tbody>
               </table>
             </div>
+            )}
           </>
         )}
       </section>

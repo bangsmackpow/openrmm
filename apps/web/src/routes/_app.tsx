@@ -1,5 +1,5 @@
 import { Link, Outlet, createFileRoute, redirect, useNavigate, useRouter } from "@tanstack/react-router";
-import { Activity, Building2, FileText, LayoutDashboard, LoaderCircle, LogOut, MonitorSmartphone, Package, Shield, ShieldCheck, Users } from "lucide-react";
+import { Activity, Building2, FileText, Layers, LayoutDashboard, LoaderCircle, LogOut, MapPin, MonitorSmartphone, Package, ScrollText, Shield, ShieldCheck, Users } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "#/components/Brand";
 import { authClient } from "#/lib/auth-client";
@@ -29,6 +29,7 @@ function AppLayout() {
     .join("")
     .toUpperCase();
   const roleLabel = app.role === "owner" ? "Owner" : app.role === "admin" ? "Admin" : "Technician";
+  const canAdmin = app.role === "owner" || app.role === "admin";
 
   async function handleSignOut() {
     setSigningOut(true);
@@ -70,6 +71,12 @@ function AppLayout() {
           <Link to="/devices" activeProps={{ "data-status": "active" }} className="nav-link">
             <MonitorSmartphone className="h-4 w-4" /> Devices
           </Link>
+          <Link to="/sites" activeProps={{ "data-status": "active" }} className="nav-link">
+            <MapPin className="h-4 w-4" /> Sites
+          </Link>
+          <Link to="/groups" activeProps={{ "data-status": "active" }} className="nav-link">
+            <Layers className="h-4 w-4" /> Groups
+          </Link>
           <Link to="/software" activeProps={{ "data-status": "active" }} className="nav-link">
             <Package className="h-4 w-4" /> Software
           </Link>
@@ -82,6 +89,11 @@ function AppLayout() {
           <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link">
             <Activity className="h-4 w-4" /> Monitoring
           </Link>
+          {canAdmin && (
+            <Link to="/audit" activeProps={{ "data-status": "active" }} className="nav-link">
+              <ScrollText className="h-4 w-4" /> Audit log
+            </Link>
+          )}
           <Link to="/security" activeProps={{ "data-status": "active" }} className="nav-link">
             <ShieldCheck className="h-4 w-4" /> Security
           </Link>
@@ -127,6 +139,12 @@ function AppLayout() {
             <Link to="/devices" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <MonitorSmartphone className="h-4 w-4" />
             </Link>
+            <Link to="/sites" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <MapPin className="h-4 w-4" />
+            </Link>
+            <Link to="/groups" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+              <Layers className="h-4 w-4" />
+            </Link>
             <Link to="/software" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Package className="h-4 w-4" />
             </Link>
@@ -139,6 +157,11 @@ function AppLayout() {
             <Link to="/monitoring" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <Activity className="h-4 w-4" />
             </Link>
+            {canAdmin && (
+              <Link to="/audit" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
+                <ScrollText className="h-4 w-4" />
+              </Link>
+            )}
             <Link to="/security" activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
               <ShieldCheck className="h-4 w-4" />
             </Link>
