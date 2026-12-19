@@ -23,6 +23,7 @@ interface RemoteSessionInfo {
   expiresAt: string;
   viewerRelayUrl: string;
   downloadUrl: string;
+  viewerVersion: string;
 }
 
 interface RemoteSessionStatus {
@@ -41,7 +42,6 @@ export function useRemoteAccess() {
   const [remoteStatus, setRemoteStatus] = useState<RemoteSessionStatus | null>(null);
   const [remoteEnding, setRemoteEnding] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
-  const launchedRemoteSessionRef = useRef<string | null>(null);
   const copyTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -58,7 +58,6 @@ export function useRemoteAccess() {
     }
     setRemoteStartingId(device.id);
     setRemoteError(null);
-    launchedRemoteSessionRef.current = null;
     try {
       const session = await startRemoteSessionFn({ data: { deviceId: device.id } });
       setRemoteDevice(device);
@@ -141,30 +140,6 @@ export function useRemoteAccess() {
           endedReason: current.endedReason,
           tlsFingerprint: current.tlsFingerprint ?? null,
         });
-        const ended = ["ended", "expired", "failed"].includes(current.status);
-        // Open the viewer only after the endpoint server reached the relay and
-        // reported its ephemeral TLS certificate fingerprint. GoVNC pins that
-        // fingerprint for VeNCrypt end-to-end encryption inside the relay.
-        if (
-          !ended &&
-          current.serverConnected &&
-          current.tlsFingerprint &&
-          launchedRemoteSessionRef.current !== remoteSession.sessionId
-        ) {
-          launchedRemoteSessionRef.current = remoteSession.sessionId;
-          try {
-            const relayUrl = `${remoteSession.viewerRelayUrl}&fingerprint=${encodeURIComponent(current.tlsFingerprint)}`;
-            const anchor = document.createElement("a");
-            anchor.href = `govnc://connect#relay=${encodeURIComponent(relayUrl)}`;
-            anchor.rel = "noopener";
-            anchor.style.display = "none";
-            document.body.appendChild(anchor);
-            anchor.click();
-            anchor.remove();
-          } catch {
-            // fall back to the manual buttons in the modal
-          }
-        }
       } catch {
         // keep last known status on transient failures
       }
@@ -188,9 +163,6 @@ export function useRemoteAccess() {
     retryRemoteAccess,
     endRemoteSession,
     copyText,
-    markRemoteLaunched(sessionId: string) {
-      launchedRemoteSessionRef.current = sessionId;
-    },
     setRemoteSession,
     setRemoteStatus,
   };
@@ -218,10 +190,30 @@ export function RemoteAccessDialog({
     setRemoteStatus,
   } = remote;
 
+  const [waitSeconds, setWaitSeconds] = useState(0);
+  const waitSessionId = remoteSession?.sessionId ?? null;
+  const waitServerReady = Boolean(remoteStatus?.serverConnected && remoteStatus?.tlsFingerprint);
+  const waitViewerConnected = Boolean(remoteStatus?.viewerConnected);
+  const waitEnded = !remoteStatus || ["ended", "expired", "failed"].includes(remoteStatus.status);
+
+  useEffect(() => {
+    if (!waitSessionId || !waitServerReady || waitViewerConnected || waitEnded) {
+      setWaitSeconds(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setWaitSeconds(0);
+    const timer = window.setInterval(() => {
+      setWaitSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [waitSessionId, waitServerReady, waitViewerConnected, waitEnded]);
+
   if (!remoteSession) return null;
 
   const status = remoteStatus;
   const ended = !status || ["ended", "expired", "failed"].includes(status.status);
+  const serverReady = Boolean(status?.serverConnected && status?.tlsFingerprint);
   const statusText = status?.viewerConnected
     ? "Connected"
     : ended
@@ -255,8 +247,8 @@ export function RemoteAccessDialog({
         <p className="mt-3 text-xs leading-relaxed text-mist-500">
           The GoVNC server runs only for this session on the endpoint, connects outbound through Cloudflare, and is
           killed when you end the session or it expires at{" "}
-          <strong className="font-semibold text-mist-300">{formatDateTime(remoteSession.expiresAt)}</strong>.
-          GoVNC opens automatically once the endpoint server connects to the relay.
+          <strong className="font-semibold text-mist-300">{formatDateTime(remoteSession.expiresAt)}</strong>. When the
+          endpoint is ready, click <strong className="font-semibold text-mist-100">Open in GoVNC</strong>.
         </p>
 
         {ended && status?.endedReason && (
@@ -280,21 +272,38 @@ export function RemoteAccessDialog({
         )}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
+          {serverReady && !ended ? (
+            <a
+              href={govncUri}
+              className="btn btn-primary btn-sm no-underline"
+              data-testid="remote-open-viewer"
+              title="Open this remote session in GoVNC"
+            >
+              <Monitor className="h-3.5 w-3.5" />
+              Open in GoVNC
+            </a>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled
+              title={
+                ended
+                  ? "This remote session has ended. Start a new session to connect."
+                  : "Waiting for the endpoint server to connect to the relay"
+              }
+            >
+              <Monitor className="h-3.5 w-3.5" />
+              Open in GoVNC
+            </button>
+          )}
           <a
-            href={govncUri}
-            className="btn btn-primary btn-sm no-underline"
-            onClick={() => remote.markRemoteLaunched(remoteSession.sessionId)}
-            title={
-              !status?.serverConnected && !ended
-                ? "Waiting for the endpoint server to connect to the relay"
-                : "Open this remote session in GoVNC"
-            }
+            href={remoteSession.downloadUrl}
+            download="GoVNC.exe"
+            className="btn btn-sm no-underline"
+            data-testid="remote-download-viewer"
           >
-            <Monitor className="h-3.5 w-3.5" />
-            Open in GoVNC
-          </a>
-          <a href={remoteSession.downloadUrl} download className="btn btn-sm no-underline">
-            Download GoVNC
+            Download GoVNC {remoteSession.viewerVersion}
           </a>
           <button
             type="button"
@@ -345,15 +354,35 @@ export function RemoteAccessDialog({
           </button>
         </div>
 
+        {!status?.viewerConnected && !ended && serverReady && waitSeconds >= 6 && (
+          <div
+            data-testid="remote-viewer-help"
+            className="mt-4 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] p-3.5 text-xs leading-relaxed text-amber-100"
+          >
+            <p className="font-semibold text-amber-50">GoVNC has not connected yet</p>
+            <p className="mt-1.5">
+              Browsers block automatic launch of the <span className="font-mono">govnc://</span> handler until you
+              click <strong className="font-semibold">Open in GoVNC</strong>. If an older GoVNC window opened but stayed
+              disconnected, it cannot open hardened session links. Download{" "}
+              <strong className="font-semibold">GoVNC {remoteSession.viewerVersion}</strong> below and run it once - no
+              admin rights are needed; it updates the installed copy and the{" "}
+              <span className="font-mono">govnc://</span> handler automatically. Then click{" "}
+              <strong className="font-semibold">Open in GoVNC</strong> again.
+            </p>
+          </div>
+        )}
+
         {!status?.viewerConnected && !ended && (
           <div className="mt-4 rounded-lg border border-white/[0.07] bg-black/20 p-3.5">
-            <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Launching GoVNC</p>
+            <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+              {serverReady ? "Endpoint ready - open GoVNC" : "Starting endpoint server"}
+            </p>
             <p className="mt-1.5 text-xs leading-relaxed text-mist-300">
-              GoVNC should open automatically. If nothing happened, run{" "}
-              <span className="font-mono text-mist-200">GoVNC.exe</span> once on this operator PC (no admin required)
-              so it registers the <span className="font-mono text-mist-200">govnc://</span> link handler, then click{" "}
-              <strong className="font-semibold text-mist-100">Open in GoVNC</strong>. You can also run the command
-              manually after copying it.
+              {serverReady
+                ? "The endpoint is connected and its TLS fingerprint is pinned. Click Open in GoVNC. If the link handler is not installed yet, run the downloaded GoVNC "
+                  + remoteSession.viewerVersion +
+                  " once on this operator PC (no admin required). You can also copy and run the command manually."
+                : "Waiting for the on-demand GoVNC server on the endpoint to connect to the relay and report its TLS certificate."}
             </p>
             <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-white/[0.06] bg-black/30 px-3 py-2 font-mono text-[11px] text-mist-400">
               {command}

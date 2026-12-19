@@ -3,6 +3,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { requireMember, writeAudit } from "#/server/authz";
+import { GOVNC_DOWNLOAD_URL, GOVNC_VERSION } from "#/lib/govnc";
 import { mintRemoteTicket, randomToken, sha256Hex } from "#/server/gateway/crypto";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -144,7 +145,8 @@ export const startRemoteSessionFn = createServerFn({ method: "POST" })
       deviceName: device.name,
       expiresAt,
       viewerRelayUrl,
-      downloadUrl: "/govnc/GoVNC.exe",
+      downloadUrl: GOVNC_DOWNLOAD_URL,
+      viewerVersion: GOVNC_VERSION,
     };
   });
 

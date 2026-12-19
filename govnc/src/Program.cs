@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Threading;
 using System.Windows.Forms;
@@ -28,6 +29,67 @@ namespace GoVnc
             {
                 // Registration is a convenience; fail silently if policy blocks it.
             }
+        }
+
+        /// <summary>
+        /// Copies this viewer to a stable per-user location and returns the path
+        /// the govnc:// handler should point at. Keeping the handler anchored to
+        /// %LOCALAPPDATA%\OpenRMM\GoVNC.exe means downloading and running a newer
+        /// viewer always updates the same path instead of leaving Windows pointing
+        /// at an older copy in Downloads. If the copy cannot be replaced (for
+        /// example the installed copy is still running), the current executable is
+        /// used instead so the handler at least points at the version just run.
+        /// </summary>
+        internal static string InstallStableCopy()
+        {
+            string current = Application.ExecutablePath;
+            try
+            {
+                if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GOVNC_NO_INSTALL"))) return current;
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "OpenRMM");
+                string target = Path.Combine(dir, "GoVNC.exe");
+                if (string.Equals(Path.GetFullPath(current), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase))
+                {
+                    return target;
+                }
+                Directory.CreateDirectory(dir);
+                bool needsCopy = true;
+                try
+                {
+                    if (File.Exists(target))
+                    {
+                        byte[] existing = File.ReadAllBytes(target);
+                        byte[] running = File.ReadAllBytes(current);
+                        if (existing.Length == running.Length)
+                        {
+                            needsCopy = false;
+                            for (int i = 0; i < existing.Length; i++)
+                            {
+                                if (existing[i] != running[i]) { needsCopy = true; break; }
+                            }
+                        }
+                    }
+                }
+                catch (Exception) { }
+                if (needsCopy)
+                {
+                    File.Copy(current, target, true);
+                }
+                return target;
+            }
+            catch (Exception)
+            {
+                return current;
+            }
+        }
+
+        /// <summary>Installs the stable copy and points the govnc:// handler at it.</summary>
+        internal static void InstallAndRegisterProtocolHandler()
+        {
+            string target = InstallStableCopy();
+            RegisterProtocolHandler(target);
         }
 
         private static string[] ExpandSessionUri(string[] args)
@@ -97,7 +159,7 @@ namespace GoVnc
             args = ExpandSessionUri(args);
             if (args.Length > 0 && string.Equals(args[0], "--register-protocol", StringComparison.OrdinalIgnoreCase))
             {
-                RegisterProtocolHandler(Application.ExecutablePath);
+                InstallAndRegisterProtocolHandler();
                 return 0;
             }
             // Best-effort per-user registration makes portal "Remote access" buttons
@@ -110,7 +172,7 @@ namespace GoVnc
             }
             if (!isRelayLaunch)
             {
-                RegisterProtocolHandler(Application.ExecutablePath);
+                InstallAndRegisterProtocolHandler();
             }
             CliOptions options = CliOptions.Parse(args);
 
