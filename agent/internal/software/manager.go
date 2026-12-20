@@ -292,6 +292,14 @@ func (m *Manager) install(ctx context.Context, app protocol.SoftwareApp) (instal
 		rebootRequired, err = installMSI(ctx, installerPath, app.InstallArgs)
 	case "zip":
 		err = installZip(installerPath, app)
+		if err == nil {
+			removed, pruneErr := apps.PruneInstalledVersions(app.AppID)
+			if pruneErr != nil {
+				m.logger.Warn("could not prune old app versions", "appId", app.AppID, "error", pruneErr)
+			} else if len(removed) > 0 {
+				m.logger.Info("pruned old app versions", "appId", app.AppID, "removed", len(removed))
+			}
+		}
 	}
 	if err != nil {
 		return installResult{}, err

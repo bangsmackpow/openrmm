@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { parseSenderAddress, sendAlertEmail, type AlertEmailInput } from "./email";
+import {
+  parseSenderAddress,
+  sendAlertEmail,
+  sendAlertRecoveryEmail,
+  type AlertEmailInput,
+  type AlertRecoveryEmailInput,
+} from "./email";
 
 const input: AlertEmailInput = {
   severity: "critical",
@@ -64,5 +70,39 @@ describe("sendAlertEmail", () => {
     const result = await sendAlertEmail(env, input);
     expect(result.sent).toBe(false);
     expect(result.error).toMatch(/E_RATE_LIMIT_EXCEEDED/);
+  });
+});
+
+describe("sendAlertRecoveryEmail", () => {
+  const recovery: AlertRecoveryEmailInput = {
+    ...input,
+    resolvedAt: "2026-12-17T12:15:00.000Z",
+  };
+
+  it("sends a resolved notice with the recovery subject and timestamps", async () => {
+    const send = vi.fn(async () => ({ messageId: "msg_resolved" }));
+    const env = {
+      EMAIL: { send },
+      ALERT_EMAIL_FROM: "OpenRMM Alerts <alerts@rmm.builtnetworks.com>",
+      ALERT_EMAIL_TO: "support@example.test",
+      BETTER_AUTH_URL: "https://console.example.test",
+    } as unknown as Env;
+
+    const result = await sendAlertRecoveryEmail(env, recovery);
+    expect(result).toEqual({ sent: true, id: "msg_resolved" });
+    expect(send).toHaveBeenCalledTimes(1);
+    const message = (send.mock.calls[0] as unknown as [Record<string, unknown>])[0]!;
+    expect(message.to).toEqual(["support@example.test"]);
+    expect(String(message.subject)).toContain("[OpenRMM][RESOLVED][CRITICAL]");
+    expect(String(message.subject)).toContain("FRONT-DESK-PC");
+    expect(String(message.text)).toContain("Resolved: 2026-12-17T12:15:00.000Z");
+    expect(String(message.html)).toContain("RESOLVED");
+    expect(String(message.html)).toContain("https://console.example.test/monitoring");
+  });
+
+  it("reports missing configuration without throwing", async () => {
+    const result = await sendAlertRecoveryEmail({} as Env, recovery);
+    expect(result.sent).toBe(false);
+    expect(result.error).toMatch(/not configured/);
   });
 });

@@ -6,6 +6,7 @@ import {
   grantExpiryIso,
   isGrantAction,
   parseApprovalJson,
+  resolveApprovalScriptBody,
   APPROVAL_GRANT_TTL_MS,
 } from "./shared";
 
@@ -34,5 +35,29 @@ describe("approval request helpers", () => {
     const expiry = Date.parse(grantExpiryIso(now));
     expect(expiry - now).toBe(APPROVAL_GRANT_TTL_MS);
     expect(expiry).toBeGreaterThan(now);
+  });
+
+  it("reveals script approval content only to authorized viewers", async () => {
+    const row = {
+      action: "script_run",
+      payload_json: JSON.stringify({ scriptName: "Inventory", scriptSealed: "Get-ComputerInfo" }),
+    };
+    const env = {} as Env;
+    await expect(resolveApprovalScriptBody(env, row, true)).resolves.toBe("Get-ComputerInfo");
+    await expect(resolveApprovalScriptBody(env, row, false)).resolves.toBeNull();
+    await expect(
+      resolveApprovalScriptBody(
+        env,
+        { action: "software_uninstall", payload_json: row.payload_json },
+        true,
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      resolveApprovalScriptBody(
+        env,
+        { action: "script_run", payload_json: JSON.stringify({ scriptName: "Empty" }) },
+        true,
+      ),
+    ).resolves.toBeNull();
   });
 });

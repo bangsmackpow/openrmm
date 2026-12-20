@@ -901,7 +901,7 @@ function PatchesPage() {
                   </span>
                 )}
               </div>
-              <p className="mt-1 truncate text-xs text-mist-500">
+              <p className="mt-1 truncate text-xs text-mist-500" suppressHydrationWarning>
                 {selectedDevice.hostname}
                 {selectedPatch?.osCaption ? ` · ${selectedPatch.osCaption}` : selectedDevice.osVersion ? ` · ${selectedDevice.osVersion}` : ""}
                 {selectedPatch?.osBuild ? ` · ${selectedPatch.osBuild}` : ""}

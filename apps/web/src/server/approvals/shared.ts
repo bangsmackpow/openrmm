@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isoNow } from "#/server/gateway/shared";
+import { openText } from "#/server/security/data-crypto";
 
 export const APPROVAL_ACTIONS = [
   "software_uninstall",
@@ -60,6 +61,22 @@ export function approvalText(payload: Record<string, unknown>, key: string): str
 export function approvalNumber(payload: Record<string, unknown>, key: string): number | null {
   const value = payload[key];
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Returns the decrypted script body for a script approval request only when the
+ * viewer is authorized to review approval content. Non-admins and non-script
+ * actions never receive script text from the approvals listing.
+ */
+export async function resolveApprovalScriptBody(
+  approvalEnv: Env,
+  row: Pick<ApprovalRequestRow, "action" | "payload_json">,
+  canViewScript: boolean,
+): Promise<string | null> {
+  if (!canViewScript || row.action !== "script_run") return null;
+  const sealed = approvalText(parseApprovalJson(row.payload_json), "scriptSealed");
+  if (!sealed) return null;
+  return openText(approvalEnv, sealed);
 }
 
 export async function createOrReusePendingApproval(

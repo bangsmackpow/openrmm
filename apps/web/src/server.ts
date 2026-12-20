@@ -23,7 +23,7 @@ export { RemoteSession } from "#/server/gateway/remote-session";
 const CATALOG_CRON = "23 */6 * * *";
 const THIRD_PARTY_CRON = "11 * * * *";
 /** Older online agents (>=0.10.0, which support `rmm-agent update`) are nudged by cron. */
-const MIN_AGENT_VERSION = "0.12.0";
+const MIN_AGENT_VERSION = "0.12.1";
 
 function websocketOriginOf(value: string | undefined): string {
   const raw = (value ?? "").trim();

@@ -8,13 +8,21 @@ import {
   Info,
   LoaderCircle,
   Mail,
+  Pencil,
   RefreshCw,
   Server,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useAppAccess } from "#/lib/access-client";
 import { friendlyError, formatDateTime, formatRelativeTime, stageMs } from "#/lib/format";
-import { getMonitoringPageFn, resolveAlertFn, type AlertView } from "#/server/functions/monitoring";
+import {
+  getMonitoringPageFn,
+  resolveAlertFn,
+  updateMonitoringPolicyFn,
+  type AlertView,
+  type MonitoringPageData,
+} from "#/server/functions/monitoring";
 
 export const Route = createFileRoute("/_app/monitoring")({
   loader: () => getMonitoringPageFn(),
@@ -49,6 +57,49 @@ function percentTone(percent: number | null, warn: number, critical: number): st
   return "text-mist-100";
 }
 
+interface MonitoringPolicyForm {
+  cpuPercent: string;
+  memoryPercent: string;
+  streakSamples: string;
+  diskFreePercent: string;
+  diskFreeGib: string;
+  collectSystemEvents: boolean;
+  collectApplicationEvents: boolean;
+  collectSecurityEvents: boolean;
+  collectDefenderEvents: boolean;
+  collectionIntervalSeconds: string;
+  rollupIntervalSeconds: string;
+  submitting: boolean;
+  error: string | null;
+}
+
+function policyToForm(policy: MonitoringPageData["policy"]): MonitoringPolicyForm {
+  return {
+    cpuPercent: String(policy.cpuPercent),
+    memoryPercent: String(policy.memoryPercent),
+    streakSamples: String(policy.streakSamples),
+    diskFreePercent: String(policy.diskFreePercent),
+    diskFreeGib: String(Number((policy.diskFreeBytes / 1024 ** 3).toFixed(2))),
+    collectSystemEvents: policy.collectSystemEvents,
+    collectApplicationEvents: policy.collectApplicationEvents,
+    collectSecurityEvents: policy.collectSecurityEvents,
+    collectDefenderEvents: policy.collectDefenderEvents,
+    collectionIntervalSeconds: String(policy.collectionIntervalSeconds),
+    rollupIntervalSeconds: String(policy.rollupIntervalSeconds),
+    submitting: false,
+    error: null,
+  };
+}
+
+function enabledEventLogNames(policy: MonitoringPageData["policy"]): string[] {
+  const names: string[] = [];
+  if (policy.collectSystemEvents) names.push("System");
+  if (policy.collectApplicationEvents) names.push("Application");
+  if (policy.collectSecurityEvents) names.push("Security");
+  if (policy.collectDefenderEvents) names.push("Defender");
+  return names;
+}
+
 function MonitoringPage() {
   const initial = Route.useLoaderData();
   const access = useAppAccess();
@@ -58,6 +109,8 @@ function MonitoringPage() {
   const [resolving, setResolving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [policyForm, setPolicyForm] = useState<MonitoringPolicyForm | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   async function refresh(showSpinner = false) {
     if (showSpinner) setRefreshing(true);
@@ -85,6 +138,7 @@ function MonitoringPage() {
   async function handleResolve(alert: AlertView) {
     setResolving(alert.fingerprint);
     setError(null);
+    setNotice(null);
     try {
       const next = await resolveAlertFn({ data: { fingerprint: alert.fingerprint } });
       setData(next);
@@ -92,6 +146,65 @@ function MonitoringPage() {
       setError(friendlyError(cause));
     } finally {
       setResolving(null);
+    }
+  }
+
+  async function submitPolicy(event: React.FormEvent) {
+    event.preventDefault();
+    if (!policyForm || policyForm.submitting) return;
+    const cpuPercent = Number(policyForm.cpuPercent);
+    const memoryPercent = Number(policyForm.memoryPercent);
+    const streakSamples = Number(policyForm.streakSamples);
+    const diskFreePercent = Number(policyForm.diskFreePercent);
+    const diskFreeGib = Number(policyForm.diskFreeGib);
+    const collectionIntervalSeconds = Number(policyForm.collectionIntervalSeconds);
+    const rollupIntervalSeconds = Number(policyForm.rollupIntervalSeconds);
+    if (
+      ![
+        cpuPercent,
+        memoryPercent,
+        streakSamples,
+        diskFreePercent,
+        diskFreeGib,
+        collectionIntervalSeconds,
+        rollupIntervalSeconds,
+      ].every(Number.isFinite)
+    ) {
+      setPolicyForm((previous) =>
+        previous ? { ...previous, error: "Enter valid numbers for every policy field." } : previous,
+      );
+      return;
+    }
+    const diskFreeBytes = Math.round(diskFreeGib * 1024 ** 3);
+    setPolicyForm((previous) => (previous ? { ...previous, submitting: true, error: null } : previous));
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await updateMonitoringPolicyFn({
+        data: {
+          cpuPercent,
+          memoryPercent,
+          streakSamples,
+          diskFreePercent,
+          diskFreeBytes,
+          collectSystemEvents: policyForm.collectSystemEvents,
+          collectApplicationEvents: policyForm.collectApplicationEvents,
+          collectSecurityEvents: policyForm.collectSecurityEvents,
+          collectDefenderEvents: policyForm.collectDefenderEvents,
+          collectionIntervalSeconds,
+          rollupIntervalSeconds,
+        },
+      });
+      setData(result.page);
+      setPolicyForm(null);
+      setNotice(
+        result.warning ??
+          `Monitoring policy saved (revision ${result.page.policy.revision}). Connected agents will adopt it immediately.`,
+      );
+    } catch (cause) {
+      setPolicyForm((previous) =>
+        previous ? { ...previous, submitting: false, error: friendlyError(cause) } : previous,
+      );
     }
   }
 
@@ -106,7 +219,8 @@ function MonitoringPage() {
           <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-300">Health + alerts</p>
           <h1 className="mt-1.5 text-[28px] font-semibold leading-tight tracking-tight text-mist-100">Monitoring</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-mist-500">
-            Endpoint health every 60 seconds, curated major Windows events, and alerting to your support inbox.
+            Endpoint health every {data.policy.collectionIntervalSeconds} seconds, curated major Windows events, and
+            alerting to your support inbox.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -124,6 +238,16 @@ function MonitoringPage() {
       {error && (
         <div role="alert" className="rounded-xl border border-red-400/25 bg-red-400/10 px-4 py-3 text-sm text-red-200">
           {error}
+        </div>
+      )}
+
+      {notice && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-400/25 bg-emerald-400/10 px-4 py-3 text-sm text-emerald-100"
+          data-testid="monitoring-policy-notice"
+        >
+          {notice}
         </div>
       )}
 
@@ -170,6 +294,74 @@ function MonitoringPage() {
         />
       </section>
 
+      <section className="panel overflow-hidden" data-testid="monitoring-policy">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+          <div>
+            <h2 className="text-sm font-semibold text-mist-100">Monitoring policy</h2>
+            <p className="mt-0.5 text-xs text-mist-500">
+              Revision {data.policy.revision} · thresholds and event collection pushed to connected agents
+              {data.canManagePolicy
+                ? ". Changes apply to agents immediately and to legacy server-side evaluation on the next upload."
+                : ". Only workspace Owners/Admins can change this policy."}
+            </p>
+          </div>
+          {data.canManagePolicy && (
+            <button
+              type="button"
+              className="btn btn-sm flex-none"
+              onClick={() => {
+                setNotice(null);
+                setPolicyForm(policyToForm(data.policy));
+              }}
+              data-testid="monitoring-policy-edit"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              Edit policy
+            </button>
+          )}
+        </div>
+        <dl className="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-5">
+          <div>
+            <dt className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">CPU alert</dt>
+            <dd className="mt-1 text-sm font-semibold text-mist-100 tabular-nums">
+              ≥ {data.policy.cpuPercent}% · {data.policy.streakSamples} samples
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Memory alert</dt>
+            <dd className="mt-1 text-sm font-semibold text-mist-100 tabular-nums">
+              ≥ {data.policy.memoryPercent}% · {data.policy.streakSamples} samples
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Disk alert</dt>
+            <dd className="mt-1 text-sm font-semibold text-mist-100 tabular-nums">
+              &lt; {data.policy.diskFreePercent}% or &lt; {formatBytes(data.policy.diskFreeBytes)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Intervals</dt>
+            <dd className="mt-1 text-sm font-semibold text-mist-100 tabular-nums">
+              {data.policy.collectionIntervalSeconds}s sample · {data.policy.rollupIntervalSeconds}s rollup
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Event logs</dt>
+            <dd className="mt-1 flex flex-wrap gap-1">
+              {enabledEventLogNames(data.policy).length === 0 ? (
+                <span className="text-xs text-mist-500">All disabled</span>
+              ) : (
+                enabledEventLogNames(data.policy).map((name) => (
+                  <span key={name} className="badge badge-muted">
+                    {name}
+                  </span>
+                ))
+              )}
+            </dd>
+          </div>
+        </dl>
+      </section>
+
       <section className="panel overflow-hidden">
         <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
           <div>
@@ -188,8 +380,11 @@ function MonitoringPage() {
             </div>
             <p className="mt-3 text-sm font-medium text-mist-300">No alerts yet</p>
             <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-mist-500">
-              Once an endpoint sends telemetry, thresholds and major events are evaluated here. Disk alerts fire below
-              10% free or 5 GiB, CPU above 90% for 3 samples, memory above 95% for 3 samples, and devices go offline
+              Once an endpoint sends telemetry, thresholds and major events are evaluated here. Disk alerts fire below{" "}
+              {data.policy.diskFreePercent}% free or {formatBytes(data.policy.diskFreeBytes)}, CPU at or above{" "}
+              {data.policy.cpuPercent}% for {data.policy.streakSamples} sample
+              {data.policy.streakSamples === 1 ? "" : "s"}, memory at or above {data.policy.memoryPercent}% for{" "}
+              {data.policy.streakSamples} sample{data.policy.streakSamples === 1 ? "" : "s"}, and devices go offline
               after 3 minutes.
             </p>
           </div>
@@ -266,7 +461,9 @@ function MonitoringPage() {
           <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Endpoint health</h2>
-              <p className="mt-0.5 text-xs text-mist-500">Latest 60-second sample · raw metrics kept 7 days</p>
+              <p className="mt-0.5 text-xs text-mist-500">
+                Latest {data.policy.collectionIntervalSeconds}-second sample · raw metrics kept 7 days
+              </p>
             </div>
             <Cpu className="h-4 w-4 text-mist-500" />
           </div>
@@ -413,9 +610,261 @@ function MonitoringPage() {
 
       <p className="text-[11px] leading-relaxed text-mist-500" suppressHydrationWarning>
         Last refreshed {formatRelativeTime(data.generatedAt)}. Alerts are evaluated when telemetry arrives; offline
-        detection and retention cleanup run every minute. Email notifications are sent through Cloudflare Email Service
-        when configured.
+        detection and retention cleanup run every minute. Email notifications and recovery notices are sent through
+        Cloudflare Email Service when configured.
       </p>
+
+      {policyForm && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Monitoring policy"
+        >
+          <div className="panel max-h-[92vh] w-full max-w-2xl overflow-y-auto p-5" data-testid="monitoring-policy-dialog">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-brand-300">Monitoring policy</p>
+                <h2 className="mt-1 text-base font-semibold text-mist-100">Edit thresholds and collection</h2>
+                <p className="mt-1 text-xs text-mist-500">
+                  Saving bumps the policy revision and pushes it to every connected agent in this workspace.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="rounded p-1 text-mist-500 hover:text-mist-100"
+                onClick={() => setPolicyForm(null)}
+                disabled={policyForm.submitting}
+                aria-label="Close monitoring policy dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={submitPolicy} className="mt-4 space-y-4">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Resource alerts</p>
+                <div className="mt-2 grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label htmlFor="monitoring-policy-cpu" className="label">
+                      CPU threshold (%)
+                    </label>
+                    <input
+                      id="monitoring-policy-cpu"
+                      type="number"
+                      min={1}
+                      max={100}
+                      className="input"
+                      value={policyForm.cpuPercent}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, cpuPercent: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                      data-testid="monitoring-policy-cpu"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="monitoring-policy-memory" className="label">
+                      Memory threshold (%)
+                    </label>
+                    <input
+                      id="monitoring-policy-memory"
+                      type="number"
+                      min={1}
+                      max={100}
+                      className="input"
+                      value={policyForm.memoryPercent}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, memoryPercent: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                      data-testid="monitoring-policy-memory"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="monitoring-policy-streak" className="label">
+                      Streak samples
+                    </label>
+                    <input
+                      id="monitoring-policy-streak"
+                      type="number"
+                      min={1}
+                      max={60}
+                      className="input"
+                      value={policyForm.streakSamples}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, streakSamples: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                      data-testid="monitoring-policy-streak"
+                    />
+                  </div>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="monitoring-policy-disk-percent" className="label">
+                      Disk free threshold (%)
+                    </label>
+                    <input
+                      id="monitoring-policy-disk-percent"
+                      type="number"
+                      min={0}
+                      max={100}
+                      className="input"
+                      value={policyForm.diskFreePercent}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, diskFreePercent: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                      data-testid="monitoring-policy-disk-percent"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="monitoring-policy-disk-gib" className="label">
+                      Minimum free disk (GiB)
+                    </label>
+                    <input
+                      id="monitoring-policy-disk-gib"
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      className="input"
+                      value={policyForm.diskFreeGib}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, diskFreeGib: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                      data-testid="monitoring-policy-disk-gib"
+                    />
+                  </div>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-mist-500">
+                  CPU and memory open alerts after the threshold is met for the configured streak samples. Disk alerts
+                  open immediately when a fixed volume falls below either threshold.
+                </p>
+              </div>
+
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Collection</p>
+                <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="monitoring-policy-collection" className="label">
+                      Sample interval (seconds)
+                    </label>
+                    <input
+                      id="monitoring-policy-collection"
+                      type="number"
+                      min={30}
+                      max={300}
+                      className="input"
+                      value={policyForm.collectionIntervalSeconds}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, collectionIntervalSeconds: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                      data-testid="monitoring-policy-collection"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="monitoring-policy-rollup" className="label">
+                      Rollup interval (seconds)
+                    </label>
+                    <input
+                      id="monitoring-policy-rollup"
+                      type="number"
+                      min={60}
+                      max={3600}
+                      className="input"
+                      value={policyForm.rollupIntervalSeconds}
+                      onChange={(event) =>
+                        setPolicyForm((previous) =>
+                          previous ? { ...previous, rollupIntervalSeconds: event.target.value, error: null } : previous,
+                        )
+                      }
+                      disabled={policyForm.submitting}
+                      data-testid="monitoring-policy-rollup"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <fieldset>
+                <legend className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                  Windows event logs
+                </legend>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {(
+                    [
+                      ["collectSystemEvents", "System", "Critical/error and selected storage warnings"],
+                      ["collectApplicationEvents", "Application", "Critical/error application crashes and failures"],
+                      ["collectSecurityEvents", "Security", "Audit log cleared, account lockout, selected events"],
+                      ["collectDefenderEvents", "Defender", "Malware detections and protection changes"],
+                    ] as const
+                  ).map(([key, label, description]) => (
+                    <label key={key} className="flex items-start gap-2 rounded-lg border border-white/[0.06] px-3 py-2 text-xs text-mist-300">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={policyForm[key]}
+                        onChange={(event) =>
+                          setPolicyForm((previous) =>
+                            previous ? { ...previous, [key]: event.target.checked, error: null } : previous,
+                          )
+                        }
+                        disabled={policyForm.submitting}
+                        data-testid={`monitoring-policy-${key}`}
+                      />
+                      <span>
+                        <span className="block font-semibold text-mist-200">{label}</span>
+                        <span className="mt-0.5 block text-[11px] leading-relaxed text-mist-500">{description}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+
+              {policyForm.error && (
+                <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200">
+                  <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                  <span>{policyForm.error}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setPolicyForm(null)}
+                  disabled={policyForm.submitting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={policyForm.submitting}
+                  data-testid="monitoring-policy-save"
+                >
+                  {policyForm.submitting ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : null}
+                  Save policy
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

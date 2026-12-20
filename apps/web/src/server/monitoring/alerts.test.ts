@@ -1,6 +1,6 @@
 import type { TelemetryEvent } from "@rmm/protocol";
 import { describe, expect, it } from "vitest";
-import { eventAlertRule, metricTransitionRule } from "./alerts";
+import { alertCategoryForRuleKey, eventAlertRule, metricTransitionRule } from "./alerts";
 
 const base: TelemetryEvent = {
   ts: "2026-12-17T12:00:00.000Z",
@@ -28,6 +28,15 @@ describe("metricTransitionRule", () => {
     expect(metricTransitionRule("disk_low:")).toBeNull();
     expect(metricTransitionRule(`disk_low:${"x".repeat(33)}`)).toBeNull();
     expect(metricTransitionRule("hardware_fatal")).toBeNull();
+  });
+});
+
+describe("alertCategoryForRuleKey", () => {
+  it("maps security alert rule keys to their email categories", () => {
+    expect(alertCategoryForRuleKey("patch_overdue")).toBe("patch");
+    expect(alertCategoryForRuleKey("vulnerability_sla")).toBe("vulnerability");
+    expect(alertCategoryForRuleKey("cpu_high")).toBe("monitoring");
+    expect(alertCategoryForRuleKey("disk_low:C:")).toBe("monitoring");
   });
 });
 

@@ -9,6 +9,7 @@ import {
   grantExpiryIso,
   isGrantAction,
   parseApprovalJson,
+  resolveApprovalScriptBody,
   type ApprovalRequestRow,
 } from "#/server/approvals/shared";
 import { isAdminRole, requireAdmin, requireMember, writeAudit, type MemberContext } from "#/server/authz";
@@ -26,6 +27,8 @@ export interface ApprovalRequestView {
   actionLabel: string;
   title: string;
   details: Record<string, string>;
+  /** Decrypted script body for Owner/Admin review; null for other roles or non-script approvals. */
+  scriptBody: string | null;
   status: string;
   requestedBy: string;
   requestedByName: string;
@@ -115,35 +118,39 @@ async function loadApprovalsPage(ctx: Pick<MemberContext, "tenant" | "user" | "r
     .bind(ctx.tenant.id)
     .all<ApprovalRow>();
   const canAdmin = isAdminRole(ctx.role);
-  const requests: ApprovalRequestView[] = (rows.results ?? []).map((row) => {
-    const { title, details } = buildTitleDetails(row);
-    const result = parseApprovalJson(row.result_json);
-    const grantExpiresAt = typeof result.grantExpiresAt === "string" ? result.grantExpiresAt : null;
-    const isOwnRequest = row.requested_by === ctx.user.id;
-    return {
-      id: row.id,
-      deviceId: row.device_id,
-      deviceName: row.device_name ?? "Unknown device",
-      action: row.action,
-      actionLabel: APPROVAL_ACTION_LABELS[row.action] ?? row.action,
-      title,
-      details,
-      status: row.status,
-      requestedBy: row.requested_by,
-      requestedByName: row.requested_by_name ?? "Unknown user",
-      requestedByEmail: row.requested_by_email ?? "",
-      decisionNote: row.decision_note,
-      decidedByName: row.decided_by_name,
-      decidedAt: row.decided_at,
-      executedAt: row.executed_at,
-      grantExpiresAt,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      canDecide: canAdmin && row.status === "pending" && !isOwnRequest,
-      canCancel: row.status === "pending" && (isOwnRequest || canAdmin),
-      isOwnRequest,
-    };
-  });
+  const requests: ApprovalRequestView[] = await Promise.all(
+    (rows.results ?? []).map(async (row) => {
+      const { title, details } = buildTitleDetails(row);
+      const scriptBody = await resolveApprovalScriptBody(env, row, canAdmin);
+      const result = parseApprovalJson(row.result_json);
+      const grantExpiresAt = typeof result.grantExpiresAt === "string" ? result.grantExpiresAt : null;
+      const isOwnRequest = row.requested_by === ctx.user.id;
+      return {
+        id: row.id,
+        deviceId: row.device_id,
+        deviceName: row.device_name ?? "Unknown device",
+        action: row.action,
+        actionLabel: APPROVAL_ACTION_LABELS[row.action] ?? row.action,
+        title,
+        details,
+        scriptBody,
+        status: row.status,
+        requestedBy: row.requested_by,
+        requestedByName: row.requested_by_name ?? "Unknown user",
+        requestedByEmail: row.requested_by_email ?? "",
+        decisionNote: row.decision_note,
+        decidedByName: row.decided_by_name,
+        decidedAt: row.decided_at,
+        executedAt: row.executed_at,
+        grantExpiresAt,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        canDecide: canAdmin && row.status === "pending" && !isOwnRequest,
+        canCancel: row.status === "pending" && (isOwnRequest || canAdmin),
+        isOwnRequest,
+      };
+    }),
+  );
   return {
     requests,
     pendingCount: requests.filter((request) => request.status === "pending").length,

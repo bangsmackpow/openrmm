@@ -105,7 +105,8 @@ function ApprovalsPage() {
           </h1>
           <p className="mt-1.5 max-w-3xl text-sm leading-relaxed text-mist-500">
             When a workspace requires approval for high-risk actions, requests wait here until a different workspace
-            administrator approves or rejects them. Every decision is audited.
+            administrator approves or rejects them. Owners and admins can review script contents before deciding, and
+            every decision is audited.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -184,6 +185,16 @@ function ApprovalsPage() {
                             </div>
                           ))}
                         </dl>
+                      )}
+                      {request.scriptBody !== null && (
+                        <div className="mt-2 max-w-[560px]" data-testid={`approval-script-${request.id}`}>
+                          <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                            Script contents (visible to owners/admins)
+                          </p>
+                          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.08] bg-black/30 p-2.5 font-mono text-[11px] leading-relaxed text-mist-200">
+                            {request.scriptBody || "(empty script)"}
+                          </pre>
+                        </div>
                       )}
                     </td>
                     <td className="px-4 py-3 text-mist-300">{request.deviceName}</td>

@@ -1,9 +1,14 @@
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
+import { monitoringPolicySchema, type MonitoringPolicy } from "@rmm/protocol";
 import { z } from "zod";
-import { requireMember, requirePermission, writeAudit } from "#/server/authz";
+import { parseAlertRecipientList, type TenantSettings } from "#/lib/settings";
+import { isAdminRole, requireAdmin, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
+import { resolveAlertByFingerprint } from "#/server/monitoring/alerts";
+import { getMonitoringPolicy, saveMonitoringPolicy } from "#/server/monitoring/policy";
+import { loadTenantSettings } from "#/server/settings";
 
 export interface MonitoringDiskView {
   mount: string;
@@ -58,6 +63,8 @@ export interface MonitoringPageData {
   devices: MonitoringDeviceView[];
   alerts: AlertView[];
   events: MonitoringEventView[];
+  policy: MonitoringPolicy;
+  canManagePolicy: boolean;
   counts: {
     openAlerts: number;
     criticalOpenAlerts: number;
@@ -68,6 +75,12 @@ export interface MonitoringPageData {
     emailConfigured: boolean;
   };
   generatedAt: string;
+}
+
+export interface MonitoringPolicyUpdateResult {
+  page: MonitoringPageData;
+  pushed: boolean;
+  warning: string | null;
 }
 
 interface DeviceRow {
@@ -134,16 +147,30 @@ function parseDisks(value: string): MonitoringDiskView[] {
   }
 }
 
-function emailConfigured(): boolean {
-  return Boolean(env.EMAIL && env.ALERT_EMAIL_FROM?.trim() && env.ALERT_EMAIL_TO?.trim());
+function emailConfigured(settings: TenantSettings): boolean {
+  const workspaceRecipients = parseAlertRecipientList(settings.alertEmailTo);
+  return Boolean(
+    env.EMAIL &&
+      env.ALERT_EMAIL_FROM?.trim() &&
+      (workspaceRecipients.length > 0 || env.ALERT_EMAIL_TO?.trim()),
+  );
 }
 
-async function loadMonitoringPage(tenantId: string): Promise<MonitoringPageData> {
+async function loadMonitoringPage(tenantId: string, canManagePolicy: boolean): Promise<MonitoringPageData> {
   const now = Date.now();
   const eventsCutoff = new Date(now - 24 * 60 * 60 * 1000).toISOString();
 
-  const [onlineIds, devicesResult, metricsResult, alertsResult, eventsResult, alertCountsResult, eventsCountResult] =
-    await Promise.all([
+  const [
+    onlineIds,
+    devicesResult,
+    metricsResult,
+    alertsResult,
+    eventsResult,
+    alertCountsResult,
+    eventsCountResult,
+    policy,
+    settings,
+  ] = await Promise.all([
       gatewayStub(env).getOnlineDeviceIds(),
       env.DB.prepare("SELECT id, name, os_version, agent_version, last_seen_at FROM devices WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
         .bind(tenantId)
@@ -190,6 +217,8 @@ async function loadMonitoringPage(tenantId: string): Promise<MonitoringPageData>
       env.DB.prepare("SELECT COUNT(*) AS count FROM events WHERE tenant_id = ? AND ts >= ?")
         .bind(tenantId, eventsCutoff)
         .first<{ count: number }>(),
+      getMonitoringPolicy(env, tenantId),
+      loadTenantSettings(env, tenantId),
     ]);
 
   const online = new Set(onlineIds);
@@ -232,6 +261,8 @@ async function loadMonitoringPage(tenantId: string): Promise<MonitoringPageData>
 
   return {
     devices,
+    policy,
+    canManagePolicy,
     alerts: (alertsResult.results ?? []).map((row) => ({
       fingerprint: row.fingerprint,
       deviceId: row.device_id,
@@ -265,7 +296,7 @@ async function loadMonitoringPage(tenantId: string): Promise<MonitoringPageData>
       onlineDevices: devices.filter((device) => device.online).length,
       totalDevices: devices.length,
       events24h: eventsCountResult?.count ?? 0,
-      emailConfigured: emailConfigured(),
+      emailConfigured: emailConfigured(settings),
     },
     generatedAt: isoNow(),
   };
@@ -273,8 +304,36 @@ async function loadMonitoringPage(tenantId: string): Promise<MonitoringPageData>
 
 export const getMonitoringPageFn = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await requireMember();
-  return loadMonitoringPage(ctx.tenant.id);
+  return loadMonitoringPage(ctx.tenant.id, isAdminRole(ctx.role));
 });
+
+const monitoringPolicyInputSchema = monitoringPolicySchema.omit({ revision: true });
+
+export const updateMonitoringPolicyFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => monitoringPolicyInputSchema.parse(data))
+  .handler(async ({ data }): Promise<MonitoringPolicyUpdateResult> => {
+    const ctx = await requireAdmin();
+    const saved = await saveMonitoringPolicy(env, ctx.tenant.id, data);
+    let pushed = false;
+    let warning: string | null = null;
+    try {
+      await gatewayStub(env).refreshMonitoringPolicy(ctx.tenant.id);
+      pushed = true;
+    } catch (error) {
+      console.error("Failed to push monitoring policy to connected agents", error);
+      warning =
+        "The policy was saved, but connected agents could not be notified immediately. They will receive it on their next connection.";
+    }
+    await writeAudit({
+      tenantId: ctx.tenant.id,
+      actorUserId: ctx.user.id,
+      action: "monitoring.policy_updated",
+      targetType: "monitoring_policy",
+      targetId: ctx.tenant.id,
+      metadata: { revision: saved.revision, policy: saved, pushed },
+    });
+    return { page: await loadMonitoringPage(ctx.tenant.id, true), pushed, warning };
+  });
 
 export const resolveAlertFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ fingerprint: z.string().min(1).max(512) }).parse(data))
@@ -285,18 +344,17 @@ export const resolveAlertFn = createServerFn({ method: "POST" })
       .first<{ fingerprint: string; rule_key: string; status: string }>();
     if (!alert) throw new Error("Alert not found in this workspace.");
     if (alert.status === "open") {
-      const now = isoNow();
-      await env.DB.prepare("UPDATE alerts SET status = 'resolved', resolved_at = ?, updated_at = ? WHERE fingerprint = ? AND tenant_id = ?")
-        .bind(now, now, alert.fingerprint, ctx.tenant.id)
-        .run();
-      await writeAudit({
-        tenantId: ctx.tenant.id,
-        actorUserId: ctx.user.id,
-        action: "alert.resolved",
-        targetType: "alert",
-        targetId: alert.fingerprint,
-        metadata: { ruleKey: alert.rule_key, resolvedBy: "operator" },
-      });
+      const resolved = await resolveAlertByFingerprint(env, ctx.tenant.id, alert.fingerprint);
+      if (resolved) {
+        await writeAudit({
+          tenantId: ctx.tenant.id,
+          actorUserId: ctx.user.id,
+          action: "alert.resolved",
+          targetType: "alert",
+          targetId: alert.fingerprint,
+          metadata: { ruleKey: alert.rule_key, resolvedBy: "operator" },
+        });
+      }
     }
-    return loadMonitoringPage(ctx.tenant.id);
+    return loadMonitoringPage(ctx.tenant.id, isAdminRole(ctx.role));
   });

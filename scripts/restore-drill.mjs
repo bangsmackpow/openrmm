@@ -11,7 +11,7 @@
  *   node scripts/restore-drill.mjs
  *   node scripts/restore-drill.mjs --remote --health-url https://rmm.builtnetworks.com/api/health
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -88,12 +88,19 @@ function runWranglerExport(outputPath) {
     outputPath,
   ];
   console.log(`export: wrangler d1 export openrmm-db ${remote ? "--remote" : "--local"}`);
-  execFileSync("pnpm", wranglerArgs, {
+  const options = {
     cwd: ROOT,
     stdio: ["ignore", "pipe", "pipe"],
-    shell: process.platform === "win32",
     env: { ...process.env, WRANGLER_HIDE_BANNER: "true" },
-  });
+  };
+  if (process.platform === "win32") {
+    // execFileSync with shell:true + args triggers Node's DEP0190 warning on
+    // Windows, so pass a single shell-escaped command string instead.
+    const quote = (value) => (/[\s"]/u.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value);
+    execSync(["pnpm", ...wranglerArgs].map(quote).join(" "), options);
+  } else {
+    execFileSync("pnpm", wranglerArgs, options);
+  }
 }
 
 let tempDir = "";
