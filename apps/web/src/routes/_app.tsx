@@ -1,7 +1,9 @@
 import { Link, Outlet, createFileRoute, redirect, useNavigate, useRouter } from "@tanstack/react-router";
-import { Activity, BarChart3, Building2, ClipboardCheck, FileText, Layers, LayoutDashboard, LoaderCircle, LogOut, MapPin, MonitorSmartphone, Package, ScrollText, Settings, Shield, ShieldAlert, ShieldCheck, Users } from "lucide-react";
-import { useState } from "react";
+import { Activity, BarChart3, Building2, ClipboardCheck, FileText, Layers, LayoutDashboard, LoaderCircle, LogOut, MapPin, MonitorSmartphone, Package, ScrollText, Search, Settings, Shield, ShieldAlert, ShieldCheck, Users } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Brand } from "#/components/Brand";
+import { CommandPalette } from "#/components/CommandPalette";
+import { ThemeToggle } from "#/components/ThemeToggle";
 import { AppAccessProvider } from "#/lib/access-client";
 import { roleLabel as accessRoleLabel } from "#/lib/access";
 import { authClient } from "#/lib/auth-client";
@@ -22,6 +24,18 @@ function AppLayout() {
   const router = useRouter();
   const navigate = useNavigate();
   const [signingOut, setSigningOut] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const initials = app.user.name
     .split(/\s+/)
@@ -47,14 +61,28 @@ function AppLayout() {
 
   return (
     <div className="min-h-screen lg:flex">
-      <aside className="sticky top-0 hidden h-screen w-[256px] flex-none flex-col border-r border-white/[0.07] bg-ink-950/55 p-5 backdrop-blur-xl lg:flex">
+      <aside className="sticky top-0 hidden h-screen w-[256px] flex-none flex-col border-r border-line bg-ink-950/55 p-5 backdrop-blur-xl lg:flex">
         <Brand />
 
-        <div className="mt-7">
+        <button
+          type="button"
+          onClick={() => setPaletteOpen(true)}
+          className="mt-4 flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle px-3 py-2 text-left text-xs text-mist-400 transition-colors hover:border-brand-400/25 hover:bg-surface-hover"
+          data-testid="quick-jump-open"
+          title="Quick jump (Ctrl+K)"
+        >
+          <span className="flex items-center gap-2">
+            <Search className="h-3.5 w-3.5" />
+            Quick jump
+          </span>
+          <kbd className="rounded border border-line px-1.5 py-0.5 font-mono text-[10px] text-mist-500">Ctrl K</kbd>
+        </button>
+
+        <div className="mt-4">
           <p className="px-2.5 text-[10px] font-bold uppercase tracking-[0.18em] text-mist-500">Workspace</p>
           <Link
             to="/team"
-            className="mt-2 block rounded-lg border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 no-underline transition-colors hover:border-brand-400/25 hover:bg-white/[0.04]"
+            className="mt-2 block rounded-lg border border-line bg-surface-subtle px-3 py-2.5 no-underline transition-colors hover:border-brand-400/25 hover:bg-surface-hover"
             title="Manage workspaces and team access"
           >
             <span className="flex items-center justify-between gap-2">
@@ -67,7 +95,7 @@ function AppLayout() {
           </Link>
         </div>
 
-        <nav className="mt-6 flex-1 space-y-1" aria-label="Primary">
+        <nav className="mt-4 min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0.5" aria-label="Primary">
           <Link to="/" activeOptions={{ exact: true }} activeProps={{ "data-status": "active" }} className="nav-link">
             <LayoutDashboard className="h-4 w-4" /> Overview
           </Link>
@@ -124,15 +152,20 @@ function AppLayout() {
           )}
         </nav>
 
-        <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
+        <div className="rounded-xl border border-line bg-surface-subtle p-3">
           <div className="flex items-center gap-2.5">
             <span className="grid h-8 w-8 flex-none place-items-center rounded-full bg-brand-400/15 text-xs font-bold text-brand-300">
               {initials || "A"}
             </span>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <p className="truncate text-[12.5px] font-semibold text-mist-100">{app.user.name}</p>
               <p className="truncate text-[11px] text-mist-500">{app.user.email}</p>
             </div>
+            <ThemeToggle
+              compact
+              testId="theme-toggle"
+              className="btn btn-sm btn-icon flex-none text-mist-300"
+            />
           </div>
           <button
             type="button"
@@ -147,7 +180,7 @@ function AppLayout() {
       </aside>
 
       <div className="min-w-0 flex-1">
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-white/[0.07] bg-ink-950/75 px-4 py-3 backdrop-blur-xl lg:hidden">
+        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-line bg-ink-950/75 px-4 py-3 backdrop-blur-xl lg:hidden">
           <Brand compact />
           <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Mobile primary">
             <Link to="/" activeOptions={{ exact: true }} activeProps={{ "data-status": "active" }} className="nav-link px-2.5 py-1.5">
@@ -206,6 +239,17 @@ function AppLayout() {
             )}
             <button
               type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="nav-link border-0 bg-transparent px-2.5 py-1.5"
+              aria-label="Quick jump"
+              title="Quick jump (Ctrl+K)"
+              data-testid="quick-jump-open-mobile"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+            <ThemeToggle compact className="nav-link border-0 bg-transparent px-2.5 py-1.5" />
+            <button
+              type="button"
               onClick={handleSignOut}
               disabled={signingOut}
               className="nav-link border-0 bg-transparent px-2.5 py-1.5"
@@ -236,7 +280,7 @@ function AppLayout() {
               <div
                 role="status"
                 data-testid="read-only-banner"
-                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.09] bg-white/[0.035] px-4 py-3 text-xs text-mist-300"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface-subtle px-4 py-3 text-xs text-mist-300"
               >
                 <span>
                   Read-only access: your {roleLabel.toLowerCase()} role or workspace policy disables operational
@@ -253,6 +297,12 @@ function AppLayout() {
           </AppAccessProvider>
         </main>
       </div>
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        canAdmin={canAdmin}
+        platformAdmin={app.platformAdmin}
+      />
     </div>
   );
 }

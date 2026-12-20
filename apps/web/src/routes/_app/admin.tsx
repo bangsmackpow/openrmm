@@ -261,7 +261,7 @@ function AdminPage() {
       )}
 
       <section className="panel overflow-hidden" data-testid="admin-operational-health">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">
           <div className="flex items-center gap-2">
             <Activity className="h-4 w-4 text-mist-500" />
             <div>
@@ -276,7 +276,7 @@ function AdminPage() {
           </span>
         </div>
         <div className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+          <div className="rounded-lg border border-line bg-surface-subtle p-3 text-xs">
             <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Dependencies</p>
             <div className="mt-2 flex flex-wrap gap-1.5">
               <span className={`badge ${data.operational.databaseOk ? "badge-ok" : "badge-fail"}`}>D1</span>
@@ -285,7 +285,7 @@ function AdminPage() {
               <span className={`badge ${data.operational.senderConfigured ? "badge-ok" : "badge-warn"}`}>Sender</span>
             </div>
           </div>
-          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+          <div className="rounded-lg border border-line bg-surface-subtle p-3 text-xs">
             <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Fleet</p>
             <p className="mt-1.5 text-lg font-semibold tabular-nums text-mist-100">
               {data.operational.counts.onlineDevices}
@@ -295,7 +295,7 @@ function AdminPage() {
               {data.operational.counts.openAlerts} open alert(s) - {data.operational.agentVersions.map((entry) => `${entry.version} (${entry.count})`).join(", ") || "no agents"}
             </p>
           </div>
-          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+          <div className="rounded-lg border border-line bg-surface-subtle p-3 text-xs">
             <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">In-flight work</p>
             <p className="mt-1.5 font-mono text-[11px] leading-relaxed text-mist-300">
               jobs {data.operational.counts.activeJobs} - patches {data.operational.counts.activePatchOperations} - uninstalls {data.operational.counts.activeSoftwareUninstalls}
@@ -304,7 +304,7 @@ function AdminPage() {
               approvals {data.operational.counts.pendingApprovals} - remote {data.operational.counts.activeRemoteSessions} - schedules {data.operational.counts.enabledReportSchedules}
             </p>
           </div>
-          <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+          <div className="rounded-lg border border-line bg-surface-subtle p-3 text-xs">
             <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Health endpoint</p>
             <p className="mt-1.5 font-mono text-[11px] text-mist-300">GET /api/health</p>
             <p className="mt-1 text-[11px] leading-relaxed text-mist-500">
@@ -317,9 +317,9 @@ function AdminPage() {
             {data.operational.issues.join(" ")}
           </div>
         )}
-        <div className="overflow-x-auto border-t border-white/[0.06]">
+        <div className="overflow-x-auto border-t border-line">
           <table className="w-full min-w-[760px] text-left text-[11px]">
-            <thead className="bg-white/[0.02] text-[10px] uppercase tracking-[0.12em] text-mist-500">
+            <thead className="bg-surface-subtle text-[10px] uppercase tracking-[0.12em] text-mist-500">
               <tr>
                 <th className="px-4 py-2 font-semibold">Background tick</th>
                 <th className="px-4 py-2 font-semibold">Status</th>
@@ -330,7 +330,7 @@ function AdminPage() {
             </thead>
             <tbody>
               {data.operational.ticks.map((tick) => (
-                <tr key={tick.name} className="border-t border-white/[0.04]">
+                <tr key={tick.name} className="border-t border-line">
                   <td className="px-4 py-2 font-mono text-mist-200">{tick.name}</td>
                   <td className="px-4 py-2">
                     <span className={`badge ${tick.status === "ok" && !tick.stale ? "badge-ok" : tick.status === "error" ? "badge-fail" : "badge-warn"}`}>
@@ -356,7 +356,7 @@ function AdminPage() {
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="min-w-0 space-y-4">
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <ArrowRightLeft className="h-4 w-4 text-mist-500" />
                 <div>
@@ -369,7 +369,7 @@ function AdminPage() {
               <span className="badge badge-muted">{selectedCount} selected</span>
             </div>
 
-            <div className="flex flex-wrap items-end gap-3 border-b border-white/[0.06] px-4 py-3">
+            <div className="flex flex-wrap items-end gap-3 border-b border-line px-4 py-3">
               <div className="min-w-[200px] flex-1">
                 <label htmlFor="move-target" className="label">
                   Destination tenant
@@ -416,7 +416,7 @@ function AdminPage() {
               <div className="max-h-[520px] overflow-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="sticky top-0 z-10 bg-ink-950/95 text-[10px] uppercase tracking-[0.12em] text-mist-500">
-                    <tr className="border-b border-white/[0.06]">
+                    <tr className="border-b border-line">
                       <th className="w-9 px-3 py-2">
                         <input
                           type="checkbox"
@@ -431,9 +431,9 @@ function AdminPage() {
                       <th className="px-2 py-2 font-semibold">Last seen</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/[0.04]">
+                  <tbody className="divide-y divide-line">
                     {data.devices.map((device) => (
-                      <tr key={device.id} className="hover:bg-white/[0.02]">
+                      <tr key={device.id} className="hover:bg-surface-hover">
                         <td className="px-3 py-2 align-top">
                           <input
                             type="checkbox"
@@ -465,7 +465,7 @@ function AdminPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
               <Building2 className="h-4 w-4 text-mist-500" />
               <div>
                 <h2 className="text-sm font-semibold text-mist-100">Tenants ({data.tenants.length})</h2>
@@ -474,7 +474,7 @@ function AdminPage() {
                 </p>
               </div>
             </div>
-            <ul className="divide-y divide-white/[0.05]">
+            <ul className="divide-y divide-line">
               {data.tenants.map((tenant) => (
                 <li key={tenant.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                   <div className="min-w-0">
@@ -501,7 +501,7 @@ function AdminPage() {
 
         <aside className="min-w-0 space-y-4">
           <section className="panel overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
               <Building2 className="h-4 w-4 text-mist-500" />
               <div>
                 <h2 className="text-sm font-semibold text-mist-100">Create tenant</h2>
@@ -549,7 +549,7 @@ function AdminPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
               <UserPlus className="h-4 w-4 text-mist-500" />
               <div>
                 <h2 className="text-sm font-semibold text-mist-100">Invite someone to a tenant</h2>
@@ -640,7 +640,7 @@ function AdminPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
               <Users className="h-4 w-4 text-mist-500" />
               <div>
                 <h2 className="text-sm font-semibold text-mist-100">Add existing account to tenant</h2>

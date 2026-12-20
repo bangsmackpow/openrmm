@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Brand } from "#/components/Brand";
+import { ThemeToggle } from "#/components/ThemeToggle";
 import { authClient } from "#/lib/auth-client";
 import { friendlyError } from "#/lib/format";
 import { getBootstrapState } from "#/server/functions/context";
@@ -141,7 +142,8 @@ function LoginPage() {
 
   return (
     <main className="grid min-h-screen lg:grid-cols-[1.05fr_0.95fr]">
-      <section className="relative hidden overflow-hidden border-r border-white/5 px-12 py-12 lg:flex lg:flex-col lg:justify-between xl:px-20">
+      <ThemeToggle compact className="btn btn-sm btn-icon fixed right-4 top-4 z-30" />
+      <section className="relative hidden overflow-hidden border-r border-line px-12 py-12 lg:flex lg:flex-col lg:justify-between xl:px-20">
         <Brand />
         <div className="max-w-xl">
           <p className="mb-4 inline-flex items-center gap-2 rounded-full border border-brand-400/25 bg-brand-400/10 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.18em] text-brand-300">
@@ -178,7 +180,7 @@ function LoginPage() {
               </span>
             </li>
             <li className="flex gap-3">
-              <span className="mt-0.5 grid h-8 w-8 flex-none place-items-center rounded-lg border border-white/10 bg-white/5 text-mist-300">
+              <span className="mt-0.5 grid h-8 w-8 flex-none place-items-center rounded-lg border border-line-strong bg-surface-subtle text-mist-300">
                 <ShieldCheck className="h-4 w-4" />
               </span>
               <span>

@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, ArrowRight, CircleAlert, KeyRound, LoaderCircle, Mail } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Brand } from "#/components/Brand";
+import { ThemeToggle } from "#/components/ThemeToggle";
 import { authClient } from "#/lib/auth-client";
 import { friendlyError } from "#/lib/format";
 import { getAuthEmailStatusFn } from "#/server/functions/security";
@@ -60,6 +61,7 @@ function ForgotPasswordPage() {
 
   return (
     <main className="grid min-h-screen place-items-center px-5 py-12">
+      <ThemeToggle compact className="btn btn-sm btn-icon fixed right-4 top-4 z-30" />
       <div className="w-full max-w-[440px]">
         <div className="mb-8 flex justify-center">
           <Brand />

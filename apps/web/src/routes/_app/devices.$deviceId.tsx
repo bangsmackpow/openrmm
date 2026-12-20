@@ -711,7 +711,7 @@ function DeviceDetailPage() {
           />
 
           <section className="panel overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2.5">
                 <span className="grid h-8 w-8 place-items-center rounded-lg border border-brand-400/25 bg-brand-400/10 text-brand-300">
                   <Terminal className="h-4 w-4" />
@@ -804,7 +804,7 @@ function DeviceDetailPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2.5">
                   <h2 className="text-sm font-semibold text-mist-100">Output</h2>
@@ -858,7 +858,7 @@ function DeviceDetailPage() {
             </div>
 
             {selectedJob && (
-              <div className="grid grid-cols-2 gap-px border-b border-white/[0.06] bg-white/[0.04] sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-px border-b border-line bg-surface-subtle sm:grid-cols-5">
                 <LatencyCell label="Push → agent sent" value={stageMs(selectedJob.createdAt, selectedJob.dispatchedAt)} testId="metric-sent" />
                 <LatencyCell label="Agent ack" value={stageMs(selectedJob.dispatchedAt, selectedJob.startedAt)} testId="metric-ack" />
                 <LatencyCell
@@ -892,7 +892,7 @@ function DeviceDetailPage() {
                 </div>
               )}
               {!selectedJob ? (
-                <div className="flex min-h-[190px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-8 text-center">
+                <div className="flex min-h-[190px] flex-col items-center justify-center rounded-xl border border-dashed border-line-strong bg-sunken px-5 py-8 text-center">
                   <Terminal className="h-5 w-5 text-mist-500" />
                   <p className="mt-2.5 text-sm font-medium text-mist-300">Nothing selected</p>
                   <p className="mt-1 max-w-xs text-xs leading-relaxed text-mist-500">
@@ -945,7 +945,7 @@ function DeviceDetailPage() {
 
         <aside className="min-w-0 space-y-4">
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <History className="h-4 w-4 text-mist-500" />
                 <h2 className="text-sm font-semibold text-mist-100">Command history</h2>
@@ -957,13 +957,13 @@ function DeviceDetailPage() {
                 Commands sent to this endpoint will appear here.
               </div>
             ) : (
-              <ul className="max-h-[430px] divide-y divide-white/[0.05] overflow-y-auto">
+              <ul className="max-h-[430px] divide-y divide-line overflow-y-auto">
                 {jobs.map((job) => (
                   <li key={job.id}>
                     <button
                       type="button"
                       onClick={() => selectJob(job)}
-                      className={`block w-full px-5 py-3.5 text-left transition-colors hover:bg-white/[0.03] ${
+                      className={`block w-full px-5 py-3.5 text-left transition-colors hover:bg-surface-hover ${
                         selectedJobId === job.id ? "bg-brand-400/[0.07]" : ""
                       }`}
                     >
@@ -992,7 +992,7 @@ function DeviceDetailPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
               <Server className="h-4 w-4 text-mist-500" />
               <h2 className="text-sm font-semibold text-mist-100">Endpoint</h2>
             </div>
@@ -1033,7 +1033,7 @@ function DeviceDetailPage() {
               <dt className="text-mist-500">Enrolled</dt>
               <dd className="truncate text-right text-mist-100">{formatDateTime(device.createdAt)}</dd>
             </dl>
-            <div className="flex items-start gap-2.5 border-t border-white/[0.06] px-4 py-3">
+            <div className="flex items-start gap-2.5 border-t border-line px-4 py-3">
               <Cpu className="mt-0.5 h-3.5 w-3.5 flex-none text-mist-500" />
               <p className="text-[11px] leading-relaxed text-mist-500">
                 Scripts execute with the agent&apos;s Windows service identity (LocalSystem). Keep commands scoped and
@@ -1043,7 +1043,7 @@ function DeviceDetailPage() {
           </section>
 
           <section className="panel overflow-hidden" data-testid="device-organization">
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <MapPin className="h-4 w-4 text-mist-500" />
                 <h2 className="text-sm font-semibold text-mist-100">Site &amp; notes</h2>
@@ -1142,7 +1142,7 @@ function DeviceDetailPage() {
           </section>
 
           <section className="panel overflow-hidden" data-testid="device-patch-card">
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <Shield className="h-4 w-4 text-mist-500" />
                 <h2 className="text-sm font-semibold text-mist-100">Windows updates</h2>
@@ -1215,7 +1215,7 @@ function DeviceDetailPage() {
                     onCancel={() => void handleCancelPatchReboot()}
                   />
                   {activePatchOperation && (
-                    <p className="rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2 text-[11.5px] leading-relaxed text-mist-400">
+                    <p className="rounded-lg border border-line bg-sunken px-3 py-2 text-[11.5px] leading-relaxed text-mist-400">
                       Patch operation {activePatchOperation.status.replace(/_/g, " ")}
                       {activePatchOperation.scheduledFor
                         ? ` for ${formatDateTime(activePatchOperation.scheduledFor)}`
@@ -1274,7 +1274,7 @@ function DeviceDetailPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <Package className="h-4 w-4 text-mist-500" />
                 <h2 className="text-sm font-semibold text-mist-100">Software</h2>
@@ -1328,7 +1328,7 @@ function DeviceDetailPage() {
       </div>
 
       <section className="panel overflow-hidden" data-testid="device-software-inventory">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <Package className="h-4 w-4 text-mist-500" />
@@ -1399,7 +1399,7 @@ function DeviceDetailPage() {
           )}
 
           {inventoryData.operations.length > 0 && (
-            <div className="rounded-xl border border-white/[0.06] bg-black/10 px-3 py-2.5" data-testid="inventory-operations">
+            <div className="rounded-xl border border-line bg-sunken px-3 py-2.5" data-testid="inventory-operations">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Recent uninstall operations</p>
                 {activeUninstallOperation && (
@@ -1439,7 +1439,7 @@ function DeviceDetailPage() {
           )}
 
           {inventoryData.items.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-8 text-center text-xs leading-relaxed text-mist-500">
+            <div className="rounded-xl border border-dashed border-line-strong bg-sunken px-5 py-8 text-center text-xs leading-relaxed text-mist-500">
               {inventoryData.scan
                 ? "No installed applications were reported by the registry scan."
                 : "No software inventory has been reported yet. Use Scan software now or wait for the agent's next automatic scan."}
@@ -1447,7 +1447,7 @@ function DeviceDetailPage() {
           ) : filteredInventory.length === 0 ? (
             <p className="px-3 py-6 text-center text-xs text-mist-500">No installed software matches “{inventorySearch}”.</p>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-white/[0.06]">
+            <div className="overflow-x-auto rounded-xl border border-line">
               <table className="w-full min-w-[960px] border-collapse text-left">
                 <thead>
                   <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
@@ -1463,7 +1463,7 @@ function DeviceDetailPage() {
                   {filteredInventory.map((item) => (
                     <tr
                       key={item.id}
-                      className="table-row-hover border-t border-white/[0.05]"
+                      className="table-row-hover border-t border-line"
                       data-inventory-id={item.id}
                     >
                       <td className="px-4 py-3">
@@ -1572,7 +1572,7 @@ function DeviceDetailPage() {
       </section>
 
       {uninstallDialog && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
           <div className="panel w-full max-w-md p-5" data-testid="uninstall-dialog">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1644,7 +1644,7 @@ function DeviceDetailPage() {
       )}
 
       {patchRebootConfirm && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
           <div className="panel w-full max-w-md p-5" data-testid="device-reboot-dialog">
             <div className="flex items-start justify-between gap-3">
               <div>

@@ -236,7 +236,7 @@ export function RemoteAccessDialog({
   const command = `GoVNC.exe --relay "${finalRelayUrl}"`;
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
       <div className="panel w-full max-w-xl p-4 sm:p-5">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -262,7 +262,7 @@ export function RemoteAccessDialog({
             className={`mt-3 flex items-start gap-2.5 rounded-lg border px-3.5 py-3 text-xs leading-relaxed ${
               status.status === "failed"
                 ? "border-red-400/25 bg-red-400/10 text-red-200"
-                : "border-white/[0.07] bg-white/[0.025] text-mist-300"
+                : "border-line bg-surface-subtle text-mist-300"
             }`}
           >
             <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
@@ -377,7 +377,7 @@ export function RemoteAccessDialog({
         )}
 
         {!status?.viewerConnected && !ended && (
-          <div className="mt-4 rounded-lg border border-white/[0.07] bg-black/20 p-3.5">
+          <div className="mt-4 rounded-lg border border-line bg-sunken p-3.5">
             <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
               {serverReady ? "Endpoint ready - open GoVNC" : "Starting endpoint server"}
             </p>
@@ -388,7 +388,7 @@ export function RemoteAccessDialog({
                   " once on this operator PC (no admin required). You can also copy and run the command manually."
                 : "Waiting for the on-demand GoVNC server on the endpoint to connect to the relay and report its TLS certificate."}
             </p>
-            <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-white/[0.06] bg-black/30 px-3 py-2 font-mono text-[11px] text-mist-400">
+            <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-sunken px-3 py-2 font-mono text-[11px] text-mist-400">
               {command}
             </pre>
           </div>

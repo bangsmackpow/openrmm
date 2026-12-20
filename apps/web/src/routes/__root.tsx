@@ -1,4 +1,6 @@
 import { HeadContent, Link, Scripts, createRootRoute } from "@tanstack/react-router";
+import { ThemeToggle } from "#/components/ThemeToggle";
+import { THEME_INIT_SCRIPT } from "#/lib/theme";
 import appCss from "../styles.css?url";
 
 export const Route = createRootRoute({
@@ -23,9 +25,10 @@ export const Route = createRootRoute({
 
 function RootDocument({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen antialiased">
         {children}
@@ -38,6 +41,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 function NotFound() {
   return (
     <main className="grid min-h-screen place-items-center px-6">
+      <ThemeToggle compact className="btn btn-sm btn-icon fixed right-4 top-4 z-30" />
       <div className="panel max-w-md p-8 text-center">
         <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-brand-300">404</p>
         <h1 className="mt-2 text-2xl font-semibold text-mist-100">That page doesn&apos;t exist</h1>

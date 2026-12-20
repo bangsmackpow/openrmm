@@ -21,7 +21,8 @@ This document records the architecture decisions for OpenRMM / BuiltNetwork RMM 
 
 ```text
 Browser (TanStack Start console: overview, devices, sites, groups, software, scripts, patches,
-         vulnerabilities, reports, approvals, monitoring, workspace settings, audit, security, team, admin)
+         vulnerabilities, reports, approvals, monitoring, workspace settings, audit, security, team, admin;
+         persisted light/dark theme + Ctrl/Cmd+K Quick jump palette)
    │  HTTPS: Better Auth + server functions
    │  WSS: realtime/terminal viewer tickets (HMAC)
    ▼
@@ -204,6 +205,7 @@ Service stopped, low disk, CPU/memory pressure, pending reboot, and offline stat
 
 ## Fleet UI, software views, and Scripts (implemented)
 
+- **Shell, theme & quick jump:** the app shell wraps pages in `AppAccessProvider`, renders a persisted light/dark theme toggle in the sidebar, mobile header, and unauthenticated/setup/error pages, and applies the saved `openrmm.theme` preference from a tiny pre-paint `<head>` script (with `suppressHydrationWarning` on `<html>`) so light mode does not flash dark. `styles.css` defines semantic surface/border/text/button/nav/input tokens plus light-theme overrides for the Tailwind `ink-*`/`mist-*`/`brand-*` and status-color variables; TSX surfaces use `border-line`, `bg-surface-subtle`, `bg-sunken`, and `bg-overlay` instead of hardcoded white/black alpha utilities, while terminal output intentionally stays dark in both themes. Owners/Admins and other roles can open **Quick jump** via the sidebar/mobile buttons or `Ctrl/Cmd+K`. The palette filters role-appropriate workspace pages and debounces `searchDevicesFn` (tenant-scoped device search by name/hostname/site/LAN/WAN IP/OS with escaped SQL `LIKE` wildcards, max 20 results) for device navigation; admin-only Audit/Settings and platform-admin destinations are hidden from roles that cannot open them.
 - **Devices table:** one row per computer with a health bubble (green = online + fresh sample + no open alerts, yellow = warning alert or stale health, red = offline or critical alert, gray = never connected), LAN IP, CPU/RAM/worst-disk snapshot (last sample preserved for offline devices), Site column/filter and group filter, and Install software / Run script / Terminal / Remote access actions. It refreshes every 30 s while visible plus gateway presence events. Device detail shows LAN/public IP, site assignment and encrypted notes, installed-software inventory with search/catalog badges/Update/Uninstall and recent uninstall operations, catalog software status, the interactive terminal, the command console, job history, and a Windows updates card.
 - **Sites & groups pages:** `/sites` lists workspace sites with assigned devices and admin create/edit/delete; `/groups` lists predefined OS groups plus admin-managed static/smart custom groups with live matching previews and membership editing.
 - **Software page:** default view is a searchable catalog table with latest version, installed-device count, per-device deploy controls, and an admin **Software policies** panel; `/software?device=<id>` is a device-scoped view with Installed on this computer, In progress / needs attention, and Installable sections with Install/Retry/Update buttons. Full arbitrary installed-software inventory lives on the device page (agent 0.12.0+) and supports catalog-matched update actions and typed-name uninstall.

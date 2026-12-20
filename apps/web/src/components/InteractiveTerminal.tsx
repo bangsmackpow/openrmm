@@ -296,7 +296,7 @@ export function InteractiveTerminal({
 
   return (
     <section id="terminal" className="panel overflow-hidden" data-testid="terminal-panel">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="grid h-8 w-8 flex-none place-items-center rounded-lg border border-brand-400/25 bg-brand-400/10 text-brand-300">
             <Terminal className="h-4 w-4" />
@@ -448,7 +448,7 @@ export function InteractiveTerminal({
             </div>
           )}
 
-          <div className="flex items-center gap-2 border-t border-white/[0.06] bg-black/20 px-4 py-2.5">
+          <div className="flex items-center gap-2 border-t border-line bg-sunken px-4 py-2.5">
             <span className="flex-none font-mono text-xs text-brand-300">{isWindows ? "PS>" : "$"}</span>
             <input
               ref={inputRef}

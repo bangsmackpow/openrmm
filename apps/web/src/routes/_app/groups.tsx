@@ -340,7 +340,7 @@ function GroupsPage() {
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_440px]">
         <div className="min-w-0 space-y-4">
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <Layers className="h-4 w-4 text-mist-500" />
                 <div>
@@ -352,7 +352,7 @@ function GroupsPage() {
               </div>
               <span className="badge badge-ok">{predefinedGroups.length} groups</span>
             </div>
-            <ul className="divide-y divide-white/[0.05]">
+            <ul className="divide-y divide-line">
               {predefinedGroups.map((group) => {
                 const active = !creating && selectedId === group.id;
                 return (
@@ -360,7 +360,7 @@ function GroupsPage() {
                     <button
                       type="button"
                       onClick={() => selectGroup(group.id)}
-                      className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-white/[0.03] ${
+                      className={`flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-surface-hover ${
                         active ? "bg-brand-400/[0.06]" : ""
                       }`}
                     >
@@ -377,7 +377,7 @@ function GroupsPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <Layers className="h-4 w-4 text-mist-500" />
                 <div>
@@ -403,7 +403,7 @@ function GroupsPage() {
                 )}
               </div>
             ) : (
-              <ul className="divide-y divide-white/[0.05]">
+              <ul className="divide-y divide-line">
                 {customGroups.map((group) => {
                   const active = !creating && selectedId === group.id;
                   return (
@@ -411,7 +411,7 @@ function GroupsPage() {
                       <button
                         type="button"
                         onClick={() => selectGroup(group.id)}
-                        className={`block w-full px-4 py-3 text-left transition-colors hover:bg-white/[0.03] ${
+                        className={`block w-full px-4 py-3 text-left transition-colors hover:bg-surface-hover ${
                           active ? "bg-brand-400/[0.06]" : ""
                         }`}
                       >
@@ -444,7 +444,7 @@ function GroupsPage() {
         <aside className="min-w-0 space-y-4">
           {creating || selected ? (
             <section className="panel overflow-hidden">
-              <div className="flex items-start justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+              <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3.5">
                 <div className="min-w-0">
                   <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-brand-300">
                     {creating ? "New custom group" : kindLabel(selected!.kind)}
@@ -552,7 +552,7 @@ function GroupsPage() {
                 </div>
               ) : (
                 <>
-                  <form onSubmit={handleSaveGroup} className="space-y-3 border-b border-white/[0.06] p-4">
+                  <form onSubmit={handleSaveGroup} className="space-y-3 border-b border-line p-4">
                     <div>
                       <label htmlFor="group-name" className="label">
                         Group name
@@ -600,7 +600,7 @@ function GroupsPage() {
                     </div>
 
                     {draftKind === "smart" && (
-                      <div className="rounded-lg border border-white/[0.07] bg-black/15 p-3">
+                      <div className="rounded-lg border border-line bg-sunken p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Rules</p>
                           <div className="flex items-center gap-2">
@@ -784,14 +784,14 @@ function GroupsPage() {
                         onChange={(event) => setMemberSearch(event.target.value)}
                         placeholder="Search devices, hostnames, sites, OS..."
                       />
-                      <div className="mt-2 max-h-[300px] overflow-y-auto rounded-lg border border-white/[0.06] bg-black/15">
+                      <div className="mt-2 max-h-[300px] overflow-y-auto rounded-lg border border-line bg-sunken">
                         {filteredDevices.length === 0 ? (
                           <p className="px-3 py-4 text-xs text-mist-500">No devices match this search.</p>
                         ) : (
-                          <ul className="divide-y divide-white/[0.04]">
+                          <ul className="divide-y divide-line">
                             {filteredDevices.map((device) => (
                               <li key={device.id}>
-                                <label className="flex cursor-pointer items-center gap-2.5 px-3 py-2 hover:bg-white/[0.02]">
+                                <label className="flex cursor-pointer items-center gap-2.5 px-3 py-2 hover:bg-surface-hover">
                                   <input
                                     type="checkbox"
                                     checked={selectedMemberSet.has(device.id)}

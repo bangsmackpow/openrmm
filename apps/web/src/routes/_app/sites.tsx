@@ -157,7 +157,7 @@ function SitesPage() {
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-4">
           <section className="panel overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <MapPin className="h-4 w-4 text-mist-500" />
                 <div>
@@ -175,7 +175,7 @@ function SitesPage() {
 
             {data.sites.length === 0 ? (
               <div className="px-6 py-12 text-center">
-                <div className="mx-auto grid h-11 w-11 place-items-center rounded-xl border border-white/10 bg-white/[0.03] text-mist-500">
+                <div className="mx-auto grid h-11 w-11 place-items-center rounded-xl border border-line-strong bg-surface-subtle text-mist-500">
                   <MapPin className="h-5 w-5" />
                 </div>
                 <h3 className="mt-3 text-sm font-semibold text-mist-100">No sites yet</h3>
@@ -186,7 +186,7 @@ function SitesPage() {
                 </p>
               </div>
             ) : (
-              <ul className="divide-y divide-white/[0.05]">
+              <ul className="divide-y divide-line">
                 {data.sites.map((site) => (
                   <li key={site.id} className="px-4 py-3.5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -258,7 +258,7 @@ function SitesPage() {
 
         <aside className="min-w-0 space-y-4">
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <MapPin className="h-4 w-4 text-mist-500" />
                 <div>

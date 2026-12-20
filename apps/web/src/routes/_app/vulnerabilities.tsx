@@ -381,7 +381,7 @@ function VulnerabilitiesPage() {
       )}
 
       <section className="panel overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-mist-100">Device assessment</h2>
             <p className="mt-0.5 text-xs text-mist-500">
@@ -411,7 +411,7 @@ function VulnerabilitiesPage() {
               </thead>
               <tbody>
                 {data.devices.map((device) => (
-                  <tr key={device.deviceId} className="table-row-hover border-t border-white/[0.05]">
+                  <tr key={device.deviceId} className="table-row-hover border-t border-line">
                     <td className="px-4 py-2.5">
                       <Link
                         to="/devices/$deviceId"
@@ -451,7 +451,7 @@ function VulnerabilitiesPage() {
       </section>
 
       <section className="panel overflow-hidden" data-testid="vuln-findings">
-        <div className="space-y-3 border-b border-white/[0.06] px-4 py-3.5">
+        <div className="space-y-3 border-b border-line px-4 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">CVE findings</h2>
@@ -573,7 +573,7 @@ function VulnerabilitiesPage() {
                   const kb = primaryKb(finding);
                   const cveUrl = `https://www.cve.org/CVERecord?id=${encodeURIComponent(finding.cveNumber)}`;
                   return (
-                    <tr key={finding.id} className="table-row-hover border-t border-white/[0.05]">
+                    <tr key={finding.id} className="table-row-hover border-t border-line">
                       <td className="px-4 py-3 align-top">
                         <Link
                           to="/devices/$deviceId"
@@ -809,7 +809,7 @@ function VulnerabilitiesPage() {
         )}
 
         {data.totalFindings > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] px-4 py-3 text-[11px] text-mist-500">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-[11px] text-mist-500">
             <span>
               Showing {requestSequence}–{requestEnd} of {data.totalFindings}
             </span>

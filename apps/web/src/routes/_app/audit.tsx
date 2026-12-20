@@ -164,7 +164,7 @@ function AuditPage() {
             event.preventDefault();
             applyQuery({ search: searchText.trim() });
           }}
-          className="grid gap-2 border-b border-white/[0.06] p-3 sm:grid-cols-[minmax(0,1fr)_200px_220px_auto]"
+          className="grid gap-2 border-b border-line p-3 sm:grid-cols-[minmax(0,1fr)_200px_220px_auto]"
         >
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-mist-500" />
@@ -250,7 +250,7 @@ function AuditPage() {
                 </tr>
               ) : (
                 data.events.map((event) => (
-                  <tr key={event.id} className="border-t border-white/[0.05] align-top hover:bg-white/[0.02]">
+                  <tr key={event.id} className="border-t border-line align-top hover:bg-surface-hover">
                     <td className="whitespace-nowrap px-4 py-2.5 text-[11px] text-mist-400">
                       {formatDateTime(event.createdAt)}
                     </td>
@@ -289,7 +289,7 @@ function AuditPage() {
                           <summary className="cursor-pointer select-none text-[11px] text-brand-300 hover:text-brand-200">
                             View metadata
                           </summary>
-                          <div className="mt-2 max-w-[420px] rounded-md border border-white/[0.07] bg-black/25 p-2">
+                          <div className="mt-2 max-w-[420px] rounded-md border border-line bg-sunken p-2">
                             <div className="flex justify-end">
                               <button
                                 type="button"
@@ -321,7 +321,7 @@ function AuditPage() {
           </table>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] px-4 py-3 text-[11px] text-mist-500">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-[11px] text-mist-500">
           <span>
             Page {data.page + 1} of {totalPages} · {data.pageSize} per page
           </span>

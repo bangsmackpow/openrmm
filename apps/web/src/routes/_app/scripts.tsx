@@ -398,7 +398,7 @@ function ScriptsPage() {
         <div
           role="status"
           data-testid="scripts-read-only"
-          className="rounded-xl border border-white/[0.09] bg-white/[0.03] px-4 py-3 text-xs leading-relaxed text-mist-400"
+          className="rounded-xl border border-line bg-surface-subtle px-4 py-3 text-xs leading-relaxed text-mist-400"
         >
           Scripts are read-only for your role or workspace policy. You can inspect scripts and run history, but
           running, saving, deleting, or cancelling commands is disabled.
@@ -420,7 +420,7 @@ function ScriptsPage() {
         <div className="grid gap-5 xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
           <div className="min-w-0 space-y-5">
             <section className="panel overflow-hidden">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5">
                 <div className="min-w-0">
                   <h2 className="text-sm font-semibold text-mist-100">Script</h2>
                   <p className="mt-0.5 text-xs text-mist-500">
@@ -582,7 +582,7 @@ function ScriptsPage() {
                 )}
 
                 {saveOpen && (
-                  <div className="rounded-xl border border-white/[0.08] bg-black/20 p-4">
+                  <div className="rounded-xl border border-line bg-sunken p-4">
                     <p className="text-xs font-semibold text-mist-200">Save custom script</p>
                     <div className="mt-3 grid gap-3 sm:grid-cols-2">
                       <div>
@@ -665,7 +665,7 @@ function ScriptsPage() {
             </section>
 
             <section className="panel overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">
                 <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                   <h2 className="text-sm font-semibold text-mist-100">Output</h2>
                   {selectedJob && <JobStatusBadge status={selectedJob.status} />}
@@ -713,7 +713,7 @@ function ScriptsPage() {
                   </div>
                 )}
                 {!selectedJob ? (
-                  <div className="flex min-h-[190px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-8 text-center">
+                  <div className="flex min-h-[190px] flex-col items-center justify-center rounded-xl border border-dashed border-line-strong bg-sunken px-5 py-8 text-center">
                     <SquareTerminal className="h-5 w-5 text-mist-500" />
                     <p className="mt-2.5 text-sm font-medium text-mist-300">No run selected</p>
                     <p className="mt-1 max-w-xs text-xs leading-relaxed text-mist-500">
@@ -768,7 +768,7 @@ function ScriptsPage() {
 
           <aside className="min-w-0">
             <section className="panel overflow-hidden">
-              <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+              <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
                 <div>
                   <h2 className="text-sm font-semibold text-mist-100">Recent runs</h2>
                   <p className="mt-0.5 text-xs text-mist-500">{selectedDevice?.name ?? "Selected computer"}</p>
@@ -793,7 +793,7 @@ function ScriptsPage() {
                   {jobsLoading ? "Loading runs…" : "No script runs yet on this computer."}
                 </p>
               ) : (
-                <ul className="max-h-[640px] divide-y divide-white/[0.05] overflow-y-auto">
+                <ul className="max-h-[640px] divide-y divide-line overflow-y-auto">
                   {jobs.map((job) => (
                     <li key={job.id} className="flex items-start gap-2 px-4 py-3">
                       <button
@@ -846,7 +846,7 @@ function ScriptsPage() {
       )}
 
       {confirmOpen && selectedBuiltIn && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
           <div className="panel w-full max-w-md p-5">
             <div className="flex items-start gap-3">
               <span className="grid h-9 w-9 flex-none place-items-center rounded-xl border border-amber-400/25 bg-amber-400/10 text-amber-300">

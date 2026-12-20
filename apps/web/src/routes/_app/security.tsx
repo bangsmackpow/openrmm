@@ -304,7 +304,7 @@ function SecurityPage() {
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <section className="panel overflow-hidden">
-          <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-mist-500" />
               <div>
@@ -331,7 +331,7 @@ function SecurityPage() {
             {enrollment ? (
               <>
                 <div className="grid gap-4 sm:grid-cols-[220px_minmax(0,1fr)]">
-                  <div className="rounded-lg border border-white/[0.08] bg-white p-2">
+                  <div className="rounded-lg border border-line bg-white p-2">
                     <img
                       src={enrollment.qrDataUrl}
                       alt="QR code for authenticator app enrollment"
@@ -349,7 +349,7 @@ function SecurityPage() {
                         Scan the QR code with your authenticator app, or enter this setup key:
                       </p>
                       <div className="mt-2 flex items-center gap-2">
-                        <code className="min-w-0 flex-1 break-all rounded-md border border-white/[0.08] bg-black/30 px-2.5 py-2 font-mono text-[11.5px] text-mist-200">
+                        <code className="min-w-0 flex-1 break-all rounded-md border border-line bg-sunken px-2.5 py-2 font-mono text-[11.5px] text-mist-200">
                           {formatSecret(enrollment.totpURI)}
                         </code>
                         <button
@@ -419,7 +419,7 @@ function SecurityPage() {
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-1.5 font-mono text-[12px] text-mist-100 sm:grid-cols-3">
                     {enrollment.backupCodes.map((backupCode) => (
-                      <code key={backupCode} className="rounded border border-white/[0.07] bg-black/25 px-2 py-1.5">
+                      <code key={backupCode} className="rounded border border-line bg-sunken px-2 py-1.5">
                         {backupCode}
                       </code>
                     ))}
@@ -457,7 +457,7 @@ function SecurityPage() {
                     </div>
                     <div className="mt-3 grid grid-cols-2 gap-1.5 font-mono text-[12px] text-mist-100 sm:grid-cols-3">
                       {recentBackupCodes.map((backupCode) => (
-                        <code key={backupCode} className="rounded border border-white/[0.07] bg-black/25 px-2 py-1.5">
+                        <code key={backupCode} className="rounded border border-line bg-sunken px-2 py-1.5">
                           {backupCode}
                         </code>
                       ))}
@@ -539,7 +539,7 @@ function SecurityPage() {
 
         <div className="space-y-4">
           <section className="panel overflow-hidden" data-testid="security-sessions">
-            <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <MonitorSmartphone className="h-4 w-4 text-mist-500" />
                 <div>
@@ -555,7 +555,7 @@ function SecurityPage() {
               {data.sessions.length === 0 ? (
                 <p className="text-xs text-mist-500">No active sessions were found for this account.</p>
               ) : (
-                <ul className="divide-y divide-white/[0.05] rounded-lg border border-white/[0.06]">
+                <ul className="divide-y divide-line rounded-lg border border-line">
                   {data.sessions.map((session) => (
                     <li key={session.id} className="flex flex-wrap items-start justify-between gap-2 px-3 py-2.5 text-xs">
                       <div className="min-w-0 flex-1">
@@ -597,7 +597,7 @@ function SecurityPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <MailCheck className="h-4 w-4 text-mist-500" />
                 <div>
@@ -647,7 +647,7 @@ function SecurityPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
               <Lock className="h-4 w-4 text-mist-500" />
               <div>
                 <h2 className="text-sm font-semibold text-mist-100">Change password</h2>

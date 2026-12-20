@@ -295,7 +295,7 @@ function MonitoringPage() {
       </section>
 
       <section className="panel overflow-hidden" data-testid="monitoring-policy">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-mist-100">Monitoring policy</h2>
             <p className="mt-0.5 text-xs text-mist-500">
@@ -363,7 +363,7 @@ function MonitoringPage() {
       </section>
 
       <section className="panel overflow-hidden">
-        <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
+        <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-mist-100">Alerts</h2>
             <p className="mt-0.5 text-xs text-mist-500">
@@ -389,7 +389,7 @@ function MonitoringPage() {
             </p>
           </div>
         ) : (
-          <ul className="divide-y divide-white/[0.05]">
+          <ul className="divide-y divide-line">
             {[...openAlerts, ...resolvedAlerts].map((alert) => (
               <li key={alert.fingerprint} className="px-5 py-4">
                 <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
@@ -458,7 +458,7 @@ function MonitoringPage() {
 
       <div className="grid gap-5 2xl:grid-cols-[1.05fr_0.95fr]">
         <section className="panel overflow-hidden">
-          <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Endpoint health</h2>
               <p className="mt-0.5 text-xs text-mist-500">
@@ -486,7 +486,7 @@ function MonitoringPage() {
                 </thead>
                 <tbody>
                   {data.devices.map((device) => (
-                    <tr key={device.id} className="border-t border-white/[0.05] align-top text-sm">
+                    <tr key={device.id} className="border-t border-line align-top text-sm">
                       <td className="px-5 py-3">
                         <Link
                           to="/devices/$deviceId"
@@ -552,7 +552,7 @@ function MonitoringPage() {
         </section>
 
         <section className="panel overflow-hidden">
-          <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Major events</h2>
               <p className="mt-0.5 text-xs text-mist-500">
@@ -571,7 +571,7 @@ function MonitoringPage() {
               </p>
             </div>
           ) : (
-            <ul className="max-h-[520px] divide-y divide-white/[0.05] overflow-y-auto">
+            <ul className="max-h-[520px] divide-y divide-line overflow-y-auto">
               {data.events.map((event) => {
                 const level = eventLevelBadge(event.level);
                 return (
@@ -616,7 +616,7 @@ function MonitoringPage() {
 
       {policyForm && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4"
+          className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Monitoring policy"
@@ -813,7 +813,7 @@ function MonitoringPage() {
                       ["collectDefenderEvents", "Defender", "Malware detections and protection changes"],
                     ] as const
                   ).map(([key, label, description]) => (
-                    <label key={key} className="flex items-start gap-2 rounded-lg border border-white/[0.06] px-3 py-2 text-xs text-mist-300">
+                    <label key={key} className="flex items-start gap-2 rounded-lg border border-line px-3 py-2 text-xs text-mist-300">
                       <input
                         type="checkbox"
                         className="mt-0.5"

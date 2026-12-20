@@ -317,7 +317,7 @@ function DevicesPage() {
 
       {initial.canAdmin && enrollOpen && (
         <section className="panel fade-in overflow-hidden">
-          <div className="flex items-start gap-3 border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex items-start gap-3 border-b border-line px-4 py-3.5">
             <span className="grid h-9 w-9 flex-none place-items-center rounded-xl border border-brand-400/25 bg-brand-400/10 text-brand-300">
               <KeyRound className="h-4 w-4" />
             </span>
@@ -403,7 +403,7 @@ function DevicesPage() {
 
             <div className="space-y-3">
               {!token ? (
-                <div className="flex h-full min-h-[150px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-6 text-center">
+                <div className="flex h-full min-h-[150px] flex-col items-center justify-center rounded-xl border border-dashed border-line-strong bg-sunken px-5 py-6 text-center">
                   <Terminal className="h-5 w-5 text-mist-500" />
                   <p className="mt-2 text-sm font-medium text-mist-300">Your install command appears here</p>
                   <p className="mt-1 max-w-sm text-xs leading-relaxed text-mist-500">
@@ -413,7 +413,7 @@ function DevicesPage() {
                 </div>
               ) : (
                 <>
-                  <div className="rounded-xl border border-white/[0.08] bg-black/25 p-3.5">
+                  <div className="rounded-xl border border-line bg-sunken p-3.5">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
                         Enrollment token · {tokenModeLabel(token.maxUses)} · expires {formatDateTime(token.expiresAt)}
@@ -432,7 +432,7 @@ function DevicesPage() {
                     </code>
                   </div>
 
-                  <div className="rounded-xl border border-white/[0.08] bg-black/25 p-3.5">
+                  <div className="rounded-xl border border-line bg-sunken p-3.5">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
                         1 · Open PowerShell as Administrator on the endpoint and run
@@ -451,7 +451,7 @@ function DevicesPage() {
                     </pre>
                   </div>
 
-                  <div className="rounded-xl border border-white/[0.08] bg-black/25 p-3.5">
+                  <div className="rounded-xl border border-line bg-sunken p-3.5">
                     <div className="flex items-center justify-between gap-3">
                       <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
                         2 · What happens next
@@ -474,12 +474,12 @@ function DevicesPage() {
           </div>
 
           {tokens.length > 0 && (
-            <div className="border-t border-white/[0.06] px-5 py-4">
+            <div className="border-t border-line px-5 py-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-mist-200">Active enrollment tokens</h3>
                 <span className="text-[11px] text-mist-500">{tokens.length} usable</span>
               </div>
-              <ul className="mt-2 divide-y divide-white/[0.05]">
+              <ul className="mt-2 divide-y divide-line">
                 {tokens.map((entry) => (
                   <li key={entry.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
                     <div className="min-w-0">
@@ -520,7 +520,7 @@ function DevicesPage() {
       <section className="panel overflow-hidden">
         {devices.length === 0 ? (
           <div className="px-6 py-14 text-center">
-            <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl border border-white/10 bg-white/[0.03] text-mist-500">
+            <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl border border-line-strong bg-surface-subtle text-mist-500">
               <Terminal className="h-5 w-5" />
             </div>
             <h2 className="mt-4 text-base font-semibold text-mist-100">No devices yet</h2>
@@ -539,7 +539,7 @@ function DevicesPage() {
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-white/[0.06] px-5 py-3 text-[11px] text-mist-500">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line px-5 py-3 text-[11px] text-mist-500">
               <span className="font-bold uppercase tracking-[0.14em] text-mist-400">Fleet status</span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-emerald-400" /> Healthy
@@ -557,7 +557,7 @@ function DevicesPage() {
                 Showing {filteredDevices.length} of {devices.length}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.06] bg-black/10 px-5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2 border-b border-line bg-sunken px-5 py-2.5">
               <label htmlFor="device-site-filter" className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
                 Site
               </label>
@@ -650,7 +650,7 @@ function DevicesPage() {
                     const status = healthTone(device);
                     const styles = TONE_STYLES[status.tone];
                     return (
-                      <tr key={device.id} className="table-row-hover border-t border-white/[0.05]">
+                      <tr key={device.id} className="table-row-hover border-t border-line">
                         <td className="px-4 py-2.5">
                           <span
                             className={`relative inline-flex h-5 w-5 items-center justify-center rounded-full ring-4 ${styles.ring}`}

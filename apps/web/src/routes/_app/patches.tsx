@@ -870,7 +870,7 @@ function PatchesPage() {
 
       {selectedDevice && (
         <section className="panel overflow-hidden" data-testid="patch-device-panel">
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5">
             <div className="min-w-0">
               <button
                 type="button"
@@ -1003,7 +1003,7 @@ function PatchesPage() {
             )}
 
             {!selectedPatch ? (
-              <div className="flex min-h-[160px] flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-8 text-center">
+              <div className="flex min-h-[160px] flex-col items-center justify-center rounded-xl border border-dashed border-line-strong bg-sunken px-5 py-8 text-center">
                 <Shield className="h-5 w-5 text-mist-500" />
                 <p className="mt-2 text-sm font-medium text-mist-300">No patch scan yet</p>
                 <p className="mt-1 max-w-md text-xs leading-relaxed text-mist-500">
@@ -1013,7 +1013,7 @@ function PatchesPage() {
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-white/[0.06] bg-white/[0.04] sm:grid-cols-5">
+                <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-surface-subtle sm:grid-cols-5">
                   <div className="bg-ink-900/80 px-3 py-2.5">
                     <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-mist-500">Missing</p>
                     <p className="mt-1 text-base font-semibold tabular-nums text-mist-100">{selectedPatch.missingCount}</p>
@@ -1102,7 +1102,7 @@ function PatchesPage() {
                 </div>
 
                 {selectedPatch.updates.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-white/10 bg-black/10 px-5 py-8 text-center text-xs leading-relaxed text-mist-500">
+                  <div className="rounded-xl border border-dashed border-line-strong bg-sunken px-5 py-8 text-center text-xs leading-relaxed text-mist-500">
                     No applicable updates reported by Windows Update. If a scan is in progress or failed, run Scan now;
                     WSUS-managed devices only report updates approved for the device.
                   </div>
@@ -1114,10 +1114,10 @@ function PatchesPage() {
                         className={`overflow-hidden rounded-xl border ${
                           category === "Drivers"
                             ? "border-amber-400/20 bg-amber-400/[0.025]"
-                            : "border-white/[0.06] bg-black/10"
+                            : "border-line bg-sunken"
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2 border-b border-white/[0.05] px-4 py-2.5">
+                        <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-2.5">
                           <div className="flex items-center gap-2">
                             <h4 className="text-xs font-semibold text-mist-100">{category}</h4>
                             <span className="badge badge-muted">{updates.length}</span>
@@ -1128,13 +1128,13 @@ function PatchesPage() {
                             </span>
                           )}
                         </div>
-                        <div className="divide-y divide-white/[0.04]">
+                        <div className="divide-y divide-line">
                           {updates.map((update) => {
                             const checked = selectedIds.includes(update.updateId);
                             return (
                               <label
                                 key={update.updateId}
-                                className="flex cursor-pointer items-start gap-3 px-4 py-3 hover:bg-white/[0.025]"
+                                className="flex cursor-pointer items-start gap-3 px-4 py-3 hover:bg-surface-hover"
                               >
                                 <input
                                   type="checkbox"
@@ -1146,7 +1146,7 @@ function PatchesPage() {
                                         : [...previous, update.updateId],
                                     )
                                   }
-                                  className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-black/30"
+                                  className="mt-0.5 h-3.5 w-3.5 rounded border-line-strong bg-sunken"
                                   data-testid={`patch-update-checkbox-${update.updateId}`}
                                 />
                                 <div className="min-w-0 flex-1">
@@ -1161,7 +1161,7 @@ function PatchesPage() {
                                         </span>
                                       ))
                                     ) : (
-                                      <span className="rounded border border-white/10 bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-mist-500">
+                                      <span className="rounded border border-line-strong bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] text-mist-500">
                                         no KB
                                       </span>
                                     )}
@@ -1172,7 +1172,7 @@ function PatchesPage() {
                                             ? "bg-red-400/15 text-red-200"
                                             : update.severity.toLowerCase() === "important"
                                               ? "bg-amber-400/15 text-amber-200"
-                                              : "bg-white/[0.05] text-mist-400"
+                                              : "bg-surface-subtle text-mist-400"
                                         }`}
                                       >
                                         {update.severity}
@@ -1215,11 +1215,11 @@ function PatchesPage() {
                 )}
 
                 {selectedPatch.recentInstalled.length > 0 && (
-                  <details className="rounded-xl border border-white/[0.06] bg-black/10">
+                  <details className="rounded-xl border border-line bg-sunken">
                     <summary className="cursor-pointer px-4 py-2.5 text-xs font-medium text-mist-300">
                       Recently installed hotfixes ({selectedPatch.recentInstalled.length})
                     </summary>
-                    <ul className="divide-y divide-white/[0.04] border-t border-white/[0.05]">
+                    <ul className="divide-y divide-line border-t border-line">
                       {selectedPatch.recentInstalled.map((hotfix, index) => (
                         <li
                           key={`${hotfix.kbId ?? "hotfix"}-${index}`}
@@ -1240,7 +1240,7 @@ function PatchesPage() {
       )}
 
       <section className="panel overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-mist-100">Devices</h2>
             <p className="mt-0.5 text-xs text-mist-500">
@@ -1273,7 +1273,7 @@ function PatchesPage() {
                   return (
                     <tr
                       key={device.id}
-                      className={`table-row-hover border-t border-white/[0.05] ${selected ? "bg-brand-400/[0.05]" : ""}`}
+                      className={`table-row-hover border-t border-line ${selected ? "bg-brand-400/[0.05]" : ""}`}
                     >
                       <td className="px-5 py-3">
                         <div className="flex items-center gap-2">
@@ -1331,7 +1331,7 @@ function PatchesPage() {
                               </span>
                             )}
                             {patch.driverCount > 0 && (
-                              <span className="rounded bg-white/[0.05] px-1.5 py-0.5 text-mist-400">
+                              <span className="rounded bg-surface-subtle px-1.5 py-0.5 text-mist-400">
                                 {patch.driverCount} drv
                               </span>
                             )}
@@ -1394,7 +1394,7 @@ function PatchesPage() {
 
       {activeOperations.length > 0 && (
         <section className="panel overflow-hidden" data-testid="patch-active-operations">
-          <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Scheduled &amp; active installs</h2>
               <p className="mt-0.5 text-xs text-mist-500">
@@ -1425,7 +1425,7 @@ function PatchesPage() {
 
       {historyOperations.length > 0 && (
         <section className="panel overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
             <History className="h-4 w-4 text-mist-500" />
             <h2 className="text-sm font-semibold text-mist-100">Recent patch operations</h2>
             <span className="ml-auto text-[11px] text-mist-500">{historyOperations.length}</span>
@@ -1442,7 +1442,7 @@ function PatchesPage() {
       )}
 
       {installDialog && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
           <div className="panel w-full max-w-lg p-5" data-testid="patch-install-dialog">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1462,7 +1462,7 @@ function PatchesPage() {
               </button>
             </div>
 
-            <div className="mt-3 max-h-32 overflow-y-auto rounded-lg border border-white/[0.06] bg-black/20 px-3 py-2 text-[11.5px] text-mist-300">
+            <div className="mt-3 max-h-32 overflow-y-auto rounded-lg border border-line bg-sunken px-3 py-2 text-[11.5px] text-mist-300">
               {installDialog.targets.map((update) => (
                 <p key={update.updateId} className="truncate py-0.5">
                   <span className="mr-1.5 font-mono text-[10px] text-brand-200">
@@ -1540,10 +1540,10 @@ function PatchesPage() {
                 </div>
               )}
 
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-sunken px-3 py-2.5">
                 <input
                   type="checkbox"
-                  className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-black/30"
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-line-strong bg-sunken"
                   checked={installDialog.rebootMode === "if_required"}
                   onChange={(event) =>
                     setInstallDialog((previous) =>
@@ -1607,7 +1607,7 @@ function PatchesPage() {
       )}
 
       {rebootDialog && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
           <div className="panel w-full max-w-md p-5" data-testid="patch-reboot-dialog">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1660,7 +1660,7 @@ function PatchesPage() {
       )}
 
       {rescheduleDialog && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
           <div className="panel w-full max-w-md p-5" data-testid="patch-reschedule-dialog">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1729,7 +1729,7 @@ function PatchesPage() {
 
       {policyForm && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4"
+          className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Patch policy"
@@ -1967,7 +1967,7 @@ function PatchesPage() {
                 </div>
               </div>
 
-              <div className="rounded-lg border border-white/[0.06] bg-black/15 p-3">
+              <div className="rounded-lg border border-line bg-sunken p-3">
                 <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Maintenance window &amp; deadline</p>
                 <div className="mt-2.5">
                   <p className="text-[11px] text-mist-400">Allowed days (none selected = every day)</p>
@@ -2110,7 +2110,7 @@ function PatchesPage() {
                 </div>
               </div>
 
-              <p className="rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5 text-[11px] leading-relaxed text-mist-500">
+              <p className="rounded-lg border border-line bg-sunken px-3 py-2.5 text-[11px] leading-relaxed text-mist-500">
                 Deferral is measured from the first scan that reported an update missing on the device. Each minute the
                 scheduler installs eligible updates on online matching devices after the deferral period and inside the
                 maintenance window. Drivers are never auto-installed; devices with an active operation or pending
@@ -2119,11 +2119,11 @@ function PatchesPage() {
                 devices).
               </p>
 
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-sunken px-3 py-2.5">
                 <input
                   id="patch-policy-enabled"
                   type="checkbox"
-                  className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-black/30"
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-line-strong bg-sunken"
                   checked={policyForm.enabled}
                   onChange={(event) =>
                     setPolicyForm((previous) =>
@@ -2197,7 +2197,7 @@ function PatchPoliciesPanel({
 }) {
   return (
     <section className="panel overflow-hidden" data-testid="patch-policies">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">
         <div>
           <h2 className="text-sm font-semibold text-mist-100">Patch policies</h2>
           <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-mist-500">
@@ -2255,7 +2255,7 @@ function PatchPoliciesPanel({
             </thead>
             <tbody>
               {policies.map((policy) => (
-                <tr key={policy.id} className="table-row-hover border-t border-white/[0.05]" data-policy-id={policy.id}>
+                <tr key={policy.id} className="table-row-hover border-t border-line" data-policy-id={policy.id}>
                   <td className="px-4 py-3">
                     <p className="text-sm font-semibold text-mist-100">{policy.name}</p>
                     <p className="mt-0.5 text-[10.5px] text-mist-500" suppressHydrationWarning>
@@ -2358,7 +2358,7 @@ function OperationsList({
   const access = useAppAccess();
   const canManage = access.permissions.patches && !readOnly;
   return (
-    <div className="divide-y divide-white/[0.05]">
+    <div className="divide-y divide-line">
       {operations.map((operation) => {
         const badge = operationStatusBadge(operation.status);
         const resultSummary = operationResultSummary(operation);
@@ -2395,7 +2395,7 @@ function OperationsList({
                   {stageText || (operation.status === "running" ? "Installing updates…" : "")}
                 </p>
                 {operation.status === "running" && typeof operation.progress === "number" && (
-                  <div className="mt-2 h-1.5 w-56 max-w-full overflow-hidden rounded-full bg-white/[0.07]">
+                  <div className="mt-2 h-1.5 w-56 max-w-full overflow-hidden rounded-full bg-surface-subtle">
                     <div
                       className="h-full rounded-full bg-brand-400 transition-all"
                       style={{ width: `${Math.max(0, Math.min(100, operation.progress))}%` }}

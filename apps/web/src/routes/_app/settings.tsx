@@ -151,7 +151,7 @@ function SettingsPage() {
                 Alerts below this severity still appear in the console; only email is suppressed.
               </span>
             </label>
-            <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <label className="flex items-start gap-2.5 rounded-lg border border-line bg-surface-subtle p-3 text-xs">
               <input
                 type="checkbox"
                 checked={notifySecurityAlerts}
@@ -236,7 +236,7 @@ function SettingsPage() {
             including owners and admins, so a second admin must exist for gated actions.
           </p>
           <div className="mt-4 space-y-2.5">
-            <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <label className="flex items-start gap-2.5 rounded-lg border border-line bg-surface-subtle p-3 text-xs">
               <input
                 type="checkbox"
                 checked={requireTwoFactor}
@@ -251,7 +251,7 @@ function SettingsPage() {
                 </span>
               </span>
             </label>
-            <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <label className="flex items-start gap-2.5 rounded-lg border border-line bg-surface-subtle p-3 text-xs">
               <input
                 type="checkbox"
                 checked={requireUninstallApproval}
@@ -266,7 +266,7 @@ function SettingsPage() {
                 </span>
               </span>
             </label>
-            <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <label className="flex items-start gap-2.5 rounded-lg border border-line bg-surface-subtle p-3 text-xs">
               <input
                 type="checkbox"
                 checked={requireScriptApproval}
@@ -281,7 +281,7 @@ function SettingsPage() {
                 </span>
               </span>
             </label>
-            <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <label className="flex items-start gap-2.5 rounded-lg border border-line bg-surface-subtle p-3 text-xs">
               <input
                 type="checkbox"
                 checked={requireTerminalApproval}
@@ -296,7 +296,7 @@ function SettingsPage() {
                 </span>
               </span>
             </label>
-            <label className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+            <label className="flex items-start gap-2.5 rounded-lg border border-line bg-surface-subtle p-3 text-xs">
               <input
                 type="checkbox"
                 checked={requireRemoteAccessApproval}
@@ -376,7 +376,7 @@ function SettingsPage() {
             ).map((item) => (
               <label
                 key={item.key}
-                className="flex items-start gap-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3 text-xs"
+                className="flex items-start gap-2.5 rounded-lg border border-line bg-surface-subtle p-3 text-xs"
               >
                 <input
                   type="checkbox"

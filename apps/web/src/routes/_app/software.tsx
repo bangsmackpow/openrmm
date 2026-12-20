@@ -523,7 +523,7 @@ function SoftwarePage() {
 
       {policyForm && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4"
+          className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Software policy"
@@ -705,11 +705,11 @@ function SoftwarePage() {
                 </p>
               </div>
 
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2.5">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-sunken px-3 py-2.5">
                 <input
                   id="software-policy-enabled"
                   type="checkbox"
-                  className="mt-0.5 h-3.5 w-3.5 rounded border-white/20 bg-black/30"
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-line-strong bg-sunken"
                   checked={policyForm.enabled}
                   onChange={(event) =>
                     setPolicyForm((previous) =>
@@ -784,7 +784,7 @@ function SoftwarePoliciesPanel({
 }) {
   return (
     <section className="panel overflow-hidden" data-testid="software-policies">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
         <div>
           <h2 className="text-sm font-semibold text-mist-100">Software policies</h2>
           <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-mist-500">
@@ -842,7 +842,7 @@ function SoftwarePoliciesPanel({
               {policies.map((policy) => {
                 const rowBusy = busy === `toggle:${policy.id}` || busy === `delete:${policy.id}`;
                 return (
-                  <tr key={policy.id} className="table-row-hover border-t border-white/[0.05]" data-policy-id={policy.id}>
+                  <tr key={policy.id} className="table-row-hover border-t border-line" data-policy-id={policy.id}>
                     <td className="px-5 py-3">
                       <p className="text-sm font-semibold text-mist-100">{policy.name}</p>
                     </td>
@@ -946,7 +946,7 @@ function CatalogSoftwareView({
   const visibleApps = apps.filter(matchesQuery);
   return (
     <section className="panel overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
         <div className="flex items-center gap-2 text-xs text-mist-500">
           <span className="font-bold uppercase tracking-[0.14em] text-mist-400">Applications</span>
           <span>
@@ -1045,7 +1045,7 @@ function CatalogAppRows({
   const canDeploy = access.permissions.software;
   return (
     <>
-      <tr className="table-row-hover border-t border-white/[0.05]" data-app-id={app.id}>
+      <tr className="table-row-hover border-t border-line" data-app-id={app.id}>
         <td className="px-5 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <AppIcon appId={app.id} />
@@ -1090,7 +1090,7 @@ function CatalogAppRows({
         </td>
       </tr>
       {expanded && (
-        <tr className="border-t border-white/[0.04] bg-black/20">
+        <tr className="border-t border-line bg-sunken">
           <td colSpan={5} className="px-5 py-4">
             <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
               <div>
@@ -1141,7 +1141,7 @@ function CatalogAppRows({
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Devices</p>
                 {app.deployments.length === 0 ? (
-                  <p className="mt-2 rounded-xl border border-dashed border-white/10 bg-black/10 px-3 py-4 text-xs leading-relaxed text-mist-500">
+                  <p className="mt-2 rounded-xl border border-dashed border-line-strong bg-sunken px-3 py-4 text-xs leading-relaxed text-mist-500">
                     Not deployed to any device yet.
                   </p>
                 ) : (
@@ -1149,7 +1149,7 @@ function CatalogAppRows({
                     {app.deployments.map((deployment) => (
                       <li
                         key={deployment.deviceId}
-                        className="rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2.5"
+                        className="rounded-lg border border-line bg-surface-subtle px-3 py-2.5"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
@@ -1330,7 +1330,7 @@ function SoftwareGroup({
   const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children);
   return (
     <section className="panel overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-5 py-3.5">
         <div>
           <h2 className="text-sm font-semibold text-mist-100">{title}</h2>
           <p className="mt-0.5 text-xs text-mist-500">{subtitle}</p>
@@ -1338,7 +1338,7 @@ function SoftwareGroup({
         {typeof counts === "number" && <span className="font-mono text-xs text-mist-500">{counts}</span>}
       </div>
       {hasChildren ? (
-        <ul className="divide-y divide-white/[0.05]">{children}</ul>
+        <ul className="divide-y divide-line">{children}</ul>
       ) : (
         emptyText && <p className="px-5 py-7 text-center text-xs text-mist-500">{emptyText}</p>
       )}

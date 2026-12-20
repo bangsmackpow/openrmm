@@ -114,7 +114,7 @@ function DashboardPage() {
 
       <section className="grid gap-5 xl:grid-cols-[1.15fr_0.85fr]">
         <div className="panel overflow-hidden">
-          <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Recent commands</h2>
               <p className="mt-0.5 text-xs text-mist-500">Latest PowerShell jobs across the workspace</p>
@@ -124,7 +124,7 @@ function DashboardPage() {
 
           {data.recentJobs.length === 0 ? (
             <div className="px-5 py-10 text-center">
-              <div className="mx-auto grid h-10 w-10 place-items-center rounded-xl border border-white/10 bg-white/[0.03] text-mist-500">
+              <div className="mx-auto grid h-10 w-10 place-items-center rounded-xl border border-line-strong bg-surface-subtle text-mist-500">
                 <Terminal className="h-4 w-4" />
               </div>
               <p className="mt-3 text-sm font-medium text-mist-300">No commands yet</p>
@@ -149,7 +149,7 @@ function DashboardPage() {
                 </thead>
                 <tbody>
                   {data.recentJobs.map((job) => (
-                    <tr key={job.id} className="table-row-hover border-t border-white/[0.05] text-sm">
+                    <tr key={job.id} className="table-row-hover border-t border-line text-sm">
                       <td className="px-5 py-3 align-middle">
                         <JobStatusBadge status={job.status} />
                       </td>
@@ -186,7 +186,7 @@ function DashboardPage() {
 
         <div className="space-y-5">
           <div className="panel overflow-hidden">
-            <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
               <div>
                 <h2 className="text-sm font-semibold text-mist-100">Devices</h2>
                 <p className="mt-0.5 text-xs text-mist-500">Newest endpoints in this workspace</p>
@@ -208,13 +208,13 @@ function DashboardPage() {
                 </Link>
               </div>
             ) : (
-              <ul className="divide-y divide-white/[0.05]">
+              <ul className="divide-y divide-line">
                 {data.devices.map((device) => (
                   <li key={device.id}>
                     <Link
                       to="/devices/$deviceId"
                       params={{ deviceId: device.id }}
-                      className="flex items-center gap-3 px-5 py-3.5 no-underline transition-colors hover:bg-white/[0.03]"
+                      className="flex items-center gap-3 px-5 py-3.5 no-underline transition-colors hover:bg-surface-hover"
                     >
                       <span className={`dot ${device.online ? "dot-on" : "dot-off"}`} />
                       <span className="min-w-0 flex-1">

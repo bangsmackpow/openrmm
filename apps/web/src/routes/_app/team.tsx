@@ -289,7 +289,7 @@ function TeamPage() {
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0 space-y-4">
           <section className="panel overflow-hidden">
-            <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <Users className="h-4 w-4 text-mist-500" />
                 <div>
@@ -301,7 +301,7 @@ function TeamPage() {
               </div>
               <span className={`badge ${roleBadgeClass(data.role)}`}>You: {roleLabel(data.role)}</span>
             </div>
-            <ul className="divide-y divide-white/[0.05]">
+            <ul className="divide-y divide-line">
               {data.members.map((member) => {
                 const isSelf = member.userId === data.currentUserId;
                 const isOwner = member.role === "owner";
@@ -385,7 +385,7 @@ function TeamPage() {
               })}
             </ul>
             {!data.canAdmin && (
-              <p className="border-t border-white/[0.06] px-4 py-3 text-[11.5px] leading-relaxed text-mist-500">
+              <p className="border-t border-line px-4 py-3 text-[11.5px] leading-relaxed text-mist-500">
                 Technicians and viewers can inspect devices and results; operational actions depend on workspace
                 policy. Workspace owners/admins manage members, roles, permissions, approvals, and enrollment tokens.
               </p>
@@ -394,7 +394,7 @@ function TeamPage() {
 
           {data.canAdmin && (
             <section className="panel overflow-hidden">
-              <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+              <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
                 <MailPlus className="h-4 w-4 text-mist-500" />
                 <div>
                   <h2 className="text-sm font-semibold text-mist-100">Invite a technician</h2>
@@ -449,7 +449,7 @@ function TeamPage() {
                     New invitation for {lastInvite.email}
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <code className="min-w-0 flex-1 break-all rounded-md border border-white/[0.08] bg-black/30 px-2.5 py-2 font-mono text-[11.5px] text-mist-200">
+                    <code className="min-w-0 flex-1 break-all rounded-md border border-line bg-sunken px-2.5 py-2 font-mono text-[11.5px] text-mist-200">
                       {inviteLink(lastInvite.id)}
                     </code>
                     <button
@@ -468,14 +468,14 @@ function TeamPage() {
                 </div>
               )}
 
-              <div className="border-t border-white/[0.06] px-4 py-3.5">
+              <div className="border-t border-line px-4 py-3.5">
                 <h3 className="text-[11px] font-bold uppercase tracking-[0.14em] text-mist-500">
                   Pending invitations ({data.invitations.length})
                 </h3>
                 {data.invitations.length === 0 ? (
                   <p className="mt-2 text-xs text-mist-500">No pending invitations for this workspace.</p>
                 ) : (
-                  <ul className="mt-2 divide-y divide-white/[0.05]">
+                  <ul className="mt-2 divide-y divide-line">
                     {data.invitations.map((invitation) => (
                       <li key={invitation.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
                         <div className="min-w-0">
@@ -525,14 +525,14 @@ function TeamPage() {
 
         <aside className="min-w-0 space-y-4">
           <section className="panel overflow-hidden" data-testid="team-access-summary">
-            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
               <ShieldCheck className="h-4 w-4 text-mist-500" />
               <div>
                 <h2 className="text-sm font-semibold text-mist-100">Access assurance</h2>
                 <p className="mt-0.5 text-xs text-mist-500">Identity strength and live sessions in this workspace.</p>
               </div>
             </div>
-            <dl className="grid grid-cols-2 gap-px bg-white/[0.05]">
+            <dl className="grid grid-cols-2 gap-px bg-surface-subtle">
               <div className="bg-ink-900/80 px-4 py-3">
                 <dt className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">Admins with 2FA</dt>
                 <dd className="mt-1 text-lg font-semibold tabular-nums text-mist-100">
@@ -557,7 +557,7 @@ function TeamPage() {
               </div>
             </dl>
             {(data.accessSummary.adminsWithoutTwoFactor > 0 || data.accessSummary.membersWithoutTwoFactor > 0) && (
-              <p className="border-t border-white/[0.06] px-4 py-3 text-[11px] leading-relaxed text-mist-500">
+              <p className="border-t border-line px-4 py-3 text-[11px] leading-relaxed text-mist-500">
                 {data.accessSummary.adminsWithoutTwoFactor > 0
                   ? `${data.accessSummary.adminsWithoutTwoFactor} Owner/Admin account(s) have not enrolled 2FA. `
                   : ""}
@@ -573,14 +573,14 @@ function TeamPage() {
           </section>
 
           <section className="panel overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
               <Building2 className="h-4 w-4 text-mist-500" />
               <div>
                 <h2 className="text-sm font-semibold text-mist-100">Workspaces / tenants</h2>
                 <p className="mt-0.5 text-xs text-mist-500">Each workspace has isolated devices and data.</p>
               </div>
             </div>
-            <ul className="divide-y divide-white/[0.05]">
+            <ul className="divide-y divide-line">
               {data.workspaces.map((workspace) => {
                 const active = workspace.id === data.workspace.id;
                 return (
@@ -612,7 +612,7 @@ function TeamPage() {
                 );
               })}
             </ul>
-            <form onSubmit={handleCreateWorkspace} className="border-t border-white/[0.06] px-4 py-4">
+            <form onSubmit={handleCreateWorkspace} className="border-t border-line px-4 py-4">
               <label htmlFor="new-workspace" className="label">
                 New workspace
               </label>
@@ -648,7 +648,7 @@ function TeamPage() {
 
           {data.canAdmin && (
             <section className="panel overflow-hidden">
-              <div className="flex items-center gap-2 border-b border-white/[0.06] px-4 py-3.5">
+              <div className="flex items-center gap-2 border-b border-line px-4 py-3.5">
                 <ShieldCheck className="h-4 w-4 text-mist-500" />
                 <div>
                   <h2 className="text-sm font-semibold text-mist-100">Workspace name</h2>

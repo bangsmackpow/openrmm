@@ -151,7 +151,7 @@ function ApprovalsPage() {
       </div>
 
       <div className="panel overflow-hidden">
-        <div className="border-b border-white/[0.07] px-4 py-3">
+        <div className="border-b border-line px-4 py-3">
           <h2 className="text-sm font-semibold text-mist-100">Approval requests</h2>
           <p className="mt-0.5 text-xs text-mist-500">Pending requests appear first; approved requests execute immediately once the endpoint is online.</p>
         </div>
@@ -160,7 +160,7 @@ function ApprovalsPage() {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="bg-white/[0.02] text-[10px] uppercase tracking-[0.12em] text-mist-500">
+              <thead className="bg-surface-subtle text-[10px] uppercase tracking-[0.12em] text-mist-500">
                 <tr>
                   <th className="px-4 py-2.5 font-semibold">Request</th>
                   <th className="px-4 py-2.5 font-semibold">Device</th>
@@ -172,7 +172,7 @@ function ApprovalsPage() {
               </thead>
               <tbody>
                 {data.requests.map((request) => (
-                  <tr key={request.id} className="border-t border-white/[0.05] align-top">
+                  <tr key={request.id} className="border-t border-line align-top">
                     <td className="px-4 py-3">
                       <p className="font-semibold text-mist-100">{request.title}</p>
                       <p className="mt-0.5 text-mist-500">{request.actionLabel}</p>
@@ -191,7 +191,7 @@ function ApprovalsPage() {
                           <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
                             Script contents (visible to owners/admins)
                           </p>
-                          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/[0.08] bg-black/30 p-2.5 font-mono text-[11px] leading-relaxed text-mist-200">
+                          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-sunken p-2.5 font-mono text-[11px] leading-relaxed text-mist-200">
                             {request.scriptBody || "(empty script)"}
                           </pre>
                         </div>

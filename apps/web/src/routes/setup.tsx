@@ -2,6 +2,7 @@ import { createFileRoute, redirect, useNavigate, useRouter } from "@tanstack/rea
 import { Building2, CircleAlert, LoaderCircle, ArrowRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Brand } from "#/components/Brand";
+import { ThemeToggle } from "#/components/ThemeToggle";
 import { friendlyError } from "#/lib/format";
 import { bootstrapWorkspace, getSetupStateFn } from "#/server/functions/context";
 
@@ -49,6 +50,7 @@ function SetupPage() {
 
   return (
     <main className="grid min-h-screen place-items-center px-5 py-12">
+      <ThemeToggle compact className="btn btn-sm btn-icon fixed right-4 top-4 z-30" />
       <div className="w-full max-w-[460px]">
         <div className="mb-8 flex justify-center">
           <Brand />

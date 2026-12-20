@@ -2,6 +2,7 @@ import { Link, createFileRoute, useNavigate, useRouter } from "@tanstack/react-r
 import { ArrowRight, CircleAlert, LoaderCircle, LogOut, Lock, Mail } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Brand } from "#/components/Brand";
+import { ThemeToggle } from "#/components/ThemeToggle";
 import { roleLabel } from "#/lib/access";
 import { authClient } from "#/lib/auth-client";
 import { friendlyError } from "#/lib/format";
@@ -118,6 +119,7 @@ function AcceptInvitationPage() {
   if (!search.id || !invitation) {
     return (
       <main className="grid min-h-screen place-items-center px-5 py-12">
+        <ThemeToggle compact className="btn btn-sm btn-icon fixed right-4 top-4 z-30" />
         <div className="w-full max-w-[460px]">
           <div className="mb-8 flex justify-center">
             <Brand />
@@ -144,6 +146,7 @@ function AcceptInvitationPage() {
 
   return (
     <main className="grid min-h-screen place-items-center px-5 py-12">
+      <ThemeToggle compact className="btn btn-sm btn-icon fixed right-4 top-4 z-30" />
       <div className="w-full max-w-[480px]">
         <div className="mb-8 flex justify-center">
           <Brand />
@@ -176,7 +179,7 @@ function AcceptInvitationPage() {
           ) : viewer ? (
             viewerMatches ? (
               <>
-                <p className="mt-5 rounded-xl border border-white/[0.07] bg-black/20 px-3.5 py-3 text-xs text-mist-400">
+                <p className="mt-5 rounded-xl border border-line bg-sunken px-3.5 py-3 text-xs text-mist-400">
                   Signed in as <span className="text-mist-200">{viewer.email}</span>.
                 </p>
                 {error && (
@@ -228,7 +231,7 @@ function AcceptInvitationPage() {
             )
           ) : (
             <>
-              <div className="mt-5 flex rounded-lg border border-white/[0.07] bg-black/20 p-1 text-xs">
+              <div className="mt-5 flex rounded-lg border border-line bg-sunken p-1 text-xs">
                 <button
                   type="button"
                   onClick={() => {

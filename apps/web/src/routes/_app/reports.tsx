@@ -373,7 +373,7 @@ function ReportsPage() {
 
       {data.canAdmin && (
         <section className="panel overflow-hidden" data-testid="reports-scheduled">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">
             <div className="flex items-center gap-2">
               <CalendarClock className="h-4 w-4 text-mist-500" />
               <div>
@@ -417,7 +417,7 @@ function ReportsPage() {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[1020px] text-left text-xs">
-                <thead className="bg-white/[0.02] text-[10px] uppercase tracking-[0.12em] text-mist-500">
+                <thead className="bg-surface-subtle text-[10px] uppercase tracking-[0.12em] text-mist-500">
                   <tr>
                     <th className="px-4 py-2.5 font-semibold">Schedule</th>
                     <th className="px-3 py-2.5 font-semibold">Reports</th>
@@ -430,7 +430,7 @@ function ReportsPage() {
                 </thead>
                 <tbody>
                   {data.schedules.map((schedule) => (
-                    <tr key={schedule.id} className="border-t border-white/[0.05] align-top" data-schedule-id={schedule.id}>
+                    <tr key={schedule.id} className="border-t border-line align-top" data-schedule-id={schedule.id}>
                       <td className="px-4 py-3">
                         <p className="font-semibold text-mist-100">{schedule.name}</p>
                         <p className="mt-0.5 text-[10.5px] text-mist-500">Created {formatDateTime(schedule.createdAt)}</p>
@@ -522,7 +522,7 @@ function ReportsPage() {
       )}
 
       {scheduleForm && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4" role="dialog" aria-modal="true">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
           <div className="panel w-full max-w-lg p-5" data-testid="report-schedule-dialog">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -697,7 +697,7 @@ function ReportsPage() {
 
       <div className="grid gap-5 xl:grid-cols-[1.55fr_1fr]">
         <section className="panel overflow-hidden">
-          <div className="border-b border-white/[0.07] px-4 py-3">
+          <div className="border-b border-line px-4 py-3">
             <h2 className="text-sm font-semibold text-mist-100">Device security posture</h2>
             <p className="mt-0.5 text-xs text-mist-500">
               Riskiest devices first: critical = exploited/critical CVE or overdue security update; at risk = missing security update or important CVE.
@@ -708,7 +708,7 @@ function ReportsPage() {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-white/[0.02] text-[10px] uppercase tracking-[0.12em] text-mist-500">
+                <thead className="bg-surface-subtle text-[10px] uppercase tracking-[0.12em] text-mist-500">
                   <tr>
                     <th className="px-4 py-2.5 font-semibold">Device</th>
                     <th className="px-4 py-2.5 font-semibold">Posture</th>
@@ -720,7 +720,7 @@ function ReportsPage() {
                 </thead>
                 <tbody>
                   {sortedDevices.map((device) => (
-                    <tr key={device.deviceId} className="border-t border-white/[0.05] align-top">
+                    <tr key={device.deviceId} className="border-t border-line align-top">
                       <td className="px-4 py-3">
                         <Link
                           to="/devices/$deviceId"
@@ -793,7 +793,7 @@ function ReportsPage() {
         </section>
 
         <section className="panel overflow-hidden">
-          <div className="border-b border-white/[0.07] px-4 py-3">
+          <div className="border-b border-line px-4 py-3">
             <h2 className="text-sm font-semibold text-mist-100">Top open CVEs by affected devices</h2>
             <p className="mt-0.5 text-xs text-mist-500">Accepted-risk findings are excluded.</p>
           </div>
@@ -802,7 +802,7 @@ function ReportsPage() {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-white/[0.02] text-[10px] uppercase tracking-[0.12em] text-mist-500">
+                <thead className="bg-surface-subtle text-[10px] uppercase tracking-[0.12em] text-mist-500">
                   <tr>
                     <th className="px-4 py-2.5 font-semibold">CVE</th>
                     <th className="px-4 py-2.5 font-semibold">Severity</th>
@@ -811,7 +811,7 @@ function ReportsPage() {
                 </thead>
                 <tbody>
                   {data.topFindings.map((finding) => (
-                    <tr key={finding.cveNumber} className="border-t border-white/[0.05] align-top">
+                    <tr key={finding.cveNumber} className="border-t border-line align-top">
                       <td className="px-4 py-2.5">
                         <p className="font-mono font-semibold text-mist-100">{finding.cveNumber}</p>
                         <p className="mt-0.5 line-clamp-2 text-[11px] text-mist-400" title={finding.title}>
@@ -831,7 +831,7 @@ function ReportsPage() {
       </div>
 
       <section className="panel overflow-hidden" data-testid="reports-top-applications">
-        <div className="border-b border-white/[0.07] px-4 py-3">
+        <div className="border-b border-line px-4 py-3">
           <h2 className="text-sm font-semibold text-mist-100">Top vulnerable applications by affected devices</h2>
           <p className="mt-0.5 text-xs text-mist-500">
             Third-party findings from supported managed catalog apps matched against NVD advisories.
@@ -842,7 +842,7 @@ function ReportsPage() {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="bg-white/[0.02] text-[10px] uppercase tracking-[0.12em] text-mist-500">
+              <thead className="bg-surface-subtle text-[10px] uppercase tracking-[0.12em] text-mist-500">
                 <tr>
                   <th className="px-4 py-2.5 font-semibold">Application</th>
                   <th className="px-4 py-2.5 font-semibold">Vendor</th>
@@ -854,7 +854,7 @@ function ReportsPage() {
               </thead>
               <tbody>
                 {data.topApplications.map((application) => (
-                  <tr key={application.productKey} className="border-t border-white/[0.05] align-top">
+                  <tr key={application.productKey} className="border-t border-line align-top">
                     <td className="px-4 py-2.5">
                       <p className="font-semibold text-mist-100">{application.productName}</p>
                       <p className="mt-0.5 font-mono text-[10px] text-mist-500">{application.productKey}</p>
