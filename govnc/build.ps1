@@ -45,7 +45,7 @@ Write-Output ("Built {0} ({1:N0} bytes)" -f $appInfo.FullName, $appInfo.Length)
 
 $serverOut = Join-Path $root 'dist\GoVNCServer.exe'
 $serverArgs = @(
-    '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/warn:4', '/codepage:65001',
+    '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/unsafe', '/warn:4', '/codepage:65001',
     ('/win32manifest:' + (Join-Path $root 'app.manifest')),
     ('/win32icon:' + (Join-Path $root 'assets\govnc.ico')),
     ('/out:' + $serverOut),

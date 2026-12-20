@@ -1,5 +1,5 @@
 /** Current GoVNC viewer/server version staged under apps/web/public/govnc. */
-export const GOVNC_VERSION = "1.3.7";
+export const GOVNC_VERSION = "1.3.8";
 
 /**
  * Cache-busted viewer download URL. Browsers and intermediaries have been

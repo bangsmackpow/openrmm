@@ -14,6 +14,7 @@ import { runRetentionCleanup } from "#/server/security/retention";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
 import { runSoftwareTick } from "#/server/software/tick";
 import { runScheduledReportsTick } from "#/server/reports/scheduled";
+import { reconcileRemoteSessions } from "#/server/remote/sweep";
 import { handleHealthRequest, runTrackedTick } from "#/server/observability/ticks";
 import { runVulnerabilityTick } from "#/server/vulnerabilities/assess";
 import { runThirdPartyTick } from "#/server/vulnerabilities/nvd";
@@ -23,7 +24,7 @@ export { RemoteSession } from "#/server/gateway/remote-session";
 const CATALOG_CRON = "23 */6 * * *";
 const THIRD_PARTY_CRON = "11 * * * *";
 /** Older online agents (>=0.10.0, which support `rmm-agent update`) are nudged by cron. */
-const MIN_AGENT_VERSION = "0.12.1";
+const MIN_AGENT_VERSION = "0.12.2";
 
 function websocketOriginOf(value: string | undefined): string {
   const raw = (value ?? "").trim();
@@ -237,6 +238,17 @@ export default {
         })
         .catch((error) => {
           console.error("scheduled reports tick failed", error);
+        }),
+    );
+    ctx.waitUntil(
+      runTrackedTick(env, "remote-sessions", () => reconcileRemoteSessions(env, scheduledMs))
+        .then((result) => {
+          if (result.expired > 0 || result.startupFailed > 0) {
+            console.log("remote session sweep", JSON.stringify(result));
+          }
+        })
+        .catch((error) => {
+          console.error("remote session sweep failed", error);
         }),
     );
     if (new Date(scheduledMs).getUTCMinutes() % 5 === 0) {

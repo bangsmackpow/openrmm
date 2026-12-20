@@ -965,7 +965,7 @@ async function main() {
     const cronResponse = await fetch(`${BASE}/cdn-cgi/local/explorer/api/local/scheduled?worker=openrmm`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ cron: "* * * * *" }),
+      body: JSON.stringify({ cron: "* * * * *", scheduled_time: Date.now() }),
     });
     if (!cronResponse.ok) {
       throw new Error(`local scheduled trigger failed HTTP ${cronResponse.status}: ${await cronResponse.text()}`);

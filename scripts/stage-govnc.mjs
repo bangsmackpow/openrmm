@@ -36,7 +36,7 @@ const client = describe("GoVNC.exe");
 const server = describe("GoVNCServer.exe");
 fs.writeFileSync(path.join(DEST, "GoVNC.exe"), client.bytes);
 fs.writeFileSync(path.join(DEST, "GoVNCServer.exe"), server.bytes);
-const version = "1.3.7";
+const version = "1.3.8";
 const manifest = {
   version,
   client: client.meta,
@@ -46,4 +46,4 @@ const manifest = {
   ),
 };
 fs.writeFileSync(path.join(DEST, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-console.log(`Staged GoVNC 1.3.7 · client ${client.meta.size} B · server ${server.meta.size} B`);
+console.log(`Staged GoVNC 1.3.8 · client ${client.meta.size} B · server ${server.meta.size} B`);

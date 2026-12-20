@@ -42,7 +42,7 @@ export class RemoteSession extends DurableObject<Env> {
     server.accept();
 
     if (role === "server") {
-      this.attachServer(server, sessionId);
+      await this.attachServer(server, sessionId);
     } else {
       await this.attachViewer(server, sessionId);
     }
@@ -52,7 +52,7 @@ export class RemoteSession extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client, headers: responseHeaders });
   }
 
-  private attachServer(socket: WebSocket, sessionId: string): void {
+  private async attachServer(socket: WebSocket, sessionId: string): Promise<void> {
     if (this.serverSocket) {
       try {
         this.serverSocket.close(4001, "replaced");
@@ -91,7 +91,22 @@ export class RemoteSession extends DurableObject<Env> {
     socket.addEventListener("close", onClose);
     socket.addEventListener("error", onClose);
 
-    void this.updateStatus("starting", sessionId);
+    await this.updateStatus("starting", sessionId);
+    await this.armExpiry(sessionId);
+  }
+
+  private async armExpiry(sessionId: string): Promise<void> {
+    try {
+      const row = await this.env.DB.prepare("SELECT expires_at FROM remote_sessions WHERE id = ?")
+        .bind(sessionId)
+        .first<{ expires_at: string }>();
+      const expiresAt = row ? Date.parse(row.expires_at) : Date.now() + 30 * 60 * 1000;
+      if (Number.isFinite(expiresAt)) {
+        await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, expiresAt));
+      }
+    } catch (error) {
+      console.warn("RemoteSession: failed to set expiry alarm", error);
+    }
   }
 
   private async attachViewer(socket: WebSocket, sessionId: string): Promise<void> {
@@ -145,17 +160,7 @@ export class RemoteSession extends DurableObject<Env> {
       .bind(now, sessionId)
       .run();
 
-    try {
-      const row = await this.env.DB.prepare("SELECT expires_at FROM remote_sessions WHERE id = ?")
-        .bind(sessionId)
-        .first<{ expires_at: string }>();
-      const expiresAt = row ? Date.parse(row.expires_at) : Date.now() + 30 * 60 * 1000;
-      if (Number.isFinite(expiresAt)) {
-        await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, expiresAt));
-      }
-    } catch (error) {
-      console.warn("RemoteSession: failed to set expiry alarm", error);
-    }
+    await this.armExpiry(sessionId);
   }
 
   private async updateStatus(status: string, sessionId: string): Promise<void> {

@@ -41,6 +41,7 @@ export function useRemoteAccess() {
   const [remoteDevice, setRemoteDevice] = useState<QuickActionDevice | null>(null);
   const [remoteStatus, setRemoteStatus] = useState<RemoteSessionStatus | null>(null);
   const [remoteEnding, setRemoteEnding] = useState(false);
+  const [remotePollError, setRemotePollError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
 
@@ -58,6 +59,7 @@ export function useRemoteAccess() {
     }
     setRemoteStartingId(device.id);
     setRemoteError(null);
+    setRemotePollError(null);
     try {
       const session = await startRemoteSessionFn({ data: { deviceId: device.id } });
       if (session.approvalRequired) {
@@ -92,6 +94,7 @@ export function useRemoteAccess() {
     setRemoteSession(null);
     setRemoteStatus(null);
     setRemoteError(null);
+    setRemotePollError(null);
     void startRemoteAccess(target);
   }
 
@@ -99,6 +102,7 @@ export function useRemoteAccess() {
     if (!remoteSession) return;
     const sessionId = remoteSession.sessionId;
     setRemoteEnding(true);
+    setRemotePollError(null);
     if (closeAfter) {
       setRemoteSession(null);
       setRemoteStatus(null);
@@ -130,13 +134,19 @@ export function useRemoteAccess() {
     }
   }
 
+  const pollSessionId = remoteSession?.sessionId ?? null;
   useEffect(() => {
-    if (!remoteSession) return;
+    if (!pollSessionId) return;
     let active = true;
+    let timer: number | null = null;
+    let failures = 0;
     const poll = async () => {
+      if (!active) return;
       try {
-        const current = await getRemoteSessionFn({ data: { sessionId: remoteSession.sessionId } });
+        const current = await getRemoteSessionFn({ data: { sessionId: pollSessionId } });
         if (!active) return;
+        failures = 0;
+        setRemotePollError(null);
         setRemoteStatus({
           status: current.status,
           serverConnected: current.serverConnected,
@@ -144,21 +154,37 @@ export function useRemoteAccess() {
           endedReason: current.endedReason,
           tlsFingerprint: current.tlsFingerprint ?? null,
         });
+        if (current.viewerRelayUrl) {
+          setRemoteSession((previous) =>
+            previous &&
+            previous.sessionId === pollSessionId &&
+            previous.viewerRelayUrl !== current.viewerRelayUrl
+              ? { ...previous, viewerRelayUrl: current.viewerRelayUrl! }
+              : previous,
+          );
+        }
+        const terminal = ["ended", "expired", "failed"].includes(current.status);
+        timer = window.setTimeout(() => void poll(), current.viewerConnected || terminal ? 4000 : 1000);
       } catch {
-        // keep last known status on transient failures
+        if (!active) return;
+        failures += 1;
+        if (failures >= 2) {
+          setRemotePollError("Live session status is temporarily unavailable. Retrying automatically...");
+        }
+        timer = window.setTimeout(() => void poll(), Math.min(5000, 1000 * failures));
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 1000);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [remoteSession]);
+  }, [pollSessionId]);
 
   return {
     remoteStartingId,
     remoteError,
+    remotePollError,
     remoteSession,
     remoteStatus,
     remoteEnding,
@@ -186,6 +212,7 @@ export function RemoteAccessDialog({
     remoteStatus,
     remoteEnding,
     remoteError,
+    remotePollError,
     copied,
     retryRemoteAccess,
     endRemoteSession,
@@ -195,10 +222,21 @@ export function RemoteAccessDialog({
   } = remote;
 
   const [waitSeconds, setWaitSeconds] = useState(0);
+  const [nowMs, setNowMs] = useState<number | null>(null);
   const waitSessionId = remoteSession?.sessionId ?? null;
   const waitServerReady = Boolean(remoteStatus?.serverConnected && remoteStatus?.tlsFingerprint);
   const waitViewerConnected = Boolean(remoteStatus?.viewerConnected);
   const waitEnded = !remoteStatus || ["ended", "expired", "failed"].includes(remoteStatus.status);
+
+  useEffect(() => {
+    if (!waitSessionId) {
+      setNowMs(null);
+      return;
+    }
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [waitSessionId]);
 
   useEffect(() => {
     if (!waitSessionId || !waitServerReady || waitViewerConnected || waitEnded) {
@@ -234,6 +272,8 @@ export function RemoteAccessDialog({
   }`;
   const govncUri = `govnc://connect#relay=${encodeURIComponent(finalRelayUrl)}`;
   const command = `GoVNC.exe --relay "${finalRelayUrl}"`;
+  const remainingMinutes =
+    nowMs !== null ? Math.max(0, Math.ceil((Date.parse(remoteSession.expiresAt) - nowMs) / 60_000)) : null;
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
@@ -251,8 +291,11 @@ export function RemoteAccessDialog({
         <p className="mt-3 text-xs leading-relaxed text-mist-500">
           The GoVNC server runs only for this session on the endpoint, connects outbound through Cloudflare, and is
           killed when you end the session or it expires at{" "}
-          <strong className="font-semibold text-mist-300">{formatDateTime(remoteSession.expiresAt)}</strong>. When the
-          endpoint is ready, click <strong className="font-semibold text-mist-100">Open in GoVNC</strong>.
+          <strong className="font-semibold text-mist-300">{formatDateTime(remoteSession.expiresAt)}</strong>
+          {remainingMinutes !== null && !ended ? (
+            <span data-testid="remote-session-remaining"> (about {remainingMinutes} min remaining)</span>
+          ) : null}
+          . When the endpoint is ready, click <strong className="font-semibold text-mist-100">Open in GoVNC</strong>.
         </p>
 
         {ended && status?.endedReason && (
@@ -380,6 +423,7 @@ export function RemoteAccessDialog({
           <div className="mt-4 rounded-lg border border-line bg-sunken p-3.5">
             <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
               {serverReady ? "Endpoint ready - open GoVNC" : "Starting endpoint server"}
+              {!status?.viewerConnected && !ended && waitSeconds > 0 ? ` · waiting ${waitSeconds}s` : ""}
             </p>
             <p className="mt-1.5 text-xs leading-relaxed text-mist-300">
               {serverReady
@@ -391,6 +435,17 @@ export function RemoteAccessDialog({
             <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-sunken px-3 py-2 font-mono text-[11px] text-mist-400">
               {command}
             </pre>
+          </div>
+        )}
+
+        {remotePollError && !ended && (
+          <div
+            role="status"
+            data-testid="remote-poll-warning"
+            className="mt-3 flex items-start gap-2 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] px-3 py-2 text-xs leading-relaxed text-amber-100"
+          >
+            <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+            <span>{remotePollError}</span>
           </div>
         )}
 

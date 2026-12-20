@@ -11,6 +11,7 @@ import {
 } from "#/server/approvals/shared";
 import { requirePermission, writeAudit, type MemberContext } from "#/server/authz";
 import { GOVNC_DOWNLOAD_URL, GOVNC_VERSION } from "#/lib/govnc";
+import { viewerTicketTtlSeconds } from "#/lib/remote";
 import { mintRemoteTicket, randomToken, sha256Hex } from "#/server/gateway/crypto";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -24,6 +25,7 @@ interface RemoteSessionRow {
   tenant_id: string;
   device_id: string;
   device_name?: string | null;
+  requested_by: string;
   status: string;
   expires_at: string;
   created_at: string;
@@ -40,6 +42,21 @@ function agentOrigin(): string {
 function websocketOrigin(): string {
   const origin = agentOrigin() || (env.BETTER_AUTH_URL ?? "").trim().replace(/\/+$/, "");
   return origin.replace(/^https:/i, "wss:").replace(/^http:/i, "ws:");
+}
+
+async function mintViewerRelayUrl(input: {
+  sessionId: string;
+  tenantId: string;
+  userId: string;
+  expiresAtMs: number;
+}): Promise<string> {
+  const ttlSeconds = viewerTicketTtlSeconds(input.expiresAtMs, Date.now());
+  const ticket = await mintRemoteTicket(
+    env.REALTIME_TICKET_SECRET,
+    { sessionId: input.sessionId, tenantId: input.tenantId, userId: input.userId },
+    ttlSeconds,
+  );
+  return `${websocketOrigin()}/remote/connect#ticket=${encodeURIComponent(ticket)}`;
 }
 
 async function createRemoteSession(
@@ -114,18 +131,17 @@ async function createRemoteSession(
     throw new Error("Device went offline while requesting remote access. Try again when it is connected.");
   }
 
-  // Viewer tickets are redeemed immediately by GoVNC; keep the leakage window
-  // short even though the server-side session lasts longer. The ticket lives
-  // in the URL fragment (never sent in an HTTP request) and GoVNC sends it as
-  // an Authorization header on the WebSocket upgrade. The TLS fingerprint is
-  // appended by the portal once the endpoint reports it.
-  const ttlSeconds = Math.min(300, Math.max(30, Math.floor((expiresAtMs - nowMs) / 1000)));
-  const ticket = await mintRemoteTicket(
-    env.REALTIME_TICKET_SECRET,
-    { sessionId, tenantId: ctx.tenant.id, userId: ctx.user.id },
-    ttlSeconds,
-  );
-  const viewerRelayUrl = `${websocketOrigin()}/remote/connect#ticket=${encodeURIComponent(ticket)}`;
+  // Viewer tickets are redeemed by GoVNC; keep the leakage window short even
+  // though the server-side session lasts longer. The ticket lives in the URL
+  // fragment (never sent in an HTTP request) and GoVNC sends it as an
+  // Authorization header on the WebSocket upgrade. The portal refreshes this
+  // link for the session owner while the modal is waiting for the viewer.
+  const viewerRelayUrl = await mintViewerRelayUrl({
+    sessionId,
+    tenantId: ctx.tenant.id,
+    userId: ctx.user.id,
+    expiresAtMs,
+  });
 
   await writeAudit({
     tenantId: ctx.tenant.id,
@@ -287,8 +303,8 @@ export const getRemoteSessionFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const ctx = await requirePermission("remoteAccess");
     const row = await env.DB.prepare(
-      `SELECT r.id, r.tenant_id, r.device_id, d.name AS device_name, r.status, r.expires_at, r.created_at,
-              r.started_at, r.ended_at, r.ended_reason, r.tls_fingerprint
+      `SELECT r.id, r.tenant_id, r.device_id, r.requested_by, d.name AS device_name, r.status, r.expires_at,
+              r.created_at, r.started_at, r.ended_at, r.ended_reason, r.tls_fingerprint
          FROM remote_sessions r
          LEFT JOIN devices d ON d.id = r.device_id AND d.tenant_id = r.tenant_id
         WHERE r.id = ? AND r.tenant_id = ?`,
@@ -296,15 +312,35 @@ export const getRemoteSessionFn = createServerFn({ method: "GET" })
       .bind(data.sessionId, ctx.tenant.id)
       .first<RemoteSessionRow>();
     if (!row) throw new Error("Remote session not found in this workspace.");
+    const nowMs = Date.now();
+    const expiresAtMs = Date.parse(row.expires_at);
+    const active =
+      !["ended", "expired", "failed"].includes(row.status) &&
+      Number.isFinite(expiresAtMs) &&
+      expiresAtMs > nowMs;
     let serverConnected = false;
     let viewerConnected = false;
-    try {
-      const status = await env.REMOTE_SESSION.get(env.REMOTE_SESSION.idFromName(row.id)).status();
-      serverConnected = Boolean(status.serverConnected);
-      viewerConnected = Boolean(status.viewerConnected);
-    } catch {
-      // The session DO may not exist yet / any more.
+    if (active) {
+      try {
+        const status = await env.REMOTE_SESSION.get(env.REMOTE_SESSION.idFromName(row.id)).status();
+        serverConnected = Boolean(status.serverConnected);
+        viewerConnected = Boolean(status.viewerConnected);
+      } catch {
+        // The session DO may not exist yet / any more.
+      }
     }
+    // Refresh the short-lived viewer link for the requester while no viewer has
+    // attached yet, so waiting on the modal or retrying Open in GoVNC does not
+    // hit an expired five-minute ticket.
+    const viewerRelayUrl =
+      active && row.requested_by === ctx.user.id && !viewerConnected
+        ? await mintViewerRelayUrl({
+            sessionId: row.id,
+            tenantId: ctx.tenant.id,
+            userId: ctx.user.id,
+            expiresAtMs,
+          })
+        : null;
     return {
       sessionId: row.id,
       deviceId: row.device_id,
@@ -318,5 +354,6 @@ export const getRemoteSessionFn = createServerFn({ method: "GET" })
       tlsFingerprint: row.tls_fingerprint,
       serverConnected,
       viewerConnected,
+      viewerRelayUrl,
     };
   });

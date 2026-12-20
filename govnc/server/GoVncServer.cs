@@ -425,10 +425,17 @@ namespace GoVnc.Server
             try
             {
                 int rowBytes = width * 4;
-                for (int row = 0; row < height; row++)
+                if (data.Stride == rowBytes)
                 {
-                    IntPtr rowPtr = new IntPtr(data.Scan0.ToInt64() + (long)row * data.Stride);
-                    Marshal.Copy(rowPtr, destination, row * rowBytes, rowBytes);
+                    Marshal.Copy(data.Scan0, destination, 0, rowBytes * height);
+                }
+                else
+                {
+                    for (int row = 0; row < height; row++)
+                    {
+                        IntPtr rowPtr = new IntPtr(data.Scan0.ToInt64() + (long)row * data.Stride);
+                        Marshal.Copy(rowPtr, destination, row * rowBytes, rowBytes);
+                    }
                 }
             }
             finally
@@ -471,12 +478,19 @@ namespace GoVnc.Server
             queue.Enqueue(item);
             wake.Set();
             item.Done.WaitOne();
-            if (item.Error != null)
+            try
             {
-                if (item.Error is ScreenCaptureException) throw item.Error;
-                throw new ScreenCaptureException(item.Error.Message, item.Error);
+                if (item.Error != null)
+                {
+                    if (item.Error is ScreenCaptureException) throw item.Error;
+                    throw new ScreenCaptureException(item.Error.Message, item.Error);
+                }
+                return (T)item.Result;
             }
-            return (T)item.Result;
+            finally
+            {
+                item.Done.Close();
+            }
         }
 
         private void WorkerLoop()
@@ -574,6 +588,9 @@ namespace GoVnc.Server
         private volatile int selectedEncoding = EncodingRaw;
         private bool utf8AckSent;
         private ZlibDeflateStreamEncoder zrleStream;
+        private readonly ZrleEncoder zrleEncoder = new ZrleEncoder();
+        private readonly MemoryStream frameOutput = new MemoryStream(128 * 1024);
+        private readonly List<Rectangle> changedTiles = new List<Rectangle>(512);
         private volatile bool clientSupportsCursor;
         private volatile bool clientSupportsUtf8Clipboard;
         private volatile bool encodingsParsed;
@@ -753,17 +770,17 @@ namespace GoVnc.Server
                         List<Rectangle> fullRects = new List<Rectangle>(1);
                         fullRects.Add(new Rectangle(0, 0, width, height));
                         SendFramebufferUpdate(captureBuffer, fullRects);
-                        Array.Copy(captureBuffer, lastFrame, captureBuffer.Length);
+                        Buffer.BlockCopy(captureBuffer, 0, lastFrame, 0, lastFrame.Length);
                         lock (requestLock) { requestPending = false; requestFull = false; }
                         sent = true;
                     }
                     else
                     {
-                        List<Rectangle> tiles = FindChangedTiles(captureBuffer, rx, ry, rw, rh);
+                        List<Rectangle> tiles = FindChangedTiles(captureBuffer, rx, ry, rw, rh, changedTiles);
                         if (tiles.Count > 0)
                         {
                             SendFramebufferUpdate(captureBuffer, tiles);
-                            Array.Copy(captureBuffer, lastFrame, captureBuffer.Length);
+                            for (int i = 0; i < tiles.Count; i++) CopyRectToLastFrame(captureBuffer, tiles[i]);
                             lock (requestLock) { requestPending = false; }
                             sent = true;
                         }
@@ -1114,48 +1131,51 @@ namespace GoVnc.Server
         private void SendFramebufferUpdate(byte[] current, List<Rectangle> rects)
         {
             int encoding = selectedEncoding;
-            byte[] payload;
-            using (MemoryStream output = new MemoryStream())
+            frameOutput.SetLength(0);
+            frameOutput.Position = 0;
+            byte[] updateHeader = new byte[4];
+            updateHeader[0] = 0; // FramebufferUpdate
+            WriteU16(updateHeader, 2, (ushort)rects.Count);
+            frameOutput.Write(updateHeader, 0, 4);
+            for (int i = 0; i < rects.Count; i++)
             {
-                byte[] updateHeader = new byte[4];
-                updateHeader[0] = 0; // FramebufferUpdate
-                WriteU16(updateHeader, 2, (ushort)rects.Count);
-                output.Write(updateHeader, 0, 4);
-                foreach (Rectangle rect in rects)
+                Rectangle rect = rects[i];
+                byte[] rectHeader = new byte[12];
+                WriteU16(rectHeader, 0, (ushort)rect.X);
+                WriteU16(rectHeader, 2, (ushort)rect.Y);
+                WriteU16(rectHeader, 4, (ushort)rect.Width);
+                WriteU16(rectHeader, 6, (ushort)rect.Height);
+                WriteU32(rectHeader, 8, unchecked((uint)encoding));
+                frameOutput.Write(rectHeader, 0, 12);
+                if (encoding == EncodingZrle)
                 {
-                    byte[] rectHeader = new byte[12];
-                    WriteU16(rectHeader, 0, (ushort)rect.X);
-                    WriteU16(rectHeader, 2, (ushort)rect.Y);
-                    WriteU16(rectHeader, 4, (ushort)rect.Width);
-                    WriteU16(rectHeader, 6, (ushort)rect.Height);
-                    WriteU32(rectHeader, 8, unchecked((uint)encoding));
-                    output.Write(rectHeader, 0, 12);
-                    if (encoding == EncodingZrle)
-                    {
-                        WriteZrleRect(output, current, rect);
-                    }
-                    else
-                    {
-                        WriteRawRect(output, current, rect);
-                    }
+                    WriteZrleRect(frameOutput, current, rect);
                 }
-                payload = output.ToArray();
+                else
+                {
+                    WriteRawRect(frameOutput, current, rect);
+                }
             }
+            byte[] payload = frameOutput.GetBuffer();
+            int length = (int)frameOutput.Length;
             lock (writeLock)
             {
-                Write(payload);
+                Write(payload, length);
             }
         }
 
         private void WriteZrleRect(MemoryStream output, byte[] current, Rectangle rect)
         {
-            byte[] raw = ZrleEncoder.EncodeRectangle(current, width, rect);
+            int rawLength = zrleEncoder.EncodeRectangle(current, width, rect);
             if (zrleStream == null) zrleStream = new ZlibDeflateStreamEncoder();
-            byte[] compressed = zrleStream.CompressRectangle(raw, 0, raw.Length);
-            byte[] length = new byte[4];
-            WriteU32(length, 0, (uint)compressed.Length);
-            output.Write(length, 0, 4);
-            output.Write(compressed, 0, compressed.Length);
+            long lengthPosition = output.Position;
+            output.WriteByte(0);
+            output.WriteByte(0);
+            output.WriteByte(0);
+            output.WriteByte(0);
+            int compressedLength = zrleStream.CompressRectangle(zrleEncoder.RawBuffer, 0, rawLength, output);
+            byte[] buffer = output.GetBuffer();
+            WriteU32(buffer, (int)lengthPosition, (uint)compressedLength);
         }
 
         private void WriteRawRect(MemoryStream output, byte[] current, Rectangle rect)
@@ -1168,41 +1188,80 @@ namespace GoVnc.Server
             }
         }
 
-        private List<Rectangle> FindChangedTiles(byte[] current, int rx, int ry, int rw, int rh)
+        private unsafe List<Rectangle> FindChangedTiles(byte[] current, int rx, int ry, int rw, int rh, List<Rectangle> tiles)
         {
             if (rw <= 0 || rh <= 0) { rx = 0; ry = 0; rw = width; rh = height; }
             int x1 = Math.Max(0, Math.Min(width, rx));
             int y1 = Math.Max(0, Math.Min(height, ry));
             int x2 = Math.Max(x1, Math.Min(width, rx + rw));
             int y2 = Math.Max(y1, Math.Min(height, ry + rh));
-            List<Rectangle> tiles = new List<Rectangle>();
+            tiles.Clear();
             int stride = width * 4;
-            for (int ty = y1; ty < y2; ty += TileSize)
+            fixed (byte* currentPtr = current)
+            fixed (byte* lastPtr = lastFrame)
             {
-                for (int tx = x1; tx < x2; tx += TileSize)
+                for (int ty = y1; ty < y2; ty += TileSize)
                 {
-                    int tw = Math.Min(TileSize, x2 - tx);
-                    int th = Math.Min(TileSize, y2 - ty);
-                    bool changed = false;
-                    for (int row = 0; row < th && !changed; row++)
+                    for (int tx = x1; tx < x2; tx += TileSize)
                     {
-                        int offset = (ty + row) * stride + tx * 4;
-                        for (int col = 0; col < tw * 4; col++)
+                        int tw = Math.Min(TileSize, x2 - tx);
+                        int th = Math.Min(TileSize, y2 - ty);
+                        int rowBytes = tw * 4;
+                        bool changed = false;
+                        for (int row = 0; row < th && !changed; row++)
                         {
-                            if (current[offset + col] != lastFrame[offset + col])
+                            int offset = (ty + row) * stride + tx * 4;
+                            byte* a = currentPtr + offset;
+                            byte* b = lastPtr + offset;
+                            int remaining = rowBytes;
+                            while (remaining >= 8)
                             {
-                                changed = true;
-                                break;
+                                if (*(ulong*)a != *(ulong*)b)
+                                {
+                                    changed = true;
+                                    break;
+                                }
+                                a += 8;
+                                b += 8;
+                                remaining -= 8;
+                            }
+                            while (!changed && remaining > 0)
+                            {
+                                if (*a != *b)
+                                {
+                                    changed = true;
+                                    break;
+                                }
+                                a++;
+                                b++;
+                                remaining--;
                             }
                         }
-                    }
-                    if (changed)
-                    {
-                        tiles.Add(new Rectangle(tx, ty, tw, th));
+                        if (changed)
+                        {
+                            tiles.Add(new Rectangle(tx, ty, tw, th));
+                        }
                     }
                 }
             }
             return tiles;
+        }
+
+        private void CopyRectToLastFrame(byte[] current, Rectangle rect)
+        {
+            if (rect.X <= 0 && rect.Y <= 0 && rect.Width >= width && rect.Height >= height)
+            {
+                Buffer.BlockCopy(current, 0, lastFrame, 0, current.Length);
+                return;
+            }
+            int stride = width * 4;
+            int start = rect.X * 4;
+            int bytes = rect.Width * 4;
+            for (int row = 0; row < rect.Height; row++)
+            {
+                int offset = (rect.Y + row) * stride + start;
+                Buffer.BlockCopy(current, offset, lastFrame, offset, bytes);
+            }
         }
 
         private int ReadByte()
@@ -1228,8 +1287,13 @@ namespace GoVnc.Server
 
         private void Write(byte[] data)
         {
-            Interlocked.Add(ref bytesWritten, data.Length);
-            stream.Write(data, 0, data.Length);
+            Write(data, data.Length);
+        }
+
+        private void Write(byte[] data, int count)
+        {
+            Interlocked.Add(ref bytesWritten, count);
+            stream.Write(data, 0, count);
             stream.Flush();
         }
 

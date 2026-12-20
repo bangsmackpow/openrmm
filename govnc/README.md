@@ -12,8 +12,10 @@ This directory is a vendored copy of [bangsmackpow/govnc](https://github.com/ban
   live in the fragment so they are never sent in an HTTP request; legacy query links are also parsed):
   `govnc://connect#relay=<urlencoded wss relay URL with #ticket=...&fingerprint=...>`. The portal enables **Open
   in GoVNC** after the endpoint connects and shows update help if no viewer attaches within 6 seconds, and its
-  **Download GoVNC 1.3.7** link is cache-busted (`/govnc/GoVNC.exe?v=1.3.7`) to avoid stale browser caches.
-  GoVNC 1.3.7 adds the stable self-install/registration and compatibility fixes for old handlers.
+  **Download GoVNC 1.3.8** link is cache-busted (`/govnc/GoVNC.exe?v=1.3.8`) to avoid stale browser caches.
+  GoVNC 1.3.7 added the stable self-install/registration and compatibility fixes for old handlers.
+  GoVNC 1.3.8 reuses ZRLE/frame buffers, avoids per-tile allocations and full-frame copies, fixes
+  per-session output-buffer growth, and uses larger relay chunks with a reusable receive buffer.
 - Browsers block scripted external-protocol launches without a user click, so the portal does not auto-open
   `govnc://`; the operator clicks **Open in GoVNC** directly.
 - `server/GoVncServer.cs` is the new on-demand headless RFB 3.8 server (`GoVNCServer.exe`, 1.3.6+): GDI

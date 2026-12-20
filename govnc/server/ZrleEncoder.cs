@@ -8,57 +8,62 @@ namespace GoVnc.Server
     /// Connection-wide zlib/DEFLATE stream used by RFB ZRLE. The framework
     /// DeflateStream does not emit a sync-flush marker on Flush(), so this
     /// writes fixed-Huffman DEFLATE blocks (LZ77 + Huffman) followed by an
-    /// empty stored block (Z_SYNC_FLUSH) for each rectangle.
+    /// empty stored block (Z_SYNC_FLUSH) for each rectangle. Output is written
+    /// directly to the destination stream so a long session does not retain
+    /// every compressed frame in memory.
     /// </summary>
     internal sealed class ZlibDeflateStreamEncoder
     {
-        private readonly MemoryStream sink = new MemoryStream();
         private readonly int[] hashHead;
+        private readonly int[] hashEpoch;
         private readonly int hashMask;
         private readonly int[] previous;
-        private int returnedPosition;
+        private int epoch;
+        private bool headerWritten;
 
         public ZlibDeflateStreamEncoder()
         {
-            // zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (fastest, valid check bits).
-            sink.WriteByte(0x78);
-            sink.WriteByte(0x01);
             hashHead = new int[16384];
+            hashEpoch = new int[16384];
             hashMask = hashHead.Length - 1;
             previous = new int[1 << 16];
         }
 
-        public byte[] CompressRectangle(byte[] input, int offset, int length)
+        public int CompressRectangle(byte[] input, int offset, int length, Stream destination)
         {
-            BitWriter writer = new BitWriter(sink);
+            long start = destination.Position;
+            if (!headerWritten)
+            {
+                destination.WriteByte(0x78); // CMF=0x78 (deflate, 32K window)
+                destination.WriteByte(0x01); // FLG=0x01 (fastest, valid check bits)
+                headerWritten = true;
+            }
+            if (epoch == int.MaxValue)
+            {
+                Array.Clear(hashEpoch, 0, hashEpoch.Length);
+                epoch = 1;
+            }
+            else
+            {
+                epoch++;
+            }
+
+            BitWriter writer = new BitWriter(destination);
             writer.WriteBits(0, 1); // BFINAL = 0
             writer.WriteBits(1, 2); // BTYPE = fixed Huffman
 
-            ResetTables();
-            LZ77.Encode(input, offset, length, writer, hashHead, hashMask, previous);
+            LZ77.Encode(input, offset, length, writer, hashHead, hashEpoch, epoch, hashMask, previous);
 
             EmitSymbol(writer, 256); // end of block
             // Empty stored block = Z_SYNC_FLUSH boundary for the connection stream.
             writer.WriteBits(0, 1); // BFINAL = 0
             writer.WriteBits(0, 2); // BTYPE = stored
             writer.AlignToByte();
-            sink.WriteByte(0x00); // LEN = 0
-            sink.WriteByte(0x00);
-            sink.WriteByte(0xFF); // NLEN = 0xFFFF
-            sink.WriteByte(0xFF);
-
-            int end = (int)sink.Position;
-            int resultLength = end - returnedPosition;
-            byte[] result = new byte[resultLength];
-            // The first chunk includes the leading zlib header.
-            Buffer.BlockCopy(sink.GetBuffer(), returnedPosition, result, 0, resultLength);
-            returnedPosition = end;
-            return result;
-        }
-
-        private void ResetTables()
-        {
-            for (int i = 0; i < hashHead.Length; i++) hashHead[i] = -1;
+            destination.WriteByte(0x00); // LEN = 0
+            destination.WriteByte(0x00);
+            destination.WriteByte(0xFF); // NLEN = 0xFFFF
+            destination.WriteByte(0xFF);
+            return checked((int)(destination.Position - start));
         }
 
         private static readonly int[] FixedLitCode = new int[288];
@@ -123,7 +128,7 @@ namespace GoVnc.Server
         private static class LZ77
         {
             public static void Encode(byte[] input, int offset, int length, BitWriter writer,
-                                      int[] head, int hashMask, int[] prev)
+                                      int[] head, int[] headEpoch, int epoch, int hashMask, int[] prev)
             {
                 int n = length;
                 int pos = 0;
@@ -134,7 +139,7 @@ namespace GoVnc.Server
                     if (pos + 2 < n)
                     {
                         int h = Hash(input, offset, pos) & hashMask;
-                        int cur = head[h];
+                        int cur = headEpoch[h] == epoch ? head[h] : -1;
                         int minPos = pos - 32768;
                         if (minPos < 0) minPos = 0;
                         int chain = 0;
@@ -160,8 +165,9 @@ namespace GoVnc.Server
                             cur = prev[cur & 65535];
                             chain++;
                         }
-                        prev[pos & 65535] = head[h];
+                        prev[pos & 65535] = headEpoch[h] == epoch ? head[h] : -1;
                         head[h] = pos;
+                        headEpoch[h] = epoch;
                     }
 
                     if (bestLen >= 3)
@@ -185,8 +191,9 @@ namespace GoVnc.Server
                         for (int p = pos + 1; p < end && p + 2 < n; p++)
                         {
                             int h2 = Hash(input, offset, p) & hashMask;
-                            prev[p & 65535] = head[h2];
+                            prev[p & 65535] = headEpoch[h2] == epoch ? head[h2] : -1;
                             head[h2] = p;
+                            headEpoch[h2] = epoch;
                         }
                         pos = end;
                     }
@@ -245,34 +252,53 @@ namespace GoVnc.Server
         }
     }
 
-    /// <summary>Encodes framebuffer rectangles as ZRLE (encoding 16) payloads.</summary>
-    internal static class ZrleEncoder
+    /// <summary>
+    /// Encodes framebuffer rectangles as ZRLE (encoding 16) payloads. Scratch
+    /// arrays and the raw tile buffer are reused across tiles/frames to avoid
+    /// per-tile allocations in the capture path.
+    /// </summary>
+    internal sealed class ZrleEncoder
     {
         private const int TileSize = 64;
         private const int MaxPalette = 127;
 
-        public static byte[] EncodeRectangle(byte[] frame, int frameWidth, Rectangle rect)
+        private readonly byte[] pixels = new byte[TileSize * TileSize * 3];
+        private readonly int[] colorToIndex = new int[256];
+        private readonly bool[] used = new bool[256];
+        private readonly byte[] palette = new byte[MaxPalette * 3];
+        private readonly byte[] indices = new byte[TileSize * TileSize];
+        private readonly byte[] paletteRleBuffer = new byte[1 + MaxPalette * 3 + TileSize * TileSize + 16];
+        private readonly byte[] packedPaletteBuffer = new byte[1 + MaxPalette * 3 + (TileSize * TileSize + 1) / 2 + 16];
+        private readonly byte[] plainRleBuffer = new byte[1 + TileSize * TileSize * 5 + 16];
+        private readonly MemoryStream rawOutput = new MemoryStream(256 * 1024);
+
+        public byte[] RawBuffer
         {
-            using (MemoryStream raw = new MemoryStream())
-            {
-                for (int tileY = 0; tileY < rect.Height; tileY += TileSize)
-                {
-                    int th = Math.Min(TileSize, rect.Height - tileY);
-                    for (int tileX = 0; tileX < rect.Width; tileX += TileSize)
-                    {
-                        int tw = Math.Min(TileSize, rect.Width - tileX);
-                        EncodeTile(frame, frameWidth, rect.X + tileX, rect.Y + tileY, tw, th, raw);
-                    }
-                }
-                return raw.ToArray();
-            }
+            get { return rawOutput.GetBuffer(); }
         }
 
-        private static void EncodeTile(byte[] frame, int frameWidth, int x, int y, int width, int height, MemoryStream output)
+        /// <summary>Encodes one rectangle into the reusable raw buffer and returns its length.</summary>
+        public int EncodeRectangle(byte[] frame, int frameWidth, Rectangle rect)
+        {
+            rawOutput.SetLength(0);
+            rawOutput.Position = 0;
+            for (int tileY = 0; tileY < rect.Height; tileY += TileSize)
+            {
+                int th = Math.Min(TileSize, rect.Height - tileY);
+                for (int tileX = 0; tileX < rect.Width; tileX += TileSize)
+                {
+                    int tw = Math.Min(TileSize, rect.Width - tileX);
+                    EncodeTile(frame, frameWidth, rect.X + tileX, rect.Y + tileY, tw, th);
+                }
+            }
+            return (int)rawOutput.Length;
+        }
+
+        private void EncodeTile(byte[] frame, int frameWidth, int x, int y, int width, int height)
         {
             int stride = frameWidth * 4;
             int total = width * height;
-            byte[] pixels = new byte[total * 3];
+            int pixelBytes = total * 3;
             int p = 0;
             for (int row = 0; row < height; row++)
             {
@@ -288,7 +314,7 @@ namespace GoVnc.Server
 
             // Single-colour tile.
             bool solid = true;
-            for (int i = 3; i < pixels.Length; i += 3)
+            for (int i = 3; i < pixelBytes; i += 3)
             {
                 if (pixels[i] != pixels[0] || pixels[i + 1] != pixels[1] || pixels[i + 2] != pixels[2])
                 {
@@ -298,15 +324,12 @@ namespace GoVnc.Server
             }
             if (solid)
             {
-                output.WriteByte(1);
-                output.Write(pixels, 0, 3);
+                rawOutput.WriteByte(1);
+                rawOutput.Write(pixels, 0, 3);
                 return;
             }
 
-            int[] colorToIndex = new int[256];
-            bool[] used = new bool[256];
-            byte[] palette = new byte[MaxPalette * 3];
-            byte[] indices = new byte[total];
+            Array.Clear(used, 0, used.Length);
             int paletteCount = 0;
             bool paletteOverflow = false;
             for (int i = 0; i < total; i++)
@@ -351,41 +374,57 @@ namespace GoVnc.Server
                 indices[i] = (byte)index;
             }
 
-            byte[] bestData = null;
+            byte[] bestBuffer = null;
+            int bestLength = int.MaxValue;
             if (!paletteOverflow && paletteCount <= MaxPalette)
             {
                 // Palette RLE candidate (subencoding 128 + palette size).
-                byte[] paletteRle = BuildPaletteRle(palette, paletteCount, indices, total);
-                bestData = paletteRle;
+                bestLength = BuildPaletteRle(palette, paletteCount, indices, total);
+                bestBuffer = paletteRleBuffer;
 
                 if (paletteCount <= 16)
                 {
-                    byte[] packed = BuildPackedPalette(palette, paletteCount, indices, width, height);
-                    if (packed.Length < (bestData != null ? bestData.Length : int.MaxValue)) bestData = packed;
+                    int packedLength = BuildPackedPalette(palette, paletteCount, indices, width, height);
+                    if (packedLength < bestLength)
+                    {
+                        bestLength = packedLength;
+                        bestBuffer = packedPaletteBuffer;
+                    }
                 }
             }
 
             // Plain RLE candidate and raw candidate.
-            byte[] plainRle = BuildPlainRle(pixels, total);
-            if (plainRle.Length < (bestData != null ? bestData.Length : int.MaxValue)) bestData = plainRle;
-            int rawLength = 1 + pixels.Length;
-            if (rawLength < (bestData != null ? bestData.Length : int.MaxValue))
+            int plainLength = BuildPlainRle(pixels, total);
+            if (plainLength < bestLength)
             {
-                byte[] raw = new byte[rawLength];
-                raw[0] = 0;
-                Buffer.BlockCopy(pixels, 0, raw, 1, pixels.Length);
-                bestData = raw;
+                bestLength = plainLength;
+                bestBuffer = plainRleBuffer;
             }
-            output.Write(bestData, 0, bestData.Length);
+            int rawLength = 1 + pixelBytes;
+            if (rawLength < bestLength)
+            {
+                bestBuffer = null;
+                bestLength = rawLength;
+            }
+            if (bestBuffer == null)
+            {
+                rawOutput.WriteByte(0);
+                rawOutput.Write(pixels, 0, pixelBytes);
+            }
+            else
+            {
+                rawOutput.Write(bestBuffer, 0, bestLength);
+            }
         }
 
-        private static byte[] BuildPackedPalette(byte[] palette, int paletteCount, byte[] indices, int width, int height)
+        private int BuildPackedPalette(byte[] palette, int paletteCount, byte[] indices, int width, int height)
         {
             int bits = paletteCount <= 2 ? 1 : (paletteCount <= 4 ? 2 : 4);
             int rowBytes = (width * bits + 7) / 8;
-            byte[] data = new byte[1 + paletteCount * 3 + rowBytes * height];
-            data[0] = (byte)paletteCount;
-            Buffer.BlockCopy(palette, 0, data, 1, paletteCount * 3);
+            int length = 1 + paletteCount * 3 + rowBytes * height;
+            Array.Clear(packedPaletteBuffer, 0, length);
+            packedPaletteBuffer[0] = (byte)paletteCount;
+            Buffer.BlockCopy(palette, 0, packedPaletteBuffer, 1, paletteCount * 3);
             int outPos = 1 + paletteCount * 3;
             for (int row = 0; row < height; row++)
             {
@@ -396,86 +435,85 @@ namespace GoVnc.Server
                     byte index = indices[row * width + col];
                     if (bits == 1)
                     {
-                        if (index != 0) data[rowStart + (bitPos >> 3)] |= (byte)(0x80 >> (bitPos & 7));
+                        if (index != 0) packedPaletteBuffer[rowStart + (bitPos >> 3)] |= (byte)(0x80 >> (bitPos & 7));
                         bitPos++;
                     }
                     else if (bits == 2)
                     {
-                        data[rowStart + (bitPos >> 3)] |= (byte)((index & 3) << (6 - (bitPos & 7)));
+                        packedPaletteBuffer[rowStart + (bitPos >> 3)] |= (byte)((index & 3) << (6 - (bitPos & 7)));
                         bitPos += 2;
                     }
                     else
                     {
-                        data[rowStart + (bitPos >> 3)] |= (byte)((index & 0x0F) << (4 - (bitPos & 7)));
+                        packedPaletteBuffer[rowStart + (bitPos >> 3)] |= (byte)((index & 0x0F) << (4 - (bitPos & 7)));
                         bitPos += 4;
                     }
                 }
                 outPos += rowBytes;
             }
-            return data;
+            return length;
         }
 
-        private static byte[] BuildPaletteRle(byte[] palette, int paletteCount, byte[] indices, int total)
+        private int BuildPaletteRle(byte[] palette, int paletteCount, byte[] indices, int total)
         {
-            using (MemoryStream stream = new MemoryStream())
+            int pos = 0;
+            paletteRleBuffer[pos++] = (byte)(128 + paletteCount);
+            Buffer.BlockCopy(palette, 0, paletteRleBuffer, pos, paletteCount * 3);
+            pos += paletteCount * 3;
+            int indexPos = 0;
+            while (indexPos < total)
             {
-                stream.WriteByte((byte)(128 + paletteCount));
-                stream.Write(palette, 0, paletteCount * 3);
-                int pos = 0;
-                while (pos < total)
+                byte index = indices[indexPos];
+                int run = 1;
+                while (indexPos + run < total && indices[indexPos + run] == index && run < 4096) run++;
+                if (run == 1)
                 {
-                    int index = indices[pos];
-                    int run = 1;
-                    while (pos + run < total && indices[pos + run] == index && run < 4096) run++;
-                    if (run == 1)
-                    {
-                        stream.WriteByte((byte)index);
-                    }
-                    else
-                    {
-                        stream.WriteByte((byte)(0x80 | index));
-                        WriteRunLength(stream, run - 1);
-                    }
-                    pos += run;
+                    paletteRleBuffer[pos++] = index;
                 }
-                return stream.ToArray();
+                else
+                {
+                    paletteRleBuffer[pos++] = (byte)(0x80 | index);
+                    WriteRunLength(paletteRleBuffer, ref pos, run - 1);
+                }
+                indexPos += run;
             }
+            return pos;
         }
 
-        private static byte[] BuildPlainRle(byte[] pixels, int total)
+        private int BuildPlainRle(byte[] pixels, int total)
         {
-            using (MemoryStream stream = new MemoryStream())
+            int pos = 0;
+            plainRleBuffer[pos++] = 128;
+            int pixelPos = 0;
+            while (pixelPos < total)
             {
-                stream.WriteByte(128);
-                int pos = 0;
-                while (pos < total)
+                int offset = pixelPos * 3;
+                int run = 1;
+                while (pixelPos + run < total &&
+                       pixels[(pixelPos + run) * 3] == pixels[offset] &&
+                       pixels[(pixelPos + run) * 3 + 1] == pixels[offset + 1] &&
+                       pixels[(pixelPos + run) * 3 + 2] == pixels[offset + 2] &&
+                       run < 4096)
                 {
-                    int offset = pos * 3;
-                    int run = 1;
-                    while (pos + run < total &&
-                           pixels[(pos + run) * 3] == pixels[offset] &&
-                           pixels[(pos + run) * 3 + 1] == pixels[offset + 1] &&
-                           pixels[(pos + run) * 3 + 2] == pixels[offset + 2] &&
-                           run < 4096)
-                    {
-                        run++;
-                    }
-                    stream.Write(pixels, offset, 3);
-                    WriteRunLength(stream, run - 1);
-                    pos += run;
+                    run++;
                 }
-                return stream.ToArray();
+                plainRleBuffer[pos++] = pixels[offset];
+                plainRleBuffer[pos++] = pixels[offset + 1];
+                plainRleBuffer[pos++] = pixels[offset + 2];
+                WriteRunLength(plainRleBuffer, ref pos, run - 1);
+                pixelPos += run;
             }
+            return pos;
         }
 
-        private static void WriteRunLength(Stream stream, int value)
+        private static void WriteRunLength(byte[] buffer, ref int pos, int value)
         {
             while (value >= 255)
             {
-                stream.WriteByte(255);
+                buffer[pos++] = 255;
                 value -= 255;
             }
-            stream.WriteByte((byte)value);
+            buffer[pos++] = (byte)value;
         }
     }
 }

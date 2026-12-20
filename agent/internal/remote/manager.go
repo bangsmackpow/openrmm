@@ -30,12 +30,13 @@ import (
 const sasEventName = `Global\OpenRMM-GoVNC-SAS`
 
 const (
-	manifestTimeout  = 20 * time.Second
-	binaryTimeout    = 60 * time.Second
-	maxServerBytes   = 4 * 1024 * 1024
-	maxSessionSecond = 3600
-	statusStarted    = "started"
-	statusFailed     = "failed"
+	manifestTimeout    = 20 * time.Second
+	binaryTimeout      = 60 * time.Second
+	fingerprintTimeout = 15 * time.Second
+	maxServerBytes     = 4 * 1024 * 1024
+	maxSessionSecond   = 3600
+	statusStarted      = "started"
+	statusFailed       = "failed"
 )
 
 var sha256Pattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
@@ -186,7 +187,7 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 		return
 	}
 	logger.Info("remote VNC server process launched", "pid", handle.pid())
-	fingerprint, ok := waitForFingerprint(ctx, fingerprintPath, handle.done(), 5*time.Second)
+	fingerprint, ok := waitForFingerprint(ctx, fingerprintPath, handle.done(), fingerprintTimeout)
 	select {
 	case <-handle.done():
 		// The process exited early; the main select below records its reason.

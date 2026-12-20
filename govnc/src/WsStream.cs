@@ -35,11 +35,12 @@ namespace GoVnc
         private readonly Queue<byte[]> received = new Queue<byte[]>();
         private readonly object readLock = new object();
         private readonly object writeLock = new object();
+        private readonly byte[] receiveBuffer = new byte[64 * 1024];
         private byte[] current;
         private int currentOffset;
         private volatile bool closed;
         private volatile string closeReason;
-        private const int MaxWriteChunk = 32 * 1024;
+        private const int MaxWriteChunk = 64 * 1024;
 
         private WebSocketStream(ClientWebSocket socket)
         {
@@ -160,12 +161,10 @@ namespace GoVnc
         {
             while (true)
             {
-                byte[] buffer = new byte[64 * 1024];
-                MemoryStream assembled = new MemoryStream();
                 WebSocketReceiveResult result;
                 try
                 {
-                    result = socket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None).GetAwaiter().GetResult();
+                    result = socket.ReceiveAsync(new ArraySegment<byte>(receiveBuffer), CancellationToken.None).GetAwaiter().GetResult();
                 }
                 catch (Exception ex)
                 {
@@ -185,10 +184,19 @@ namespace GoVnc
                     continue;
                 }
 
-                assembled.Write(buffer, 0, result.Count);
+                if (result.EndOfMessage)
+                {
+                    if (result.Count == 0) continue;
+                    byte[] single = new byte[result.Count];
+                    Buffer.BlockCopy(receiveBuffer, 0, single, 0, result.Count);
+                    return single;
+                }
+
+                MemoryStream assembled = new MemoryStream(Math.Max(1024, result.Count * 2));
+                assembled.Write(receiveBuffer, 0, result.Count);
                 while (!result.EndOfMessage)
                 {
-                    result = socket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None).GetAwaiter().GetResult();
+                    result = socket.ReceiveAsync(new ArraySegment<byte>(receiveBuffer), CancellationToken.None).GetAwaiter().GetResult();
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
                         closeReason = result.CloseStatusDescription ?? "Session closed.";
@@ -197,7 +205,7 @@ namespace GoVnc
                     }
                     if (result.MessageType == WebSocketMessageType.Binary)
                     {
-                        assembled.Write(buffer, 0, result.Count);
+                        assembled.Write(receiveBuffer, 0, result.Count);
                     }
                 }
                 if (assembled.Length > 0)
