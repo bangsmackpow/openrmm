@@ -2,8 +2,9 @@ import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { requireAdmin, requireMember, writeAudit } from "#/server/authz";
+import { requireAdmin, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
+import { gatewayStub } from "#/server/gateway/stub";
 import { reconcileSoftwarePoliciesAndPush } from "#/server/software/policies";
 
 export interface SiteDeviceSummary {
@@ -11,6 +12,8 @@ export interface SiteDeviceSummary {
   name: string;
   hostname: string;
   online: boolean;
+  siteId: string | null;
+  siteName: string | null;
 }
 
 export interface SiteView {
@@ -24,8 +27,10 @@ export interface SiteView {
 
 export interface SitesPageData {
   sites: SiteView[];
+  devices: SiteDeviceSummary[];
   unassignedDeviceCount: number;
   canAdmin: boolean;
+  canAssign: boolean;
   generatedAt: string;
 }
 
@@ -44,7 +49,7 @@ interface DeviceSiteRow {
   site_id: string | null;
 }
 
-async function loadSitesPage(tenantId: string): Promise<SitesPageData> {
+async function loadSitesPage(tenantId: string, onlineIds: ReadonlySet<string> = new Set()): Promise<SitesPageData> {
   const [siteRows, deviceRows] = await Promise.all([
     env.DB.prepare("SELECT id, name, description, created_at, updated_at FROM sites WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
       .bind(tenantId)
@@ -53,19 +58,32 @@ async function loadSitesPage(tenantId: string): Promise<SitesPageData> {
       .bind(tenantId)
       .all<DeviceSiteRow>(),
   ]);
+  const siteRowsList = siteRows.results ?? [];
+  const siteNames = new Map(siteRowsList.map((site) => [site.id, site.name]));
   const devicesBySite = new Map<string, SiteDeviceSummary[]>();
+  const devices: SiteDeviceSummary[] = [];
   let unassignedDeviceCount = 0;
   for (const device of deviceRows.results ?? []) {
-    if (!device.site_id) {
+    const siteId = device.site_id && siteNames.has(device.site_id) ? device.site_id : null;
+    const summary: SiteDeviceSummary = {
+      id: device.id,
+      name: device.name,
+      hostname: device.hostname,
+      online: onlineIds.has(device.id),
+      siteId,
+      siteName: siteId ? siteNames.get(siteId) ?? null : null,
+    };
+    devices.push(summary);
+    if (!siteId) {
       unassignedDeviceCount += 1;
       continue;
     }
-    const list = devicesBySite.get(device.site_id) ?? [];
-    list.push({ id: device.id, name: device.name, hostname: device.hostname, online: false });
-    devicesBySite.set(device.site_id, list);
+    const list = devicesBySite.get(siteId) ?? [];
+    list.push(summary);
+    devicesBySite.set(siteId, list);
   }
   return {
-    sites: (siteRows.results ?? []).map((site) => ({
+    sites: siteRowsList.map((site) => ({
       id: site.id,
       name: site.name,
       description: site.description,
@@ -73,16 +91,28 @@ async function loadSitesPage(tenantId: string): Promise<SitesPageData> {
       updatedAt: site.updated_at,
       devices: devicesBySite.get(site.id) ?? [],
     })),
+    devices,
     unassignedDeviceCount,
     canAdmin: false,
+    canAssign: false,
     generatedAt: isoNow(),
   };
 }
 
 export const getSitesPageFn = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await requireMember();
-  const data = await loadSitesPage(ctx.tenant.id);
-  return { ...data, canAdmin: ctx.role === "owner" || ctx.role === "admin" };
+  let onlineIds = new Set<string>();
+  try {
+    onlineIds = new Set(await gatewayStub(env).getOnlineDeviceIds());
+  } catch (cause) {
+    console.warn("sites: failed to load online devices", cause);
+  }
+  const data = await loadSitesPage(ctx.tenant.id, onlineIds);
+  return {
+    ...data,
+    canAdmin: ctx.role === "owner" || ctx.role === "admin",
+    canAssign: ctx.permissions.devices,
+  };
 });
 
 const siteNameSchema = z.string().trim().min(2).max(80);
@@ -163,6 +193,80 @@ export const updateSiteFn = createServerFn({ method: "POST" })
     });
     const site = (await loadSitesPage(ctx.tenant.id)).sites.find((entry) => entry.id === data.siteId) ?? null;
     return { site };
+  });
+
+const bulkUpdateDeviceSitesSchema = z.object({
+  deviceIds: z.array(z.string().min(1)).min(1).max(500),
+  siteId: z.string().min(1).nullable(),
+});
+
+export const bulkUpdateDeviceSitesFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => bulkUpdateDeviceSitesSchema.parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requirePermission("devices");
+    const uniqueIds = [...new Set(data.deviceIds)];
+    let site: { id: string; name: string } | null = null;
+    if (data.siteId) {
+      site = await env.DB.prepare("SELECT id, name FROM sites WHERE id = ? AND tenant_id = ?")
+        .bind(data.siteId, ctx.tenant.id)
+        .first<{ id: string; name: string }>();
+      if (!site) throw new Error("Site not found in this workspace.");
+    }
+
+    const deviceRows = await env.DB.prepare(
+      "SELECT id, name, site_id FROM devices WHERE tenant_id = ?",
+    )
+      .bind(ctx.tenant.id)
+      .all<{ id: string; name: string; site_id: string | null }>();
+    const devicesById = new Map((deviceRows.results ?? []).map((device) => [device.id, device]));
+    const targets = uniqueIds
+      .map((id) => devicesById.get(id))
+      .filter((device): device is { id: string; name: string; site_id: string | null } => Boolean(device));
+    if (targets.length === 0) throw new Error("Select at least one device in this workspace.");
+
+    const targetSiteId = site?.id ?? null;
+    const changed = targets.filter((device) => (device.site_id ?? null) !== targetSiteId);
+    const now = isoNow();
+    for (let offset = 0; offset < changed.length; offset += 50) {
+      const chunk = changed.slice(offset, offset + 50);
+      await env.DB.batch(
+        chunk.map((device) =>
+          env.DB.prepare("UPDATE devices SET site_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?").bind(
+            targetSiteId,
+            now,
+            device.id,
+            ctx.tenant.id,
+          ),
+        ),
+      );
+    }
+    if (changed.length > 0) {
+      await reconcileSoftwarePoliciesAndPush(env, ctx.tenant.id);
+      for (const device of changed) {
+        await writeAudit({
+          tenantId: ctx.tenant.id,
+          actorUserId: ctx.user.id,
+          action: "device.site_updated",
+          targetType: "device",
+          targetId: device.id,
+          metadata: {
+            deviceName: device.name,
+            previousSiteId: device.site_id ?? null,
+            siteId: targetSiteId,
+            siteName: site?.name ?? null,
+            bulk: true,
+          },
+        });
+      }
+    }
+    return {
+      updated: changed.length,
+      alreadyAssigned: targets.length - changed.length,
+      skipped: uniqueIds.length - targets.length,
+      siteId: targetSiteId,
+      siteName: site?.name ?? null,
+      deviceIds: changed.map((device) => device.id),
+    };
   });
 
 const deleteSiteSchema = z.object({ siteId: z.string().min(1) });
