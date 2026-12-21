@@ -14,6 +14,8 @@
   ],
   "vars": {
     "AGENT_ORIGIN": "https://openrmm.curtislamasters.workers.dev",
+    "ALERT_EMAIL_FROM": "alert@rmm.builtnetworks.com",
+    "AUTH_EMAIL_FROM": "auth@rmm.builtnetworks.com",
     "PLATFORM_ADMIN_EMAILS": "curtis@builtnetworks.com"
   },
   "triggers": {
