@@ -440,6 +440,27 @@ export const metricRollups = sqliteTable(
   (table) => [primaryKey({ columns: [table.deviceId, table.bucketStart] })],
 );
 
+/** Server-rolled-up hourly CPU/memory aggregates retained for long-range charts (90 days). */
+export const metricHourlyRollups = sqliteTable(
+  "metric_hourly_rollups",
+  {
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    hourStart: text("hour_start").notNull(),
+    samples: integer("samples").notNull(),
+    cpuAvg: real("cpu_avg").notNull(),
+    cpuMin: real("cpu_min").notNull(),
+    cpuMax: real("cpu_max").notNull(),
+    memoryUsedAvgPercent: real("memory_used_avg_percent").notNull(),
+    memoryUsedMaxPercent: real("memory_used_max_percent").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.deviceId, table.hourStart] }),
+    index("metric_hourly_rollups_tenant_hour_idx").on(table.tenantId, table.hourStart),
+  ],
+);
+
 /** Per-tenant monitoring policy pushed to agents; absent rows use defaults. */
 export const monitoringPolicies = sqliteTable("monitoring_policies", {
   tenantId: text("tenant_id").primaryKey(),
@@ -447,6 +468,49 @@ export const monitoringPolicies = sqliteTable("monitoring_policies", {
   revision: integer("revision").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
+
+/** Tenant-configured endpoint checks (service/process/port/http/tcp) evaluated by agents. */
+export const monitoringChecks = sqliteTable(
+  "monitoring_checks",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    /** Null means every Windows endpoint; otherwise one specific device. */
+    deviceId: text("device_id"),
+    name: text("name").notNull(),
+    kind: text("kind").notNull(),
+    target: text("target").notNull(),
+    /** Service checks: running or stopped. Empty for other kinds. */
+    expected: text("expected").notNull().default(""),
+    severity: text("severity").notNull().default("warning"),
+    enabled: integer("enabled").notNull().default(1),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("monitoring_checks_tenant_idx").on(table.tenantId),
+    index("monitoring_checks_device_idx").on(table.deviceId),
+  ],
+);
+
+/** Per-device maintenance windows during which alert emails/recovery notices are suppressed. */
+export const deviceMaintenanceWindows = sqliteTable(
+  "device_maintenance_windows",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    reason: text("reason"),
+    startsAt: text("starts_at").notNull(),
+    endsAt: text("ends_at").notNull(),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    index("device_maintenance_tenant_device_idx").on(table.tenantId, table.deviceId, table.endsAt),
+  ],
+);
 
 /** Curated major Windows events. Deduplicated by device/channel/record id. */
 export const events = sqliteTable(

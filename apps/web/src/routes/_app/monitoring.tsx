@@ -9,18 +9,33 @@ import {
   LoaderCircle,
   Mail,
   Pencil,
+  Plus,
   RefreshCw,
   Server,
+  ShieldCheck,
+  Trash2,
+  Wrench,
   X,
 } from "lucide-react";
+import type { MonitoringCheckKind, MonitoringCheckSeverity } from "@rmm/protocol";
 import { useEffect, useMemo, useState } from "react";
 import { useAppAccess } from "#/lib/access-client";
 import { friendlyError, formatDateTime, formatRelativeTime, stageMs } from "#/lib/format";
 import {
+  MONITORING_CHECK_KIND_HELP,
+  MONITORING_CHECK_KIND_LABELS,
+  MONITORING_CHECK_KINDS,
+} from "#/lib/monitoring-checks";
+import {
+  clearDeviceMaintenanceFn,
+  deleteMonitoringCheckFn,
   getMonitoringPageFn,
   resolveAlertFn,
+  saveMonitoringCheckFn,
+  setDeviceMaintenanceFn,
   updateMonitoringPolicyFn,
   type AlertView,
+  type MonitoringCheckView,
   type MonitoringPageData,
 } from "#/server/functions/monitoring";
 
@@ -100,6 +115,58 @@ function enabledEventLogNames(policy: MonitoringPageData["policy"]): string[] {
   return names;
 }
 
+interface CheckFormState {
+  checkId: string | null;
+  name: string;
+  kind: MonitoringCheckKind;
+  target: string;
+  expected: string;
+  severity: MonitoringCheckSeverity;
+  enabled: boolean;
+  deviceId: string;
+  submitting: boolean;
+  error: string | null;
+}
+
+interface MaintenanceFormState {
+  deviceId: string;
+  deviceName: string;
+  durationMinutes: string;
+  reason: string;
+  submitting: boolean;
+  error: string | null;
+}
+
+function checkTargetPlaceholder(kind: MonitoringCheckKind): string {
+  switch (kind) {
+    case "service":
+      return "Windows service name, e.g. Spooler";
+    case "process":
+      return "Process name, e.g. sqlservr";
+    case "port":
+      return "Local TCP port, e.g. 3389";
+    case "http":
+      return "https://example.test/health";
+    case "tcp":
+      return "host:port, e.g. 10.0.0.10:443";
+  }
+}
+
+function checkFormFromView(check: MonitoringCheckView): CheckFormState {
+  return {
+    checkId: check.id,
+    name: check.name,
+    kind: check.kind,
+    target: check.target,
+    expected: check.expected,
+    severity: check.severity,
+    enabled: check.enabled,
+    deviceId: check.deviceId ?? "",
+    submitting: false,
+    error: null,
+  };
+}
+
 function MonitoringPage() {
   const initial = Route.useLoaderData();
   const access = useAppAccess();
@@ -111,6 +178,10 @@ function MonitoringPage() {
   const [hydrated, setHydrated] = useState(false);
   const [policyForm, setPolicyForm] = useState<MonitoringPolicyForm | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [checkForm, setCheckForm] = useState<CheckFormState | null>(null);
+  const [checkBusy, setCheckBusy] = useState<string | null>(null);
+  const [maintenanceForm, setMaintenanceForm] = useState<MaintenanceFormState | null>(null);
+  const [maintenanceBusy, setMaintenanceBusy] = useState<string | null>(null);
 
   async function refresh(showSpinner = false) {
     if (showSpinner) setRefreshing(true);
@@ -208,7 +279,157 @@ function MonitoringPage() {
     }
   }
 
+  function openNewCheck() {
+    setNotice(null);
+    setCheckForm({
+      checkId: null,
+      name: "",
+      kind: "service",
+      target: "",
+      expected: "running",
+      severity: "warning",
+      enabled: true,
+      deviceId: "",
+      submitting: false,
+      error: null,
+    });
+  }
+
+  function openEditCheck(check: MonitoringCheckView) {
+    setNotice(null);
+    setCheckForm(checkFormFromView(check));
+  }
+
+  async function submitCheck(event: React.FormEvent) {
+    event.preventDefault();
+    if (!checkForm || checkForm.submitting) return;
+    setCheckForm((previous) => (previous ? { ...previous, submitting: true, error: null } : previous));
+    try {
+      const result = await saveMonitoringCheckFn({
+        data: {
+          checkId: checkForm.checkId ?? undefined,
+          name: checkForm.name,
+          kind: checkForm.kind,
+          target: checkForm.target,
+          expected: checkForm.kind === "service" ? checkForm.expected : "",
+          severity: checkForm.severity,
+          enabled: checkForm.enabled,
+          deviceId: checkForm.deviceId || null,
+        },
+      });
+      setData(result.page);
+      setCheckForm(null);
+      setNotice(result.warning ?? `Monitoring check "${checkForm.name}" saved and pushed to connected agents.`);
+    } catch (cause) {
+      setCheckForm((previous) =>
+        previous ? { ...previous, submitting: false, error: friendlyError(cause) } : previous,
+      );
+    }
+  }
+
+  async function toggleCheck(check: MonitoringCheckView) {
+    if (checkBusy) return;
+    setCheckBusy(check.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await saveMonitoringCheckFn({
+        data: {
+          checkId: check.id,
+          name: check.name,
+          kind: check.kind,
+          target: check.target,
+          expected: check.expected,
+          severity: check.severity,
+          enabled: !check.enabled,
+          deviceId: check.deviceId,
+        },
+      });
+      setData(result.page);
+      setNotice(`${check.name} ${check.enabled ? "disabled" : "enabled"}.`);
+    } catch (cause) {
+      setError(friendlyError(cause));
+    } finally {
+      setCheckBusy(null);
+    }
+  }
+
+  async function removeCheck(check: MonitoringCheckView) {
+    if (checkBusy) return;
+    if (!window.confirm(`Delete monitoring check "${check.name}"? Open alerts for this check will be resolved.`)) return;
+    setCheckBusy(check.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await deleteMonitoringCheckFn({ data: { checkId: check.id } });
+      setData(result.page);
+      setNotice(result.warning ?? `Monitoring check "${check.name}" deleted.`);
+    } catch (cause) {
+      setError(friendlyError(cause));
+    } finally {
+      setCheckBusy(null);
+    }
+  }
+
+  function openMaintenance(device: MonitoringPageData["devices"][number]) {
+    setNotice(null);
+    setMaintenanceForm({
+      deviceId: device.id,
+      deviceName: device.name,
+      durationMinutes: "60",
+      reason: "",
+      submitting: false,
+      error: null,
+    });
+  }
+
+  async function submitMaintenance(event: React.FormEvent) {
+    event.preventDefault();
+    if (!maintenanceForm || maintenanceForm.submitting) return;
+    const durationMinutes = Number(maintenanceForm.durationMinutes);
+    if (!Number.isFinite(durationMinutes)) {
+      setMaintenanceForm((previous) =>
+        previous ? { ...previous, error: "Select a maintenance duration." } : previous,
+      );
+      return;
+    }
+    setMaintenanceForm((previous) => (previous ? { ...previous, submitting: true, error: null } : previous));
+    try {
+      const result = await setDeviceMaintenanceFn({
+        data: {
+          deviceId: maintenanceForm.deviceId,
+          durationMinutes,
+          reason: maintenanceForm.reason.trim() || null,
+        },
+      });
+      setData(result.page);
+      setMaintenanceForm(null);
+      setNotice(`Maintenance mode started for ${maintenanceForm.deviceName} until ${formatDateTime(result.endsAt)}.`);
+    } catch (cause) {
+      setMaintenanceForm((previous) =>
+        previous ? { ...previous, submitting: false, error: friendlyError(cause) } : previous,
+      );
+    }
+  }
+
+  async function clearMaintenance(device: MonitoringPageData["devices"][number]) {
+    if (maintenanceBusy) return;
+    setMaintenanceBusy(device.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await clearDeviceMaintenanceFn({ data: { deviceId: device.id } });
+      setData(result.page);
+      setNotice(`Maintenance mode cleared for ${device.name}.`);
+    } catch (cause) {
+      setError(friendlyError(cause));
+    } finally {
+      setMaintenanceBusy(null);
+    }
+  }
+
   const openAlerts = useMemo(() => data.alerts.filter((alert) => alert.status === "open"), [data.alerts]);
+  const openCheckRuleKeys = useMemo(() => new Set(openAlerts.map((alert) => alert.ruleKey)), [openAlerts]);
   const resolvedAlerts = useMemo(() => data.alerts.filter((alert) => alert.status !== "open"), [data.alerts]);
   const reportingCount = data.devices.filter((device) => device.lastSampleAt !== null).length;
 
@@ -362,12 +583,106 @@ function MonitoringPage() {
         </dl>
       </section>
 
+      <section className="panel overflow-hidden" data-testid="monitoring-checks">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5">
+          <div className="flex items-start gap-2.5">
+            <ShieldCheck className="mt-0.5 h-4 w-4 text-brand-300" />
+            <div>
+              <h2 className="text-sm font-semibold text-mist-100">Endpoint checks</h2>
+              <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-mist-500">
+                Windows service/process, local port, TCP, and HTTP checks evaluated on each endpoint every collection
+                cycle (agent 0.14.0+). Check failures open alerts and resolve automatically when the target recovers.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-mist-500">
+              {data.checks.length} check{data.checks.length === 1 ? "" : "s"}
+            </span>
+            {data.canManagePolicy && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={openNewCheck} data-testid="monitoring-check-new">
+                <Plus className="h-3.5 w-3.5" /> Add check
+              </button>
+            )}
+          </div>
+        </div>
+        {data.checks.length === 0 ? (
+          <div className="px-5 py-7 text-center text-xs leading-relaxed text-mist-500">
+            No endpoint checks yet. Add a check such as the Spooler service, a SQL Server process, a listening port, or
+            an HTTP health URL.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[820px] border-collapse text-left">
+              <thead>
+                <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                  <th className="px-5 py-2.5">Check</th>
+                  <th className="px-3 py-2.5">Target</th>
+                  <th className="px-3 py-2.5">Scope</th>
+                  <th className="px-3 py-2.5">Severity</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  {data.canManagePolicy && <th className="px-5 py-2.5 text-right">Actions</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {data.checks.map((check) => {
+                  const failing = openCheckRuleKeys.has("check:" + check.id);
+                  const scopeName = check.deviceId
+                    ? data.devices.find((device) => device.id === check.deviceId)?.name ?? "Specific device"
+                    : "All Windows endpoints";
+                  return (
+                    <tr key={check.id} className="border-t border-line align-top text-xs" data-testid="monitoring-check-row" data-check-id={check.id}>
+                      <td className="px-5 py-3">
+                        <p className="font-semibold text-mist-100">{check.name}</p>
+                        <p className="mt-0.5 text-[11px] text-mist-500">{MONITORING_CHECK_KIND_LABELS[check.kind]}</p>
+                      </td>
+                      <td className="px-3 py-3">
+                        <code className="break-all rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-mist-200">{check.target}</code>
+                        {check.kind === "service" && (
+                          <p className="mt-0.5 text-[11px] text-mist-500">Expected {check.expected || "running"}</p>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-mist-300">{scopeName}</td>
+                      <td className="px-3 py-3"><span className={severityBadge(check.severity)}>{check.severity}</span></td>
+                      <td className="px-3 py-3">
+                        {!check.enabled ? (
+                          <span className="badge badge-muted">Disabled</span>
+                        ) : failing ? (
+                          <span className="badge badge-fail">Failing</span>
+                        ) : (
+                          <span className="badge badge-ok">Enabled</span>
+                        )}
+                      </td>
+                      {data.canManagePolicy && (
+                        <td className="whitespace-nowrap px-5 py-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button type="button" className="btn btn-sm" onClick={() => openEditCheck(check)}>
+                              <Pencil className="h-3.5 w-3.5" /> Edit
+                            </button>
+                            <button type="button" className="btn btn-sm" disabled={checkBusy === check.id} onClick={() => void toggleCheck(check)}>
+                              {check.enabled ? "Disable" : "Enable"}
+                            </button>
+                            <button type="button" className="btn btn-sm text-red-200" disabled={checkBusy === check.id} onClick={() => void removeCheck(check)}>
+                              <Trash2 className="h-3.5 w-3.5" /> Delete
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       <section className="panel overflow-hidden">
         <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-mist-100">Alerts</h2>
             <p className="mt-0.5 text-xs text-mist-500">
-              Metric and offline alerts resolve automatically; event and hardware alerts are cleared by you.
+              Metric, offline, and endpoint-check alerts resolve automatically; event and hardware alerts are cleared by you.
             </p>
           </div>
           <span className="text-[11px] text-mist-500">{openAlerts.length} open</span>
@@ -462,7 +777,7 @@ function MonitoringPage() {
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Endpoint health</h2>
               <p className="mt-0.5 text-xs text-mist-500">
-                Latest {data.policy.collectionIntervalSeconds}-second sample · raw metrics kept 7 days
+                Latest {data.policy.collectionIntervalSeconds}-second sample · 5-minute rollups kept 30 days · hourly history kept 90 days
               </p>
             </div>
             <Cpu className="h-4 w-4 text-mist-500" />
@@ -481,6 +796,7 @@ function MonitoringPage() {
                     <th className="px-3 py-2.5">CPU</th>
                     <th className="px-3 py-2.5">Memory</th>
                     <th className="px-3 py-2.5">Disks (free)</th>
+                    <th className="px-3 py-2.5">Maintenance</th>
                     <th className="px-5 py-2.5 text-right">Sample</th>
                   </tr>
                 </thead>
@@ -499,6 +815,15 @@ function MonitoringPage() {
                         <p className="mt-1 text-[11px] text-mist-500" suppressHydrationWarning>
                           {device.lastSeenAt ? `Seen ${formatRelativeTime(device.lastSeenAt)}` : "Never connected"}
                         </p>
+                        {device.activeMaintenance && (
+                          <span
+                            className="badge badge-warn mt-1.5"
+                            data-testid="device-maintenance-badge"
+                            title={device.activeMaintenance.reason ?? "Alert emails suppressed"}
+                          >
+                            <Wrench className="h-3 w-3" /> Maintenance until {formatDateTime(device.activeMaintenance.endsAt)}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-3">
                         <span className={`font-semibold tabular-nums ${percentTone(device.cpuPercent, 80, 90)}`}>
@@ -535,6 +860,33 @@ function MonitoringPage() {
                               );
                             })}
                           </div>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-3">
+                        {canResolveAlerts ? (
+                          device.activeMaintenance ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={maintenanceBusy === device.id}
+                              onClick={() => void clearMaintenance(device)}
+                              data-testid="device-maintenance-clear"
+                            >
+                              {maintenanceBusy === device.id ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
+                              Clear
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => openMaintenance(device)}
+                              data-testid="device-maintenance-set"
+                            >
+                              <Wrench className="h-3.5 w-3.5" /> Set
+                            </button>
+                          )
+                        ) : (
+                          <span className="text-[11px] text-mist-500">-</span>
                         )}
                       </td>
                       <td
@@ -859,6 +1211,129 @@ function MonitoringPage() {
                 >
                   {policyForm.submitting ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : null}
                   Save policy
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {checkForm && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true" aria-label="Endpoint check">
+          <div className="panel max-h-[92vh] w-full max-w-xl overflow-y-auto p-5" data-testid="monitoring-check-dialog">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-brand-300">Endpoint check</p>
+                <h2 className="mt-1 text-base font-semibold text-mist-100">
+                  {checkForm.checkId ? "Edit monitoring check" : "Add monitoring check"}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-mist-500">
+                  Agents evaluate enabled checks on each collection cycle and report state changes as alerts.
+                </p>
+              </div>
+              <button type="button" className="rounded p-1 text-mist-500 hover:text-mist-100" onClick={() => setCheckForm(null)} disabled={checkForm.submitting} aria-label="Close check dialog">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={submitCheck} className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="monitoring-check-name" className="label">Check name</label>
+                <input id="monitoring-check-name" className="input" value={checkForm.name} maxLength={100} placeholder="e.g. Print Spooler running" data-testid="monitoring-check-name" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, name: event.target.value, error: null } : previous)} />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="monitoring-check-kind" className="label">Check type</label>
+                  <select id="monitoring-check-kind" className="input" value={checkForm.kind} data-testid="monitoring-check-kind" disabled={checkForm.submitting} onChange={(event) => { const kind = event.target.value as MonitoringCheckKind; setCheckForm((previous) => previous ? { ...previous, kind, expected: kind === "service" ? (previous.expected || "running") : "", error: null } : previous); }}>
+                    {MONITORING_CHECK_KINDS.map((kind) => <option key={kind} value={kind}>{MONITORING_CHECK_KIND_LABELS[kind]}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="monitoring-check-device" className="label">Scope</label>
+                  <select id="monitoring-check-device" className="input" value={checkForm.deviceId} data-testid="monitoring-check-device" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, deviceId: event.target.value, error: null } : previous)}>
+                    <option value="">All Windows endpoints</option>
+                    {data.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label htmlFor="monitoring-check-target" className="label">Target</label>
+                <input id="monitoring-check-target" className="input font-mono text-xs" value={checkForm.target} maxLength={500} placeholder={checkTargetPlaceholder(checkForm.kind)} data-testid="monitoring-check-target" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, target: event.target.value, error: null } : previous)} />
+                <p className="mt-1 text-[11px] leading-relaxed text-mist-500">{MONITORING_CHECK_KIND_HELP[checkForm.kind]}</p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {checkForm.kind === "service" && (
+                  <div>
+                    <label htmlFor="monitoring-check-expected" className="label">Expected state</label>
+                    <select id="monitoring-check-expected" className="input" value={checkForm.expected || "running"} data-testid="monitoring-check-expected" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, expected: event.target.value, error: null } : previous)}>
+                      <option value="running">Running</option>
+                      <option value="stopped">Stopped</option>
+                    </select>
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="monitoring-check-severity" className="label">Alert severity</label>
+                  <select id="monitoring-check-severity" className="input" value={checkForm.severity} data-testid="monitoring-check-severity" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, severity: event.target.value as MonitoringCheckSeverity, error: null } : previous)}>
+                    <option value="warning">Warning</option>
+                    <option value="critical">Critical</option>
+                  </select>
+                </div>
+              </div>
+              <label className="flex items-start gap-2 text-xs text-mist-300">
+                <input type="checkbox" className="mt-0.5" checked={checkForm.enabled} data-testid="monitoring-check-enabled" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, enabled: event.target.checked, error: null } : previous)} />
+                <span><span className="block font-semibold text-mist-200">Enabled</span><span className="mt-0.5 block text-[11px] text-mist-500">Disabled checks are not sent to agents; existing alerts resolve on save.</span></span>
+              </label>
+              {checkForm.error && <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200"><CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" /><span>{checkForm.error}</span></div>}
+              <div className="flex justify-end gap-2">
+                <button type="button" className="btn btn-sm" onClick={() => setCheckForm(null)} disabled={checkForm.submitting}>Cancel</button>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={checkForm.submitting} data-testid="monitoring-check-save">
+                  {checkForm.submitting && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                  Save check
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {maintenanceForm && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true" aria-label="Device maintenance mode">
+          <div className="panel w-full max-w-md p-5" data-testid="device-maintenance-dialog">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-amber-300">Maintenance mode</p>
+                <h2 className="mt-1 text-base font-semibold text-mist-100">Suppress alerts for {maintenanceForm.deviceName}</h2>
+                <p className="mt-1 text-xs leading-relaxed text-mist-500">
+                  While active, newly opened alerts are still recorded in the console but alert and recovery emails are
+                  suppressed. Alerts resolve normally when the underlying condition clears.
+                </p>
+              </div>
+              <button type="button" className="rounded p-1 text-mist-500 hover:text-mist-100" onClick={() => setMaintenanceForm(null)} disabled={maintenanceForm.submitting} aria-label="Close maintenance dialog">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={submitMaintenance} className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="device-maintenance-duration" className="label">Duration</label>
+                <select id="device-maintenance-duration" className="input" value={maintenanceForm.durationMinutes} data-testid="device-maintenance-duration" disabled={maintenanceForm.submitting} onChange={(event) => setMaintenanceForm((previous) => previous ? { ...previous, durationMinutes: event.target.value, error: null } : previous)}>
+                  <option value="30">30 minutes</option>
+                  <option value="60">1 hour</option>
+                  <option value="240">4 hours</option>
+                  <option value="720">12 hours</option>
+                  <option value="1440">24 hours</option>
+                  <option value="4320">3 days</option>
+                  <option value="10080">7 days</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="device-maintenance-reason" className="label">Reason (optional)</label>
+                <input id="device-maintenance-reason" className="input" value={maintenanceForm.reason} maxLength={200} placeholder="e.g. SQL maintenance window" data-testid="device-maintenance-reason" disabled={maintenanceForm.submitting} onChange={(event) => setMaintenanceForm((previous) => previous ? { ...previous, reason: event.target.value, error: null } : previous)} />
+              </div>
+              {maintenanceForm.error && <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200"><CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" /><span>{maintenanceForm.error}</span></div>}
+              <div className="flex justify-end gap-2">
+                <button type="button" className="btn btn-sm" onClick={() => setMaintenanceForm(null)} disabled={maintenanceForm.submitting}>Cancel</button>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={maintenanceForm.submitting} data-testid="device-maintenance-save">
+                  {maintenanceForm.submitting && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                  Start maintenance
                 </button>
               </div>
             </form>

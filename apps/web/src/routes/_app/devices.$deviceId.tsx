@@ -28,6 +28,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DeviceQuickActions } from "#/components/DeviceQuickActions";
 import { DeviceFilesPanel } from "#/components/DeviceFilesPanel";
+import { DeviceMetricHistory } from "#/components/DeviceMetricHistory";
 import { RemoteAccessDialog, useRemoteAccess } from "#/components/RemoteAccess";
 import { InteractiveTerminal } from "#/components/InteractiveTerminal";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
@@ -712,6 +713,8 @@ function DeviceDetailPage() {
           />
 
           <DeviceFilesPanel deviceId={deviceId} deviceName={device.name} online={device.online} />
+
+          <DeviceMetricHistory deviceId={deviceId} />
 
           <section className="panel overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5">

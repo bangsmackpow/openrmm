@@ -23,7 +23,7 @@ import {
   type TerminalOutputMessage,
 } from "@rmm/protocol";
 import { DurableObject } from "cloudflare:workers";
-import { getMonitoringPolicy } from "#/server/monitoring/policy";
+import { loadAgentMonitoringPolicy } from "#/server/monitoring/checks";
 import {
   isPatchOperationTerminal,
   parseJsonArray,
@@ -1506,20 +1506,19 @@ export class Gateway extends DurableObject<Env> {
   }
 
   private async pushMonitoringPolicy(att: AgentAttachment, ws: WebSocket): Promise<void> {
-    const policy = await getMonitoringPolicy(this.env, att.tenantId);
+    const policy = await loadAgentMonitoringPolicy(this.env, att.tenantId, att.deviceId);
     if (ws.readyState !== 1) return;
     ws.send(JSON.stringify({ type: "monitoring_policy", policy }));
   }
 
-  /** Push the current monitoring policy to every connected agent in a tenant. */
+  /** Push the current monitoring policy and targeted checks to every connected agent in a tenant. */
   async refreshMonitoringPolicy(tenantId: string): Promise<void> {
-    const policy = await getMonitoringPolicy(this.env, tenantId);
-    const payload = JSON.stringify({ type: "monitoring_policy", policy });
     for (const ws of this.ctx.getWebSockets()) {
       const att = this.attachment(ws);
       if (att?.kind !== "agent" || att.tenantId !== tenantId || ws.readyState !== 1) continue;
       try {
-        ws.send(payload);
+        const policy = await loadAgentMonitoringPolicy(this.env, tenantId, att.deviceId);
+        ws.send(JSON.stringify({ type: "monitoring_policy", policy }));
       } catch {
         // Closed sockets are cleaned up by their close handler.
       }

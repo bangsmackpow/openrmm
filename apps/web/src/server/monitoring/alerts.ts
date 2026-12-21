@@ -3,6 +3,7 @@ import { parseAlertRecipientList, shouldSendAlertEmail, type AlertCategory } fro
 import { isoNow } from "#/server/gateway/shared";
 import { loadTenantSettings } from "#/server/settings";
 import { sendAlertEmail, sendAlertRecoveryEmail, type AlertSeverity } from "./email";
+import { getActiveMaintenance } from "./maintenance";
 
 export const OFFLINE_THRESHOLD_MS = 3 * 60 * 1000;
 export const CPU_THRESHOLD_PERCENT = 90;
@@ -130,6 +131,15 @@ export async function openAlert(env: Env, input: OpenAlertInput): Promise<void> 
     .run();
 
   const category: AlertCategory = input.category ?? "monitoring";
+  const maintenance = await getActiveMaintenance(env, input.tenantId, input.deviceId);
+  if (maintenance) {
+    const reason = maintenance.reason?.trim();
+    const suppression = `Suppressed: device is in maintenance until ${maintenance.endsAt}${reason ? ` (${reason})` : ""}.`;
+    await env.DB.prepare("UPDATE alerts SET last_notified_at = NULL, notify_error = ? WHERE fingerprint = ?")
+      .bind(suppression.slice(0, 500), fingerprint)
+      .run();
+    return;
+  }
   const settings = await loadTenantSettings(env, input.tenantId);
   if (!shouldSendAlertEmail(settings, input.severity, category)) {
     await env.DB.prepare("UPDATE alerts SET last_notified_at = NULL, notify_error = ? WHERE fingerprint = ?")
@@ -171,6 +181,7 @@ async function sendRecoveryEmailForResolvedAlert(
   // Only send a recovery notice when the opening alert was actually emailed.
   if (!row.last_notified_at) return;
   try {
+    if (await getActiveMaintenance(env, row.tenant_id, row.device_id)) return;
     const settings = await loadTenantSettings(env, row.tenant_id);
     const category = alertCategoryForRuleKey(row.rule_key);
     if (!shouldSendAlertEmail(settings, row.severity, category)) return;

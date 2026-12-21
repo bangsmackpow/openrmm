@@ -2,6 +2,7 @@ import { gatewayStub } from "#/server/gateway/stub";
 import { OFFLINE_THRESHOLD_MS, openAlert, resolveAlert } from "./alerts";
 
 const METRIC_ROLLUP_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const HOURLY_ROLLUP_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const EVENTS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const COUNTER_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RESOLVED_ALERT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -71,6 +72,7 @@ export async function runMonitoringTick(env: Env): Promise<MonitoringTickResult>
   }
 
   const rollupCutoff = new Date(now - METRIC_ROLLUP_RETENTION_MS).toISOString();
+  const hourlyRollupCutoff = new Date(now - HOURLY_ROLLUP_RETENTION_MS).toISOString();
   const eventsCutoff = new Date(now - EVENTS_RETENTION_MS).toISOString();
   const countersCutoff = new Date(now - COUNTER_RETENTION_MS).toISOString();
   const alertCutoff = new Date(now - RESOLVED_ALERT_RETENTION_MS).toISOString();
@@ -82,6 +84,12 @@ export async function runMonitoringTick(env: Env): Promise<MonitoringTickResult>
     env.DB.prepare("DELETE FROM alerts WHERE status = 'resolved' AND resolved_at IS NOT NULL AND resolved_at < ?").bind(alertCutoff),
     ...devices.map((device) =>
       env.DB.prepare("DELETE FROM metric_rollups WHERE device_id = ? AND bucket_start < ?").bind(device.id, rollupCutoff),
+    ),
+    ...devices.map((device) =>
+      env.DB.prepare("DELETE FROM metric_hourly_rollups WHERE device_id = ? AND hour_start < ?").bind(
+        device.id,
+        hourlyRollupCutoff,
+      ),
     ),
   ];
   for (let offset = 0; offset < cleanupStatements.length; offset += 50) {

@@ -62,6 +62,8 @@ type Sender struct {
 	memStreak     int
 	memAlertOpen  bool
 	diskOpen      map[string]bool
+	checkKnown    map[string]bool
+	checkOpen     map[string]bool
 	rollup        *rollupAggregate
 	lastUpload    time.Time
 	lastMetricErr string
@@ -105,6 +107,9 @@ func normalizePolicy(policy protocol.MonitoringPolicy) protocol.MonitoringPolicy
 	if policy.CollectionIntervalSecs < 30 || policy.CollectionIntervalSecs > 300 {
 		policy.CollectionIntervalSecs = defaults.CollectionIntervalSecs
 	}
+	if len(policy.Checks) > 50 {
+		policy.Checks = policy.Checks[:50]
+	}
 	if policy.RollupIntervalSecs < 60 || policy.RollupIntervalSecs > 3600 {
 		policy.RollupIntervalSecs = defaults.RollupIntervalSecs
 	}
@@ -122,6 +127,8 @@ func New(identity state.Identity, logger *slog.Logger) *Sender {
 		policy:          defaultPolicy(),
 		pendingEventSet: make(map[string]struct{}),
 		diskOpen:        make(map[string]bool),
+		checkKnown:      make(map[string]bool),
+		checkOpen:       make(map[string]bool),
 	}
 }
 
@@ -138,7 +145,7 @@ func (s *Sender) SetPolicy(policy protocol.MonitoringPolicy) {
 			"collectionIntervalSeconds", policy.CollectionIntervalSecs,
 			"rollupIntervalSeconds", policy.RollupIntervalSecs,
 			"cpuPercent", policy.CPUPercent, "memoryPercent", policy.MemoryPercent,
-			"streakSamples", policy.StreakSamples)
+			"streakSamples", policy.StreakSamples, "checks", len(policy.Checks))
 	}
 }
 
@@ -235,6 +242,14 @@ func (s *Sender) cycle(ctx context.Context) {
 			}
 			s.pendingEvents = s.pendingEvents[drop:]
 		}
+	}
+
+	for _, transition := range s.evaluateChecks(ctx, policy) {
+		s.pendingTransitions = append(s.pendingTransitions, transition)
+		if len(s.pendingTransitions) > maxPendingTransitions {
+			s.pendingTransitions = s.pendingTransitions[len(s.pendingTransitions)-maxPendingTransitions:]
+		}
+		s.logger.Info("local check transition", "ruleKey", transition.RuleKey, "status", transition.Status)
 	}
 
 	now := time.Now()

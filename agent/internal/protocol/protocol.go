@@ -67,21 +67,33 @@ type SoftwareMessage struct {
 	Apps []SoftwareApp `json:"apps"`
 }
 
+// MonitoringCheck is a tenant-configured endpoint check pushed with the policy.
+// Kind is service, process, port, http, or tcp. Expected is running/stopped for
+// service checks and empty for other kinds.
+type MonitoringCheck struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Target   string `json:"target"`
+	Expected string `json:"expected,omitempty"`
+}
+
 // MonitoringPolicy is pushed by the server and controls local edge detection,
 // event collection, and upload cadence.
 type MonitoringPolicy struct {
-	Revision                 int     `json:"revision"`
-	CPUPercent               float64 `json:"cpuPercent"`
-	MemoryPercent            float64 `json:"memoryPercent"`
-	StreakSamples            int     `json:"streakSamples"`
-	DiskFreePercent          float64 `json:"diskFreePercent"`
-	DiskFreeBytes            uint64  `json:"diskFreeBytes"`
-	CollectSystemEvents      bool    `json:"collectSystemEvents"`
-	CollectApplicationEvents bool    `json:"collectApplicationEvents"`
-	CollectSecurityEvents    bool    `json:"collectSecurityEvents"`
-	CollectDefenderEvents    bool    `json:"collectDefenderEvents"`
-	CollectionIntervalSecs   int     `json:"collectionIntervalSeconds"`
-	RollupIntervalSecs       int     `json:"rollupIntervalSeconds"`
+	Revision                 int               `json:"revision"`
+	CPUPercent               float64           `json:"cpuPercent"`
+	MemoryPercent            float64           `json:"memoryPercent"`
+	StreakSamples            int               `json:"streakSamples"`
+	DiskFreePercent          float64           `json:"diskFreePercent"`
+	DiskFreeBytes            uint64            `json:"diskFreeBytes"`
+	CollectSystemEvents      bool              `json:"collectSystemEvents"`
+	CollectApplicationEvents bool              `json:"collectApplicationEvents"`
+	CollectSecurityEvents    bool              `json:"collectSecurityEvents"`
+	CollectDefenderEvents    bool              `json:"collectDefenderEvents"`
+	CollectionIntervalSecs   int               `json:"collectionIntervalSeconds"`
+	RollupIntervalSecs       int               `json:"rollupIntervalSeconds"`
+	Checks                   []MonitoringCheck `json:"checks,omitempty"`
 }
 
 type MonitoringPolicyMessage struct {

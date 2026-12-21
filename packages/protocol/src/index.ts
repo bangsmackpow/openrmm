@@ -166,6 +166,28 @@ export const monitoringPolicySchema = z.object({
 });
 export type MonitoringPolicy = z.infer<typeof monitoringPolicySchema>;
 
+/** Tenant-configured endpoint checks evaluated by agent 0.14.0+ on each cycle. */
+export const monitoringCheckKindSchema = z.enum(["service", "process", "port", "http", "tcp"]);
+export type MonitoringCheckKind = z.infer<typeof monitoringCheckKindSchema>;
+export const monitoringCheckSeveritySchema = z.enum(["warning", "critical"]);
+export type MonitoringCheckSeverity = z.infer<typeof monitoringCheckSeveritySchema>;
+
+export const monitoringAgentCheckSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(100),
+  kind: monitoringCheckKindSchema,
+  /** Service name, process name, port number, URL, or host:port. */
+  target: z.string().min(1).max(500),
+  /** Service checks: running or stopped. Empty for other kinds. */
+  expected: z.string().max(64).default(""),
+});
+export type MonitoringAgentCheck = z.infer<typeof monitoringAgentCheckSchema>;
+
+export const agentMonitoringPolicySchema = monitoringPolicySchema.extend({
+  checks: z.array(monitoringAgentCheckSchema).max(50).default([]),
+});
+export type AgentMonitoringPolicy = z.infer<typeof agentMonitoringPolicySchema>;
+
 /** Defaults shared by the server and a newly started agent. */
 export const DEFAULT_MONITORING_POLICY: MonitoringPolicy = {
   revision: 1,
@@ -184,7 +206,7 @@ export const DEFAULT_MONITORING_POLICY: MonitoringPolicy = {
 
 export const monitoringPolicyMessageSchema = z.object({
   type: z.literal("monitoring_policy"),
-  policy: monitoringPolicySchema,
+  policy: agentMonitoringPolicySchema,
 });
 export type MonitoringPolicyMessage = z.infer<typeof monitoringPolicyMessageSchema>;
 

@@ -1,12 +1,38 @@
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
-import { monitoringPolicySchema, type MonitoringPolicy } from "@rmm/protocol";
+import {
+  monitoringCheckKindSchema,
+  monitoringCheckSeveritySchema,
+  monitoringPolicySchema,
+  type MonitoringPolicy,
+} from "@rmm/protocol";
 import { z } from "zod";
 import { parseAlertRecipientList, type TenantSettings } from "#/lib/settings";
 import { isAdminRole, requireAdmin, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { resolveAlertByFingerprint } from "#/server/monitoring/alerts";
+import {
+  loadMonitoringCheckRows,
+  toMonitoringCheckView,
+  type MonitoringCheckRow,
+  type MonitoringCheckView,
+} from "#/server/monitoring/checks";
+import {
+  loadDeviceMetricHistory,
+  type DeviceMetricHistory,
+  type MetricHistoryRange,
+} from "#/server/monitoring/hourly";
+import {
+  loadActiveMaintenanceByDevice,
+  type ActiveMaintenanceView,
+} from "#/server/monitoring/maintenance";
+import {
+  clearDeviceMaintenance,
+  deleteMonitoringCheck,
+  saveMonitoringCheck,
+  setDeviceMaintenance,
+} from "#/server/monitoring/manage";
 import { getMonitoringPolicy, saveMonitoringPolicy } from "#/server/monitoring/policy";
 import { loadTenantSettings } from "#/server/settings";
 
@@ -29,6 +55,7 @@ export interface MonitoringDeviceView {
   memoryUsedPercent: number | null;
   disks: MonitoringDiskView[];
   lastSampleAt: string | null;
+  activeMaintenance: ActiveMaintenanceView | null;
 }
 
 export interface AlertView {
@@ -63,6 +90,7 @@ export interface MonitoringPageData {
   devices: MonitoringDeviceView[];
   alerts: AlertView[];
   events: MonitoringEventView[];
+  checks: MonitoringCheckView[];
   policy: MonitoringPolicy;
   canManagePolicy: boolean;
   counts: {
@@ -82,6 +110,10 @@ export interface MonitoringPolicyUpdateResult {
   pushed: boolean;
   warning: string | null;
 }
+
+export interface MonitoringCheckUpdateResult extends MonitoringPolicyUpdateResult {}
+export type { DeviceMetricHistory, MetricHistoryRange };
+export type { MonitoringCheckView } from "#/server/monitoring/checks";
 
 interface DeviceRow {
   id: string;
@@ -170,6 +202,8 @@ async function loadMonitoringPage(tenantId: string, canManagePolicy: boolean): P
     eventsCountResult,
     policy,
     settings,
+    checkRows,
+    maintenanceByDevice,
   ] = await Promise.all([
       gatewayStub(env).getOnlineDeviceIds(),
       env.DB.prepare("SELECT id, name, os_version, agent_version, last_seen_at FROM devices WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
@@ -219,6 +253,8 @@ async function loadMonitoringPage(tenantId: string, canManagePolicy: boolean): P
         .first<{ count: number }>(),
       getMonitoringPolicy(env, tenantId),
       loadTenantSettings(env, tenantId),
+      loadMonitoringCheckRows(env, tenantId),
+      loadActiveMaintenanceByDevice(env, tenantId, now),
     ]);
 
   const online = new Set(onlineIds);
@@ -243,6 +279,7 @@ async function loadMonitoringPage(tenantId: string, canManagePolicy: boolean): P
           : null,
       disks: metric ? parseDisks(metric.disks_json) : [],
       lastSampleAt: metric?.ts ?? null,
+      activeMaintenance: maintenanceByDevice.get(device.id) ?? null,
     };
   });
 
@@ -262,6 +299,7 @@ async function loadMonitoringPage(tenantId: string, canManagePolicy: boolean): P
   return {
     devices,
     policy,
+    checks: checkRows.map((row: MonitoringCheckRow) => toMonitoringCheckView(row)),
     canManagePolicy,
     alerts: (alertsResult.results ?? []).map((row) => ({
       fingerprint: row.fingerprint,
@@ -357,4 +395,77 @@ export const resolveAlertFn = createServerFn({ method: "POST" })
       }
     }
     return loadMonitoringPage(ctx.tenant.id, isAdminRole(ctx.role));
+  });
+
+const monitoringCheckInputSchema = z.object({
+  checkId: z.string().min(1).max(64).optional(),
+  name: z.string().trim().min(1).max(100),
+  kind: monitoringCheckKindSchema,
+  target: z.string().trim().min(1).max(500),
+  expected: z.string().trim().max(64).nullable().optional(),
+  severity: monitoringCheckSeveritySchema,
+  enabled: z.boolean(),
+  deviceId: z.string().min(1).nullable().optional(),
+});
+
+export const saveMonitoringCheckFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => monitoringCheckInputSchema.parse(data))
+  .handler(async ({ data }): Promise<MonitoringCheckUpdateResult> => {
+    const ctx = await requireAdmin();
+    const result = await saveMonitoringCheck({ tenantId: ctx.tenant.id, userId: ctx.user.id }, data);
+    return {
+      page: await loadMonitoringPage(ctx.tenant.id, true),
+      pushed: result.pushed,
+      warning: result.warning,
+    };
+  });
+
+export const deleteMonitoringCheckFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ checkId: z.string().min(1).max(64) }).parse(data))
+  .handler(async ({ data }): Promise<MonitoringCheckUpdateResult> => {
+    const ctx = await requireAdmin();
+    const result = await deleteMonitoringCheck({ tenantId: ctx.tenant.id, userId: ctx.user.id }, data.checkId);
+    return {
+      page: await loadMonitoringPage(ctx.tenant.id, true),
+      pushed: result.pushed,
+      warning: result.warning,
+    };
+  });
+
+export const setDeviceMaintenanceFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z.object({
+      deviceId: z.string().min(1),
+      durationMinutes: z.number().int().min(5).max(60 * 24 * 14),
+      reason: z.string().trim().max(200).nullable().optional(),
+    }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const ctx = await requirePermission("devices");
+    const result = await setDeviceMaintenance(
+      { tenantId: ctx.tenant.id, userId: ctx.user.id },
+      { deviceId: data.deviceId, durationMinutes: data.durationMinutes, reason: data.reason },
+    );
+    return { endsAt: result.endsAt, page: await loadMonitoringPage(ctx.tenant.id, isAdminRole(ctx.role)) };
+  });
+
+export const clearDeviceMaintenanceFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
+  .handler(async ({ data }) => {
+    const ctx = await requirePermission("devices");
+    await clearDeviceMaintenance({ tenantId: ctx.tenant.id, userId: ctx.user.id }, data.deviceId);
+    return { page: await loadMonitoringPage(ctx.tenant.id, isAdminRole(ctx.role)) };
+  });
+
+export const getDeviceMetricHistoryFn = createServerFn({ method: "GET" })
+  .validator((data: unknown) =>
+    z.object({ deviceId: z.string().min(1), range: z.enum(["24h", "7d", "30d", "90d"]) }).parse(data),
+  )
+  .handler(async ({ data }): Promise<DeviceMetricHistory> => {
+    const ctx = await requireMember();
+    const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
+      .bind(data.deviceId, ctx.tenant.id)
+      .first<{ id: string }>();
+    if (!device) throw new Error("Device not found in this workspace.");
+    return loadDeviceMetricHistory(env, ctx.tenant.id, device.id, data.range);
   });

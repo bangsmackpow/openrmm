@@ -7,6 +7,8 @@ import {
   resolveAlert,
   type DeviceRef,
 } from "#/server/monitoring/alerts";
+import { loadTenantCheckMap } from "#/server/monitoring/checks";
+import { recordHourlyRollup } from "#/server/monitoring/hourly";
 import { getMonitoringPolicy } from "#/server/monitoring/policy";
 import { authenticateDevice, recordDeviceWanIp } from "./agent-api";
 import { isoNow } from "./shared";
@@ -101,8 +103,8 @@ export async function handleTelemetry(request: Request, env: Env): Promise<Respo
 
   // 5-minute aggregates computed on the endpoint.
   let acceptedRollups = 0;
-  const rollupStatements = rollups
-    .filter((rollup) => !Number.isNaN(Date.parse(rollup.bucketStart)))
+  const validRollups = rollups.filter((rollup) => !Number.isNaN(Date.parse(rollup.bucketStart)));
+  const rollupStatements = validRollups
     .map((rollup) =>
       env.DB.prepare(
         `INSERT INTO metric_rollups
@@ -136,6 +138,13 @@ export async function handleTelemetry(request: Request, env: Env): Promise<Respo
   if (rollupStatements.length > 0) {
     await env.DB.batch(rollupStatements);
     acceptedRollups = rollupStatements.length;
+    for (const rollup of validRollups) {
+      try {
+        await recordHourlyRollup(env, device.tenant_id, device.id, rollup);
+      } catch (error) {
+        console.error("telemetry: hourly rollup merge failed", error);
+      }
+    }
   }
 
   const eventStatements = events.map((event) =>
@@ -166,13 +175,35 @@ export async function handleTelemetry(request: Request, env: Env): Promise<Respo
     }
   });
 
-  // Edge-evaluated metric transitions: the server still owns the alert record,
-  // dedupe, email notification, and resolution state.
+  // Edge-evaluated metric/check transitions: the server still owns the alert
+  // record, dedupe, email notification, and resolution state.
   let acceptedTransitions = 0;
+  let tenantChecks: Awaited<ReturnType<typeof loadTenantCheckMap>> | null = null;
   for (const transition of transitions) {
-    const rule = metricTransitionRule(transition.ruleKey);
-    if (!rule) continue;
     try {
+      if (transition.ruleKey.startsWith("check:")) {
+        if (transition.status === "resolved") {
+          await resolveAlert(env, device.tenant_id, device.id, transition.ruleKey);
+          acceptedTransitions += 1;
+          continue;
+        }
+        if (!tenantChecks) tenantChecks = await loadTenantCheckMap(env, device.tenant_id);
+        const check = tenantChecks.get(transition.ruleKey.slice("check:".length));
+        if (!check || !check.enabled) continue;
+        if (check.device_id && check.device_id !== device.id) continue;
+        await openAlert(env, {
+          ...deviceRef,
+          ruleKey: transition.ruleKey,
+          severity: check.severity === "critical" ? "critical" : "warning",
+          title: `${check.name} check failed`,
+          detail: transition.detail,
+          evidenceJson: transition.evidence ? JSON.stringify(transition.evidence) : undefined,
+        });
+        acceptedTransitions += 1;
+        continue;
+      }
+      const rule = metricTransitionRule(transition.ruleKey);
+      if (!rule) continue;
       if (transition.status === "open") {
         await openAlert(env, {
           ...deviceRef,

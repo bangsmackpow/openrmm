@@ -311,6 +311,30 @@ describe("protocol schemas", () => {
       },
     });
     expect(policy.type).toBe("monitoring_policy");
+    const withCheck = serverToAgentMessageSchema.parse({
+      type: "monitoring_policy",
+      policy: {
+        revision: 3,
+        cpuPercent: 90,
+        memoryPercent: 95,
+        streakSamples: 3,
+        diskFreePercent: 10,
+        diskFreeBytes: 5 * 1024 ** 3,
+        collectSystemEvents: true,
+        collectApplicationEvents: true,
+        collectSecurityEvents: true,
+        collectDefenderEvents: true,
+        collectionIntervalSeconds: 60,
+        rollupIntervalSeconds: 300,
+        checks: [
+          { id: "chk_1", name: "Spooler", kind: "service", target: "Spooler", expected: "running" },
+        ],
+      },
+    });
+    if (withCheck.type === "monitoring_policy") {
+      expect(withCheck.policy.checks).toHaveLength(1);
+      expect(withCheck.policy.checks[0]?.kind).toBe("service");
+    }
 
     const telemetry = telemetryRequestSchema.parse({
       metrics: [
