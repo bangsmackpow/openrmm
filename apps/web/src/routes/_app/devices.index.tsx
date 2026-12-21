@@ -1,5 +1,8 @@
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   CircleAlert,
   Copy,
@@ -7,11 +10,27 @@ import {
   LoaderCircle,
   Plus,
   RefreshCw,
+  Search,
   Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  DEVICE_HEALTH_STALE_MS,
+  DEVICE_STATUS_FILTERS,
+  DEVICE_STATUS_FILTER_LABELS,
+  applyDeviceFleetQuery,
+  deviceFleetQueryFromSearch,
+  deviceFleetSearchFromQuery,
+  deviceHealthTone,
+  sanitizeDeviceFleetSearch,
+  type DeviceFleetQuery,
+  type DeviceFleetSearch,
+  type DeviceHealthTone,
+  type DeviceSortDir,
+  type DeviceSortKey,
+} from "#/lib/device-fleet";
 import { friendlyError, formatDateTime, formatRelativeTime } from "#/lib/format";
 import type { DeviceGroupView } from "#/lib/groups";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
@@ -26,48 +45,43 @@ import { DeviceQuickActions, type QuickActionDevice } from "#/components/DeviceQ
 import { RemoteAccessDialog, useRemoteAccess } from "#/components/RemoteAccess";
 
 export const Route = createFileRoute("/_app/devices/")({
+  validateSearch: (search: Record<string, unknown>): DeviceFleetSearch => sanitizeDeviceFleetSearch(search),
   loader: () => listDevicesFn(),
   component: DevicesPage,
 });
 
-const HEALTH_STALE_MS = 10 * 60 * 1000;
-
-type HealthTone = "healthy" | "warning" | "critical" | "unknown";
-
-function healthTone(device: DeviceListView): { tone: HealthTone; label: string } {
+function healthTone(device: DeviceListView): { tone: DeviceHealthTone; label: string } {
+  const nowMs = Date.now();
+  const tone = deviceHealthTone(device, nowMs);
+  if (tone === "unknown") return { tone, label: "Never connected" };
   const notes: string[] = [];
-  if (!device.online) {
-    if (!device.lastSeenAt && !device.health) {
-      return { tone: "unknown", label: "Never connected" };
-    }
-    notes.push("Offline");
-  }
+  if (!device.online) notes.push("Offline");
   if (device.alerts.criticalCount > 0) notes.push(`${device.alerts.criticalCount} critical alert(s)`);
   if (device.alerts.warningCount > 0) notes.push(`${device.alerts.warningCount} warning alert(s)`);
   const sampleTs = device.health ? Date.parse(device.health.ts) : NaN;
-  const stale = !Number.isFinite(sampleTs) || Date.now() - sampleTs > HEALTH_STALE_MS;
+  const stale = !Number.isFinite(sampleTs) || nowMs - sampleTs > DEVICE_HEALTH_STALE_MS;
   if (device.online && stale) notes.push(device.health ? "Health sample is stale" : "Waiting for health data");
   const detail = device.alerts.titles.length > 0 ? ` — ${device.alerts.titles.join(" · ")}` : "";
   if (!device.online && device.lastSeenAt) notes.unshift(`Last seen ${formatRelativeTime(device.lastSeenAt)}`);
-
-  if (device.online && device.alerts.criticalCount > 0) {
-    return { tone: "critical", label: notes.join(" · ") + detail };
-  }
-  if (!device.online) {
-    return { tone: "critical", label: notes.join(" · ") + detail };
-  }
-  if (device.alerts.warningCount > 0 || stale) {
-    return { tone: "warning", label: notes.join(" · ") + detail };
-  }
-  return { tone: "healthy", label: "Healthy — online, no open alerts" };
+  if (tone === "healthy") return { tone, label: "Healthy — online, no open alerts" };
+  return { tone, label: notes.join(" · ") + detail };
 }
 
-const TONE_STYLES: Record<HealthTone, { bubble: string; ring: string }> = {
+const TONE_STYLES: Record<DeviceHealthTone, { bubble: string; ring: string }> = {
   healthy: { bubble: "bg-emerald-400", ring: "ring-emerald-400/25" },
   warning: { bubble: "bg-amber-400", ring: "ring-amber-400/25" },
   critical: { bubble: "bg-red-500", ring: "ring-red-500/25" },
   unknown: { bubble: "bg-mist-600", ring: "ring-mist-600/25" },
 };
+
+function SortIcon({ active, dir }: { active: boolean; dir: DeviceSortDir }) {
+  if (!active) return <ArrowUpDown className="h-3 w-3 opacity-40" aria-hidden="true" />;
+  return dir === "asc" ? (
+    <ArrowUp className="h-3 w-3 text-brand-300" aria-hidden="true" />
+  ) : (
+    <ArrowDown className="h-3 w-3 text-brand-300" aria-hidden="true" />
+  );
+}
 
 function formatPercent(value: number): string {
   return `${Math.round(value)}%`;
@@ -97,7 +111,7 @@ function HealthSnapshot({ device }: { device: DeviceListView }) {
     return <span className="text-[11px] text-mist-500">No snapshot yet</span>;
   }
   const disk = worstDisk(device);
-  const stale = Date.now() - Date.parse(device.health.ts) > HEALTH_STALE_MS;
+  const stale = Date.now() - Date.parse(device.health.ts) > DEVICE_HEALTH_STALE_MS;
   const diskLow = disk && (disk.freePercent < 10 || disk.freeBytes < 5 * 1024 ** 3);
   return (
     <span
@@ -126,11 +140,22 @@ function HealthSnapshot({ device }: { device: DeviceListView }) {
 
 function DevicesPage() {
   const initial = Route.useLoaderData();
+  const routeSearch = Route.useSearch();
+  const navigate = useNavigate();
+  const query = deviceFleetQueryFromSearch(routeSearch);
+  const {
+    q: queryText,
+    site: siteFilter,
+    group: groupFilter,
+    status: statusFilter,
+    sort: sortKey,
+    dir: sortDir,
+  } = query;
   const [devices, setDevices] = useState(initial.devices);
   const [sites, setSites] = useState(initial.sites);
   const [groups, setGroups] = useState<DeviceGroupView[]>(initial.groups);
-  const [siteFilter, setSiteFilter] = useState("all");
-  const [groupFilter, setGroupFilter] = useState("all");
+  const [searchText, setSearchText] = useState(queryText);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [tokens, setTokens] = useState<EnrollmentTokenView[]>(initial.enrollmentTokens);
   const [fetchedAt, setFetchedAt] = useState(initial.fetchedAt);
   const [refreshing, setRefreshing] = useState(false);
@@ -156,6 +181,32 @@ function DevicesPage() {
       if (copyTimer.current) window.clearTimeout(copyTimer.current);
     };
   }, [initial.agentOrigin]);
+
+  useEffect(() => {
+    setSearchText((current) => (current === queryText ? current : queryText));
+  }, [queryText]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   async function refresh(showSpinner = false) {
     if (showSpinner) setRefreshing(true);
@@ -255,21 +306,47 @@ function DevicesPage() {
     ? `powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm '${origin}/install.ps1'))) -Server '${origin}' -Token '${token.token}'"`
     : "";
 
-  const onlineCount = devices.filter((device) => device.online).length;
-  const selectedGroup = groups.find((group) => group.id === groupFilter) ?? null;
-  const filteredDevices = useMemo(() => {
-    const groupMembers = selectedGroup ? new Set(selectedGroup.memberIds) : null;
-    return devices.filter((device) => {
-      if (siteFilter === "unassigned") {
-        if (device.siteId) return false;
-      } else if (siteFilter !== "all" && device.siteId !== siteFilter) {
-        return false;
-      }
-      if (groupMembers && !groupMembers.has(device.id)) return false;
-      return true;
+  function applyFleetQuery(patch: Partial<DeviceFleetQuery>) {
+    const next = { ...query, q: searchText, ...patch };
+    setSearchText(next.q);
+    void navigate({
+      to: "/devices",
+      search: deviceFleetSearchFromQuery(next),
+      replace: true,
     });
-  }, [devices, groupFilter, selectedGroup, siteFilter]);
-  const filtersActive = siteFilter !== "all" || groupFilter !== "all";
+  }
+
+  function clearFilters() {
+    applyFleetQuery({ q: "", site: "all", group: "all", status: "all" });
+  }
+
+  function toggleSort(key: DeviceSortKey) {
+    if (sortKey === key) {
+      applyFleetQuery({ dir: sortDir === "asc" ? "desc" : "asc" });
+    } else {
+      applyFleetQuery({ sort: key, dir: "asc" });
+    }
+  }
+
+  function ariaSort(key: DeviceSortKey): "ascending" | "descending" | "none" {
+    if (sortKey !== key) return "none";
+    return sortDir === "asc" ? "ascending" : "descending";
+  }
+
+  const onlineCount = devices.filter((device) => device.online).length;
+  const filteredDevices = useMemo(() => {
+    const groupMemberIds =
+      groupFilter === "all"
+        ? null
+        : new Set(groups.find((group) => group.id === groupFilter)?.memberIds ?? []);
+    return applyDeviceFleetQuery(
+      devices,
+      { q: searchText, site: siteFilter, group: groupFilter, status: statusFilter, sort: sortKey, dir: sortDir },
+      { nowMs: Date.now(), groupMemberIds },
+    );
+  }, [devices, groups, searchText, siteFilter, groupFilter, statusFilter, sortKey, sortDir]);
+  const filtersActive =
+    searchText.trim() !== "" || siteFilter !== "all" || groupFilter !== "all" || statusFilter !== "all";
   const predefinedGroupOptions = groups.filter((group) => group.predefined);
   const customGroupOptions = groups.filter((group) => !group.predefined);
 
@@ -557,15 +634,72 @@ function DevicesPage() {
                 Showing {filteredDevices.length} of {devices.length}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2 border-b border-line bg-sunken px-5 py-2.5">
-              <label htmlFor="device-site-filter" className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+            <div className="flex flex-wrap items-center gap-2 border-b border-line bg-sunken px-4 py-2.5">
+              <div className="relative min-w-[220px] flex-1 sm:max-w-[340px]">
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-mist-500"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  id="device-fleet-search"
+                  aria-label="Search devices"
+                  className="input py-1.5 pl-8 pr-8 text-xs"
+                  value={searchText}
+                  maxLength={120}
+                  onChange={(event) => applyFleetQuery({ q: event.target.value })}
+                  onBlur={() => {
+                    const trimmed = searchText.trim();
+                    if (trimmed !== searchText) applyFleetQuery({ q: trimmed });
+                  }}
+                  placeholder="Search name, hostname, IP, site, OS..."
+                  data-testid="device-fleet-search"
+                />
+                {searchText.length > 0 ? (
+                  <button
+                    type="button"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-mist-500 hover:text-mist-100"
+                    onClick={() => applyFleetQuery({ q: "" })}
+                    aria-label="Clear device search"
+                    title="Clear search"
+                    data-testid="device-search-clear"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <kbd
+                    className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-line px-1.5 font-mono text-[10px] text-mist-500"
+                    title="Press / to search devices"
+                  >
+                    /
+                  </kbd>
+                )}
+              </div>
+              <label htmlFor="device-status-filter" className="ml-1 text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                Status
+              </label>
+              <select
+                id="device-status-filter"
+                className="input w-auto py-1.5 text-xs"
+                value={statusFilter}
+                onChange={(event) => applyFleetQuery({ status: event.target.value as DeviceFleetQuery["status"] })}
+                data-testid="device-status-filter"
+              >
+                {DEVICE_STATUS_FILTERS.map((status) => (
+                  <option key={status} value={status}>
+                    {DEVICE_STATUS_FILTER_LABELS[status]}
+                  </option>
+                ))}
+              </select>
+              <label htmlFor="device-site-filter" className="ml-1 text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
                 Site
               </label>
               <select
                 id="device-site-filter"
                 className="input w-auto py-1.5 text-xs"
                 value={siteFilter}
-                onChange={(event) => setSiteFilter(event.target.value)}
+                onChange={(event) => applyFleetQuery({ site: event.target.value })}
+                data-testid="device-site-filter"
               >
                 <option value="all">All sites</option>
                 <option value="unassigned">Unassigned</option>
@@ -582,7 +716,8 @@ function DevicesPage() {
                 id="device-group-filter"
                 className="input w-auto py-1.5 text-xs"
                 value={groupFilter}
-                onChange={(event) => setGroupFilter(event.target.value)}
+                onChange={(event) => applyFleetQuery({ group: event.target.value })}
+                data-testid="device-group-filter"
               >
                 <option value="all">All groups</option>
                 <optgroup label="Predefined OS groups">
@@ -606,10 +741,8 @@ function DevicesPage() {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => {
-                    setSiteFilter("all");
-                    setGroupFilter("all");
-                  }}
+                  onClick={clearFilters}
+                  data-testid="device-filters-clear"
                 >
                   Clear filters
                 </button>
@@ -618,28 +751,59 @@ function DevicesPage() {
             {filteredDevices.length === 0 ? (
               <div className="px-6 py-12 text-center">
                 <p className="text-sm font-medium text-mist-300">No devices match these filters</p>
-                <p className="mt-1 text-xs text-mist-500">Try another site or group, or clear the filters.</p>
+                <p className="mt-1 text-xs text-mist-500">
+                  Try another search, status, site, or group, or clear the filters.
+                </p>
                 <button
                   type="button"
                   className="btn btn-sm mt-4"
-                  onClick={() => {
-                    setSiteFilter("all");
-                    setGroupFilter("all");
-                  }}
+                  onClick={clearFilters}
+                  data-testid="device-empty-clear"
                 >
                   Clear filters
                 </button>
               </div>
             ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1180px] border-collapse text-left">
+              <table className="w-full min-w-[1080px] border-collapse text-left">
                 <thead>
                   <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
-                    <th className="w-10 px-4 py-2.5 font-bold">
-                      <span className="sr-only">Status</span>
+                    <th className="w-24 px-3 py-2.5 font-bold" aria-sort={ariaSort("status")}>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 uppercase tracking-[0.12em] text-inherit hover:text-mist-200"
+                        onClick={() => toggleSort("status")}
+                        title="Sort by status (offline and critical first)"
+                        data-testid="device-sort-status"
+                      >
+                        Status
+                        <SortIcon active={sortKey === "status"} dir={sortDir} />
+                      </button>
                     </th>
-                    <th className="px-2 py-2.5 font-bold">Computer</th>
-                    <th className="px-3 py-2.5 font-bold">Site</th>
+                    <th className="px-2 py-2.5 font-bold" aria-sort={ariaSort("name")}>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 uppercase tracking-[0.12em] text-inherit hover:text-mist-200"
+                        onClick={() => toggleSort("name")}
+                        title="Sort by computer name"
+                        data-testid="device-sort-name"
+                      >
+                        Computer
+                        <SortIcon active={sortKey === "name"} dir={sortDir} />
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5 font-bold" aria-sort={ariaSort("site")}>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 uppercase tracking-[0.12em] text-inherit hover:text-mist-200"
+                        onClick={() => toggleSort("site")}
+                        title="Sort by site (unassigned last)"
+                        data-testid="device-sort-site"
+                      >
+                        Site
+                        <SortIcon active={sortKey === "site"} dir={sortDir} />
+                      </button>
+                    </th>
                     <th className="px-3 py-2.5 font-bold">LAN IP</th>
                     <th className="px-3 py-2.5 font-bold">CPU / disk / memory</th>
                     <th className="px-5 py-2.5 text-right font-bold">Actions</th>
@@ -651,7 +815,7 @@ function DevicesPage() {
                     const styles = TONE_STYLES[status.tone];
                     return (
                       <tr key={device.id} className="table-row-hover border-t border-line">
-                        <td className="px-4 py-2.5">
+                        <td className="px-3 py-2.5">
                           <span
                             className={`relative inline-flex h-5 w-5 items-center justify-center rounded-full ring-4 ${styles.ring}`}
                             suppressHydrationWarning
