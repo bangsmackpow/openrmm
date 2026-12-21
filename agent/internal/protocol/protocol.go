@@ -56,6 +56,7 @@ type SoftwareApp struct {
 	InstallerType    string `json:"installerType"`
 	InstallArgs      string `json:"installArgs"`
 	DetectionPattern string `json:"detectionPattern,omitempty"`
+	DetectionNameContains string `json:"detectionNameContains,omitempty"`
 	Executable       string `json:"executable,omitempty"`
 	SignerContains   string `json:"signerContains,omitempty"`
 	SHA256           string `json:"sha256,omitempty"`

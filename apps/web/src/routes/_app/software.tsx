@@ -8,6 +8,7 @@ import {
   Flame,
   Globe,
   LoaderCircle,
+  Package,
   Pencil,
   Plus,
   RefreshCw,
@@ -15,11 +16,17 @@ import {
   SquareTerminal,
   Trash2,
   TriangleAlert,
+  Upload,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppAccess } from "#/lib/access-client";
 import { friendlyError, formatDateTime, formatRelativeTime } from "#/lib/format";
+import {
+  detectInstallerSlices,
+  suggestPackageDefaults,
+  type InstallerDetection,
+} from "#/lib/installer-detect";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
   POLICY_TARGET_TYPE_LABELS,
@@ -33,6 +40,7 @@ import {
   refreshSoftwareCatalogFn,
   type SoftwareAppView,
   type SoftwareDeploymentView,
+  type SoftwarePackageView,
   type SoftwarePolicyView,
 } from "#/server/functions/software";
 import {
@@ -91,6 +99,32 @@ function statusBadgeClass(status: string): string {
   return "badge badge-muted";
 }
 
+const MAX_PACKAGE_UPLOAD_BYTES = 100 * 1024 * 1024;
+const PACKAGE_PREVIEW_SLICE_BYTES = 2 * 1024 * 1024;
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`;
+  return `${bytes} B`;
+}
+
+interface PackageFormState {
+  packageId: string | null;
+  packageName: string;
+  name: string;
+  version: string;
+  publisher: string;
+  description: string;
+  detectionName: string;
+  signerContains: string;
+  installArgs: string;
+  file: File | null;
+  detected: InstallerDetection | null;
+  detecting: boolean;
+  submitting: boolean;
+  error: string | null;
+}
+
 function versionLine(deployment: SoftwareDeploymentView): string {
   const installed = deployment.installedVersion;
   const target = deployment.targetVersion;
@@ -114,6 +148,13 @@ function AppIcon({ appId }: { appId: string }) {
     return (
       <span className="grid h-8 w-8 flex-none place-items-center rounded-lg border border-orange-400/25 bg-orange-400/10 text-orange-300">
         <Flame className="h-4 w-4" />
+      </span>
+    );
+  }
+  if (appId.startsWith("pkg_")) {
+    return (
+      <span className="grid h-8 w-8 flex-none place-items-center rounded-lg border border-brand-400/25 bg-brand-400/10 text-brand-300">
+        <Package className="h-4 w-4" />
       </span>
     );
   }
@@ -150,6 +191,8 @@ function SoftwarePage() {
   } | null>(null);
   const [policyBusy, setPolicyBusy] = useState<string | null>(null);
   const [policyNotice, setPolicyNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
+  const [packageForm, setPackageForm] = useState<PackageFormState | null>(null);
+  const [packageNotice, setPackageNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const scheduledRefresh = useRef<number | null>(null);
 
   const selectedDeviceId = search.device && data.devices.some((device) => device.id === search.device) ? search.device : null;
@@ -365,6 +408,176 @@ function SoftwarePage() {
     }
   }
 
+  function openNewPackage() {
+    setPackageNotice(null);
+    setPackageForm({
+      packageId: null,
+      packageName: "",
+      name: "",
+      version: "",
+      publisher: "",
+      description: "",
+      detectionName: "",
+      signerContains: "",
+      installArgs: "",
+      file: null,
+      detected: null,
+      detecting: false,
+      submitting: false,
+      error: null,
+    });
+  }
+
+  function openNewPackageVersion(pkg: SoftwarePackageView) {
+    setPackageNotice(null);
+    setPackageForm({
+      packageId: pkg.id,
+      packageName: pkg.name,
+      name: pkg.name,
+      version: "",
+      publisher: pkg.publisher ?? "",
+      description: pkg.description ?? "",
+      detectionName: pkg.detectionName,
+      signerContains: pkg.signerContains ?? "",
+      installArgs: "",
+      file: null,
+      detected: null,
+      detecting: false,
+      submitting: false,
+      error: null,
+    });
+  }
+
+  async function selectPackageFile(file: File | null) {
+    if (!file) {
+      setPackageForm((previous) =>
+        previous ? { ...previous, file: null, detected: null, detecting: false, error: null } : previous,
+      );
+      return;
+    }
+    if (file.size <= 0) {
+      setPackageForm((previous) =>
+        previous ? { ...previous, file: null, detected: null, error: "Choose a non-empty MSI or EXE installer." } : previous,
+      );
+      return;
+    }
+    if (file.size > MAX_PACKAGE_UPLOAD_BYTES) {
+      setPackageForm((previous) =>
+        previous
+          ? {
+              ...previous,
+              file: null,
+              detected: null,
+              error: `Installer exceeds the ${MAX_PACKAGE_UPLOAD_BYTES / (1024 * 1024)} MiB upload limit.`,
+            }
+          : previous,
+      );
+      return;
+    }
+    setPackageForm((previous) =>
+      previous ? { ...previous, file, detected: null, detecting: true, error: null } : previous,
+    );
+    try {
+      const headEnd = Math.min(file.size, PACKAGE_PREVIEW_SLICE_BYTES);
+      const slices = [new Uint8Array(await file.slice(0, headEnd).arrayBuffer())];
+      const tailStart = Math.max(headEnd, file.size - PACKAGE_PREVIEW_SLICE_BYTES);
+      if (tailStart < file.size) {
+        slices.push(new Uint8Array(await file.slice(tailStart).arrayBuffer()));
+      }
+      const detection = detectInstallerSlices(slices);
+      if (!detection) throw new Error("Unsupported file: choose a Windows MSI or EXE installer.");
+      setPackageForm((previous) => {
+        if (!previous) return previous;
+        const defaults = suggestPackageDefaults(file.name);
+        const next: PackageFormState = {
+          ...previous,
+          file,
+          detected: detection,
+          detecting: false,
+          error: null,
+        };
+        if (!previous.packageId) {
+          if (!previous.name.trim()) next.name = defaults.name;
+          if (!previous.detectionName.trim()) next.detectionName = defaults.detectionName;
+          if (!previous.version.trim()) next.version = defaults.version;
+        }
+        if (detection.installerType === "exe" && !previous.installArgs.trim()) {
+          next.installArgs = detection.defaultInstallArgs;
+        }
+        return next;
+      });
+    } catch (cause) {
+      setPackageForm((previous) =>
+        previous
+          ? { ...previous, file: null, detected: null, detecting: false, error: friendlyError(cause) }
+          : previous,
+      );
+    }
+  }
+
+  async function submitPackage() {
+    if (!packageForm || packageForm.submitting) return;
+    const fail = (message: string) =>
+      setPackageForm((previous) => (previous ? { ...previous, submitting: false, error: message } : previous));
+    if (!packageForm.file) return fail("Choose an MSI or EXE installer file.");
+    if (packageForm.detecting) return fail("Wait for installer detection to finish.");
+    if (!packageForm.detected) return fail("Choose a supported Windows MSI or EXE installer.");
+    if (!packageForm.packageId) {
+      if (packageForm.name.trim().length < 2) return fail("Package name must be at least 2 characters.");
+      if (packageForm.publisher.trim().length > 120) return fail("Publisher must be at most 120 characters.");
+      if (packageForm.description.trim().length > 500) return fail("Description must be at most 500 characters.");
+    }
+    if (packageForm.version.trim().length < 1) return fail("Enter the package version.");
+    if (!/^[0-9A-Za-z][0-9A-Za-z._+-]{0,59}$/.test(packageForm.version.trim())) {
+      return fail("Version must start with a letter or number and use only letters, numbers, dots, underscores, plus, or hyphens.");
+    }
+    if (packageForm.detectionName.trim().length < 2) {
+      return fail("Enter a detection name of at least 2 characters that matches the installed app's registry DisplayName.");
+    }
+    if (packageForm.signerContains.trim().length > 200) return fail("Signer filter must be at most 200 characters.");
+    if (packageForm.installArgs.length > 500) return fail("Install arguments must be at most 500 characters.");
+
+    setPackageForm((previous) => (previous ? { ...previous, submitting: true, error: null } : previous));
+    const params = new URLSearchParams();
+    params.set("version", packageForm.version.trim());
+    params.set("fileName", packageForm.file.name);
+    params.set("installArgs", packageForm.installArgs);
+    if (packageForm.packageId) {
+      params.set("packageId", packageForm.packageId);
+    } else {
+      params.set("name", packageForm.name.trim());
+      params.set("publisher", packageForm.publisher.trim());
+      params.set("description", packageForm.description.trim());
+      params.set("detectionName", packageForm.detectionName.trim());
+      params.set("signerContains", packageForm.signerContains.trim());
+    }
+    try {
+      const response = await fetch(`/api/software/packages/upload?${params.toString()}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: packageForm.file,
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { error?: string; packageName?: string; version?: string; detection?: InstallerDetection }
+        | null;
+      if (!response.ok) throw new Error(payload?.error || `Upload failed with HTTP ${response.status}.`);
+      const page = await getSoftwarePageFn();
+      setData(page);
+      const packageLabel = packageForm.packageId ? packageForm.packageName : packageForm.name.trim();
+      setPackageNotice({
+        tone: "ok",
+        text: packageForm.packageId
+          ? `Uploaded ${packageLabel} v${packageForm.version.trim()} (${payload?.detection?.framework ?? packageForm.detected.framework}). Existing policies using this package will stage the new version according to their rollout delays.`
+          : `Uploaded ${packageLabel} v${packageForm.version.trim()} (${payload?.detection?.framework ?? packageForm.detected.framework}). Deploy it from the applications table or target it with a software policy.`,
+      });
+      setPackageForm(null);
+    } catch (cause) {
+      setPackageForm((previous) =>
+        previous ? { ...previous, submitting: false, error: friendlyError(cause) } : previous,
+      );
+    }
+  }
+
   const policyPreviewCount = useMemo(() => {
     if (!policyForm || policyForm.targetType === "all") return data.devices.length;
     if (!policyForm.targetId) return 0;
@@ -500,6 +713,14 @@ function SoftwarePage() {
             deployErrors={deployErrors}
             onDeploy={handleCatalogDeploy}
           />
+          <CustomSoftwarePackagesPanel
+            packages={data.customPackages}
+            canAdmin={data.canAdmin}
+            notice={packageNotice}
+            onDismissNotice={() => setPackageNotice(null)}
+            onAddPackage={openNewPackage}
+            onNewVersion={openNewPackageVersion}
+          />
           <SoftwarePoliciesPanel
             policies={data.policies}
             canAdmin={data.canAdmin}
@@ -518,8 +739,321 @@ function SoftwarePage() {
         The catalog refreshes from vendor release feeds automatically every six hours. Vendors can publish a new release
         at any time; click <strong className="font-semibold text-mist-300">Refresh versions</strong> to check now.
         Installation and updates run only on endpoints where the app is deployed here. Installed counts cover the managed
-        catalog; full endpoint software inventory is not collected yet.
+        catalog and custom packages; full endpoint software inventory is available on each device page.
       </p>
+
+      {packageForm && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Custom software package"
+        >
+          <div
+            className="panel max-h-[92vh] w-full max-w-xl overflow-y-auto p-5"
+            data-testid="software-package-dialog"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-brand-300">Custom package</p>
+                <h2 className="mt-1 text-base font-semibold text-mist-100">
+                  {packageForm.packageId ? `Upload new version · ${packageForm.packageName}` : "Upload MSI or EXE package"}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-mist-500">
+                  The installer is stored in R2, SHA-256 verified, and published as the next catalog version for this
+                  package. Only signed-in workspace Owners/Admins can upload packages.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="rounded p-1 text-mist-500 hover:text-mist-100"
+                onClick={() => setPackageForm(null)}
+                disabled={packageForm.submitting}
+                aria-label="Close package dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label htmlFor="software-package-file" className="label">
+                  Installer file (MSI or EXE, max 100 MiB)
+                </label>
+                <div className="rounded-lg border border-dashed border-line-strong bg-sunken p-3">
+                  <input
+                    id="software-package-file"
+                    type="file"
+                    accept=".msi,.exe,application/x-msi,application/x-msdownload,application/octet-stream"
+                    className="block w-full text-xs text-mist-300 file:mr-3 file:rounded-md file:border file:border-line-strong file:bg-surface-subtle file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-mist-100"
+                    onChange={(event) => void selectPackageFile(event.target.files?.[0] ?? null)}
+                    disabled={packageForm.submitting || packageForm.detecting}
+                    data-testid="software-package-file"
+                  />
+                  {packageForm.file && (
+                    <p className="mt-2 text-[11px] text-mist-500">
+                      Selected <span className="font-medium text-mist-300">{packageForm.file.name}</span> ·{" "}
+                      {formatFileSize(packageForm.file.size)}
+                    </p>
+                  )}
+                  {packageForm.detecting && (
+                    <p className="mt-2 flex items-center gap-1.5 text-[11px] text-mist-400">
+                      <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> Detecting installer and silent switches…
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {packageForm.detected && (
+                <div
+                  data-testid="software-package-detected"
+                  className="rounded-lg border border-brand-400/25 bg-brand-400/[0.06] px-3.5 py-3 text-xs leading-relaxed text-mist-300"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="badge badge-run">
+                      {packageForm.detected.installerType === "msi" ? "MSI" : "EXE"}
+                    </span>
+                    <span className="font-semibold text-mist-100">{packageForm.detected.framework}</span>
+                    <span className="badge badge-muted">{packageForm.detected.confidence} confidence</span>
+                  </div>
+                  <p className="mt-1.5">{packageForm.detected.note}</p>
+                  {packageForm.detected.suggestedSwitches && (
+                    <p className="mt-1.5 text-[11px] text-mist-400">
+                      Suggested switches:{" "}
+                      <code className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-mist-200">
+                        {packageForm.detected.suggestedSwitches}
+                      </code>
+                    </p>
+                  )}
+                  <p className="mt-1 break-all font-mono text-[10.5px] text-mist-500">
+                    {packageForm.detected.installerType === "msi"
+                      ? `msiexec /i "${packageForm.file?.name ?? "installer.msi"}" /qn /norestart${packageForm.installArgs.trim() ? ` ${packageForm.installArgs.trim()}` : ""}`
+                      : `"${packageForm.file?.name ?? "installer.exe"}"${packageForm.installArgs.trim() ? ` ${packageForm.installArgs.trim()}` : " (enter silent switches)"}`}
+                  </p>
+                </div>
+              )}
+
+              {!packageForm.packageId && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="software-package-name" className="label">
+                      Package name
+                    </label>
+                    <input
+                      id="software-package-name"
+                      className="input"
+                      value={packageForm.name}
+                      maxLength={80}
+                      onChange={(event) =>
+                        setPackageForm((previous) =>
+                          previous ? { ...previous, name: event.target.value, error: null } : previous,
+                        )
+                      }
+                      placeholder="e.g. 7-Zip"
+                      data-testid="software-package-name"
+                      disabled={packageForm.submitting}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="software-package-version" className="label">
+                      Version
+                    </label>
+                    <input
+                      id="software-package-version"
+                      className="input"
+                      value={packageForm.version}
+                      maxLength={60}
+                      onChange={(event) =>
+                        setPackageForm((previous) =>
+                          previous ? { ...previous, version: event.target.value, error: null } : previous,
+                        )
+                      }
+                      placeholder="e.g. 24.09"
+                      data-testid="software-package-version"
+                      disabled={packageForm.submitting}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {packageForm.packageId && (
+                <div>
+                  <label htmlFor="software-package-version" className="label">
+                    New version
+                  </label>
+                  <input
+                    id="software-package-version"
+                    className="input"
+                    value={packageForm.version}
+                    maxLength={60}
+                    onChange={(event) =>
+                      setPackageForm((previous) =>
+                        previous ? { ...previous, version: event.target.value, error: null } : previous,
+                      )
+                    }
+                    placeholder="Must be greater than the current latest version"
+                    data-testid="software-package-version"
+                    disabled={packageForm.submitting}
+                  />
+                </div>
+              )}
+
+              {!packageForm.packageId && (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="software-package-publisher" className="label">
+                        Publisher (optional)
+                      </label>
+                      <input
+                        id="software-package-publisher"
+                        className="input"
+                        value={packageForm.publisher}
+                        maxLength={120}
+                        onChange={(event) =>
+                          setPackageForm((previous) =>
+                            previous ? { ...previous, publisher: event.target.value, error: null } : previous,
+                          )
+                        }
+                        placeholder="e.g. Igor Pavlov"
+                        data-testid="software-package-publisher"
+                        disabled={packageForm.submitting}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="software-package-detection" className="label">
+                        Detection name contains
+                      </label>
+                      <input
+                        id="software-package-detection"
+                        className="input"
+                        value={packageForm.detectionName}
+                        maxLength={200}
+                        onChange={(event) =>
+                          setPackageForm((previous) =>
+                            previous ? { ...previous, detectionName: event.target.value, error: null } : previous,
+                          )
+                        }
+                        placeholder="Registry DisplayName text, e.g. 7-Zip"
+                        data-testid="software-package-detection"
+                        disabled={packageForm.submitting}
+                      />
+                    </div>
+                  </div>
+                  <p className="-mt-1 text-[11px] leading-relaxed text-mist-500">
+                    Matched case-insensitively against the installed application's uninstall-registry DisplayName to
+                    detect/verify the installed version.
+                  </p>
+                  <div>
+                    <label htmlFor="software-package-description" className="label">
+                      Description (optional)
+                    </label>
+                    <input
+                      id="software-package-description"
+                      className="input"
+                      value={packageForm.description}
+                      maxLength={500}
+                      onChange={(event) =>
+                        setPackageForm((previous) =>
+                          previous ? { ...previous, description: event.target.value, error: null } : previous,
+                        )
+                      }
+                      placeholder="What this package is used for"
+                      data-testid="software-package-description"
+                      disabled={packageForm.submitting}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="software-package-signer" className="label">
+                      Required Authenticode signer (optional)
+                    </label>
+                    <input
+                      id="software-package-signer"
+                      className="input"
+                      value={packageForm.signerContains}
+                      maxLength={200}
+                      onChange={(event) =>
+                        setPackageForm((previous) =>
+                          previous ? { ...previous, signerContains: event.target.value, error: null } : previous,
+                        )
+                      }
+                      placeholder="e.g. Google LLC"
+                      data-testid="software-package-signer"
+                      disabled={packageForm.submitting}
+                    />
+                    <p className="mt-1 text-[11px] leading-relaxed text-mist-500">
+                      When set, the agent rejects installers without a valid Authenticode signature whose subject contains
+                      this text.
+                    </p>
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label htmlFor="software-package-install-args" className="label">
+                  {packageForm.detected?.installerType === "msi"
+                    ? "Extra MSI arguments (optional)"
+                    : "Silent install arguments"}
+                </label>
+                <input
+                  id="software-package-install-args"
+                  className="input font-mono text-xs"
+                  value={packageForm.installArgs}
+                  maxLength={500}
+                  onChange={(event) =>
+                    setPackageForm((previous) =>
+                      previous ? { ...previous, installArgs: event.target.value, error: null } : previous,
+                    )
+                  }
+                  placeholder={
+                    packageForm.detected?.installerType === "msi"
+                      ? "Agent adds /qn /norestart automatically; add extra properties if needed"
+                      : "e.g. /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"
+                  }
+                  data-testid="software-package-install-args"
+                  disabled={packageForm.submitting}
+                />
+                <p className="mt-1 text-[11px] leading-relaxed text-mist-500">
+                  {packageForm.detected?.installerType === "msi"
+                    ? "MSI packages always run as msiexec /i <file> /qn /norestart plus any extra arguments entered here."
+                    : "EXE packages run with exactly these arguments. The suggested switches are pre-filled from installer detection and remain editable."}
+                </p>
+              </div>
+
+              {packageForm.error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200"
+                >
+                  <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                  <span>{packageForm.error}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setPackageForm(null)}
+                  disabled={packageForm.submitting}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void submitPackage()}
+                  disabled={packageForm.submitting || packageForm.detecting || !packageForm.file}
+                  data-testid="software-package-submit"
+                >
+                  {packageForm.submitting ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                  {packageForm.packageId ? "Upload version" : "Upload package"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {policyForm && (
         <div
@@ -758,6 +1292,171 @@ function SoftwarePage() {
         </div>
       )}
     </div>
+  );
+}
+
+function CustomSoftwarePackagesPanel({
+  packages,
+  canAdmin,
+  notice,
+  onDismissNotice,
+  onAddPackage,
+  onNewVersion,
+}: {
+  packages: SoftwarePackageView[];
+  canAdmin: boolean;
+  notice: { tone: "ok" | "error"; text: string } | null;
+  onDismissNotice: () => void;
+  onAddPackage: () => void;
+  onNewVersion: (pkg: SoftwarePackageView) => void;
+}) {
+  return (
+    <section className="panel overflow-hidden" data-testid="software-custom-packages">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+        <div>
+          <h2 className="text-sm font-semibold text-mist-100">Custom packages</h2>
+          <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-mist-500">
+            Upload tenant-managed MSI or EXE installers, detect silent switches automatically, then deploy them to
+            devices or target them with software policies, rollout rings, and inventory-based updates.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-mist-500">
+            {packages.length} package{packages.length === 1 ? "" : "s"}
+          </span>
+          {canAdmin && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={onAddPackage}
+              data-testid="software-package-new"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add package
+            </button>
+          )}
+        </div>
+      </div>
+      {notice && (
+        <div
+          role="status"
+          data-testid="software-package-notice"
+          className={`flex items-start justify-between gap-3 border-b px-5 py-2.5 text-xs ${
+            notice.tone === "error"
+              ? "border-red-400/20 bg-red-400/10 text-red-200"
+              : "border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100"
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={onDismissNotice} className="opacity-70 hover:opacity-100" aria-label="Dismiss package notice">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+      {packages.length === 0 ? (
+        <div className="px-5 py-7 text-center">
+          <p className="text-sm font-medium text-mist-300">No custom packages yet</p>
+          <p className="mx-auto mt-1 max-w-lg text-xs leading-relaxed text-mist-500">
+            Add an MSI or EXE installer to manage applications beyond the built-in catalog. The upload wizard detects
+            the installer type and suggests silent switches.
+          </p>
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[880px] border-collapse text-left">
+            <thead>
+              <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
+                <th className="px-5 py-2.5 font-bold">Package</th>
+                <th className="px-3 py-2.5 font-bold">Latest</th>
+                <th className="px-3 py-2.5 font-bold">Installer</th>
+                <th className="px-3 py-2.5 font-bold">Detection</th>
+                <th className="px-3 py-2.5 text-right font-bold">Deployed</th>
+                {canAdmin && <th className="px-5 py-2.5 text-right font-bold">Actions</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {packages.map((pkg) => {
+                const latest = pkg.versions.find((version) => version.isLatest) ?? pkg.versions[0] ?? null;
+                return (
+                  <tr key={pkg.id} className="table-row-hover border-t border-line align-top" data-package-id={pkg.id}>
+                    <td className="px-5 py-3">
+                      <div className="flex items-start gap-3">
+                        <span className="grid h-8 w-8 flex-none place-items-center rounded-lg border border-brand-400/25 bg-brand-400/10 text-brand-300">
+                          <Package className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-mist-100">{pkg.name}</p>
+                          <p className="mt-0.5 text-[11px] text-mist-500">
+                            {[pkg.publisher, pkg.description].filter(Boolean).join(" · ") || "Tenant-managed package"}
+                          </p>
+                          {pkg.versions.length > 0 && (
+                            <details className="mt-1 text-[10.5px] text-mist-500">
+                              <summary className="cursor-pointer select-none hover:text-mist-300">
+                                {pkg.versions.length} version{pkg.versions.length === 1 ? "" : "s"}
+                              </summary>
+                              <ul className="mt-1 space-y-0.5 font-mono">
+                                {pkg.versions.map((version) => (
+                                  <li key={version.id}>
+                                    v{version.version} · {version.installerType.toUpperCase()} ·{" "}
+                                    {version.detectedFramework ?? "detected"} · {formatFileSize(version.sizeBytes)}
+                                  </li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 font-mono text-xs text-mist-300">
+                      {pkg.latestVersion ? `v${pkg.latestVersion}` : "—"}
+                      {latest && (
+                        <p className="mt-0.5 max-w-[160px] truncate text-[10px] text-mist-500" title={latest.fileName}>
+                          {latest.fileName}
+                        </p>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 text-xs text-mist-300">
+                      {latest ? (
+                        <>
+                          <span className="badge badge-muted">{latest.installerType.toUpperCase()}</span>
+                          <p className="mt-1 max-w-[210px] truncate font-mono text-[10px] text-mist-500" title={latest.installArgs}>
+                            {latest.installArgs || (latest.installerType === "msi" ? "/qn /norestart" : "no arguments")}
+                          </p>
+                          {latest.detectedFramework && (
+                            <p className="mt-0.5 text-[10.5px] text-mist-500">{latest.detectedFramework}</p>
+                          )}
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="px-3 py-3 text-xs text-mist-300">
+                      <p className="max-w-[180px] break-words">{pkg.detectionName}</p>
+                      {pkg.signerContains && (
+                        <p className="mt-0.5 text-[10px] text-mist-500">Signer: {pkg.signerContains}</p>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs text-mist-200">
+                      {pkg.deployedDeviceCount}
+                    </td>
+                    {canAdmin && (
+                      <td className="whitespace-nowrap px-5 py-3 text-right">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onNewVersion(pkg)}
+                        >
+                          <Upload className="h-3.5 w-3.5" /> New version
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 

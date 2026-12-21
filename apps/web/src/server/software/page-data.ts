@@ -2,7 +2,12 @@ import { env } from "cloudflare:workers";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
 import { loadTenantGroups } from "#/server/groups";
-import { SOFTWARE_CATALOG, getSoftwareDefinition } from "#/server/software/catalog";
+import { SOFTWARE_CATALOG } from "#/server/software/catalog";
+import {
+  customPackageToDefinition,
+  loadCustomPackageRows,
+  loadCustomPackageVersionRows,
+} from "#/server/software/custom";
 import { loadSoftwarePolicyRows } from "#/server/software/policies";
 import {
   describePolicyTarget,
@@ -58,11 +63,38 @@ export interface SoftwareAppView {
   description: string;
   installerType: string;
   autoInstall: boolean;
+  isCustom: boolean;
   latestVersion: string | null;
   downloadUrl: string | null;
   sha256: string | null;
   releaseUpdatedAt: string | null;
   deployments: SoftwareDeploymentView[];
+}
+
+export interface SoftwarePackageVersionView {
+  id: string;
+  version: string;
+  installerType: string;
+  installArgs: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  detectedFramework: string | null;
+  suggestedArgs: string | null;
+  createdAt: string;
+  isLatest: boolean;
+}
+
+export interface SoftwarePackageView {
+  id: string;
+  name: string;
+  publisher: string | null;
+  description: string | null;
+  detectionName: string;
+  signerContains: string | null;
+  latestVersion: string | null;
+  deployedDeviceCount: number;
+  versions: SoftwarePackageVersionView[];
 }
 
 export interface SoftwarePolicyView {
@@ -82,6 +114,7 @@ export interface SoftwarePolicyView {
 
 export interface SoftwarePageData {
   apps: SoftwareAppView[];
+  customPackages: SoftwarePackageView[];
   devices: Array<{ id: string; name: string; online: boolean; siteId: string | null }>;
   sites: Array<{ id: string; name: string }>;
   groups: Array<{ id: string; name: string; kind: string; memberIds: string[] }>;
@@ -91,7 +124,16 @@ export interface SoftwarePageData {
 }
 
 export async function loadSoftwarePageData(tenantId: string, canAdmin: boolean): Promise<SoftwarePageData> {
-  const [groupsData, deploymentsResult, releasesResult, onlineIds, policyRows, siteRows] = await Promise.all([
+  const [
+    groupsData,
+    deploymentsResult,
+    releasesResult,
+    onlineIds,
+    policyRows,
+    siteRows,
+    packageRows,
+    packageVersionRows,
+  ] = await Promise.all([
     loadTenantGroups(tenantId),
     env.DB.prepare("SELECT * FROM device_software WHERE tenant_id = ?")
       .bind(tenantId)
@@ -102,6 +144,8 @@ export async function loadSoftwarePageData(tenantId: string, canAdmin: boolean):
     env.DB.prepare("SELECT id, name FROM sites WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
       .bind(tenantId)
       .all<{ id: string; name: string }>(),
+    loadCustomPackageRows(env, tenantId),
+    loadCustomPackageVersionRows(env, tenantId),
   ]);
 
   const devices = groupsData.devices.map((device) => ({
@@ -124,10 +168,23 @@ export async function loadSoftwarePageData(tenantId: string, canAdmin: boolean):
   const groupMemberIds = new Map(groups.map((group) => [group.id, group.memberIds]));
   const siteNames = new Map(sites.map((site) => [site.id, site.name]));
   const groupNames = new Map(groups.map((group) => [group.id, group.name]));
+  const customPackages = packageRows;
+  const versionsByPackage = new Map<string, typeof packageVersionRows>();
+  for (const row of packageVersionRows) {
+    const list = versionsByPackage.get(row.package_id) ?? [];
+    list.push(row);
+    versionsByPackage.set(row.package_id, list);
+  }
+  const definitionsById = new Map(
+    [
+      ...SOFTWARE_CATALOG,
+      ...customPackages.map((pkg) => customPackageToDefinition(pkg, versionsByPackage.get(pkg.id)?.[0] ?? null)),
+    ].map((definition) => [definition.id, definition]),
+  );
 
   const policies: SoftwarePolicyView[] = policyRows.map((row) => {
     const targetType = normalizePolicyTargetType(row.target_type) ?? "all";
-    const definition = getSoftwareDefinition(row.app_id);
+    const definition = definitionsById.get(row.app_id);
     return {
       id: row.id,
       name: row.name,
@@ -152,10 +209,9 @@ export async function loadSoftwarePageData(tenantId: string, canAdmin: boolean):
     };
   });
 
-  const apps: SoftwareAppView[] = SOFTWARE_CATALOG.map((definition) => {
-    const release = releases.get(definition.id) ?? null;
-    const appDeployments: SoftwareDeploymentView[] = deployments
-      .filter((row) => row.app_id === definition.id)
+  const appDeploymentsFor = (appId: string): SoftwareDeploymentView[] =>
+    deployments
+      .filter((row) => row.app_id === appId)
       .map((row) => ({
         deviceId: row.device_id,
         deviceName: deviceNames.get(row.device_id) ?? "Unknown device",
@@ -172,6 +228,8 @@ export async function loadSoftwarePageData(tenantId: string, canAdmin: boolean):
       }))
       .sort((left, right) => left.deviceName.localeCompare(right.deviceName));
 
+  const apps: SoftwareAppView[] = [...definitionsById.values()].map((definition) => {
+    const release = releases.get(definition.id) ?? null;
     return {
       id: definition.id,
       name: definition.name,
@@ -180,16 +238,45 @@ export async function loadSoftwarePageData(tenantId: string, canAdmin: boolean):
       description: definition.description,
       installerType: definition.installerType,
       autoInstall: Boolean(definition.autoInstall),
+      isCustom: Boolean(definition.custom),
       latestVersion: release?.version ?? null,
       downloadUrl: release?.download_url ?? null,
       sha256: release?.sha256 ?? null,
       releaseUpdatedAt: release?.updated_at ?? null,
-      deployments: appDeployments,
+      deployments: appDeploymentsFor(definition.id),
+    };
+  });
+
+  const customPackageViews: SoftwarePackageView[] = customPackages.map((pkg) => {
+    const versions = versionsByPackage.get(pkg.id) ?? [];
+    return {
+      id: pkg.id,
+      name: pkg.name,
+      publisher: pkg.publisher,
+      description: pkg.description,
+      detectionName: pkg.detection_name,
+      signerContains: pkg.signer_contains,
+      latestVersion: versions[0]?.version ?? releases.get(pkg.id)?.version ?? null,
+      deployedDeviceCount: deployments.filter((row) => row.app_id === pkg.id).length,
+      versions: versions.map((version, index) => ({
+        id: version.id,
+        version: version.version,
+        installerType: version.installer_type,
+        installArgs: version.install_args,
+        fileName: version.original_file_name,
+        sizeBytes: version.size_bytes,
+        sha256: version.sha256,
+        detectedFramework: version.detected_framework,
+        suggestedArgs: version.suggested_args,
+        createdAt: version.created_at,
+        isLatest: index === 0,
+      })),
     };
   });
 
   return {
     apps,
+    customPackages: customPackageViews,
     devices,
     sites,
     groups,

@@ -134,6 +134,13 @@
       "when": 1797703023945,
       "tag": "0018_deep_wallow",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1797825448365,
+      "tag": "0019_wise_riptide",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { compareVersions, SOFTWARE_CATALOG, type SoftwareDefinition } from "#/server/software/catalog";
+import { loadTenantSoftwareDefinitions } from "#/server/software/custom";
 
 interface InventoryRow {
   id: string;
@@ -99,9 +100,15 @@ export interface DeviceSoftwareInventoryData {
   operations: SoftwareUninstallOperationView[];
 }
 
-export function matchCatalogDefinition(item: { displayName: string }): SoftwareDefinition | null {
-  for (const definition of SOFTWARE_CATALOG) {
-    if (definition.installerType === "msi" && definition.detectionPattern) {
+export function matchCatalogDefinition(
+  item: { displayName: string },
+  definitions: readonly SoftwareDefinition[] = SOFTWARE_CATALOG,
+): SoftwareDefinition | null {
+  const lowerName = item.displayName.toLowerCase();
+  for (const definition of definitions) {
+    if (definition.detectionNameContains) {
+      if (lowerName.includes(definition.detectionNameContains.trim().toLowerCase())) return definition;
+    } else if (definition.installerType === "msi" && definition.detectionPattern) {
       try {
         if (new RegExp(definition.detectionPattern, "i").test(item.displayName)) return definition;
       } catch {
@@ -118,7 +125,7 @@ export async function loadDeviceSoftwareInventoryData(
   tenantId: string,
   deviceId: string,
 ): Promise<DeviceSoftwareInventoryData> {
-  const [itemRows, scanRow, operationRows, deploymentRows, releaseRows] = await Promise.all([
+  const [itemRows, scanRow, operationRows, deploymentRows, releaseRows, definitions] = await Promise.all([
     env.DB.prepare(
       `SELECT id, registry_scope, registry_key, display_name, display_version, publisher, install_date,
               estimated_size_kb, install_location, first_seen_at, last_seen_at
@@ -149,13 +156,14 @@ export async function loadDeviceSoftwareInventoryData(
       .bind(tenantId, deviceId)
       .all<{ app_id: string; source: string }>(),
     env.DB.prepare("SELECT app_id, version FROM software_releases").all<{ app_id: string; version: string }>(),
+    loadTenantSoftwareDefinitions(env, tenantId),
   ]);
 
   const sourceByApp = new Map((deploymentRows.results ?? []).map((row) => [row.app_id, row.source]));
   const latestByApp = new Map((releaseRows.results ?? []).map((row) => [row.app_id, row.version]));
 
   const items: DeviceSoftwareInventoryItemView[] = (itemRows.results ?? []).map((row) => {
-    const definition = matchCatalogDefinition({ displayName: row.display_name });
+    const definition = matchCatalogDefinition({ displayName: row.display_name }, definitions);
     const latestVersion = definition ? latestByApp.get(definition.id) ?? null : null;
     const updateAvailable = Boolean(
       definition &&

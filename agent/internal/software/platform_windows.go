@@ -39,7 +39,22 @@ func detectInstalledMSI(pattern string) (string, bool, error) {
 	if err != nil {
 		return "", false, fmt.Errorf("invalid detection pattern: %w", err)
 	}
+	return detectInstalledMatching(matcher.MatchString)
+}
 
+// detectInstalledContaining supports tenant custom packages whose detection
+// rule is a simple case-insensitive DisplayName substring.
+func detectInstalledContaining(needle string) (string, bool, error) {
+	normalized := strings.ToLower(strings.TrimSpace(needle))
+	if normalized == "" {
+		return "", false, errors.New("detection name is empty")
+	}
+	return detectInstalledMatching(func(displayName string) bool {
+		return strings.Contains(strings.ToLower(displayName), normalized)
+	})
+}
+
+func detectInstalledMatching(matches func(string) bool) (string, bool, error) {
 	roots := []string{
 		`SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`,
 		`SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall`,
@@ -73,7 +88,7 @@ func detectInstalledMSI(pattern string) (string, bool, error) {
 			}
 			displayName = strings.TrimSpace(displayName)
 			displayVersion = strings.TrimSpace(displayVersion)
-			if displayName == "" || displayVersion == "" || !matcher.MatchString(displayName) {
+			if displayName == "" || displayVersion == "" || !matches(displayName) {
 				continue
 			}
 			if !found || compareVersions(displayVersion, bestVersion) > 0 {
@@ -129,7 +144,7 @@ func verifyAuthenticode(filePath string, signerContains string) error {
 // with reboot required. 1618 (another install in progress) is retried.
 func installMSI(parent context.Context, msiPath string, extraArgs string) (bool, error) {
 	args := []string{"/i", msiPath, "/qn", "/norestart"}
-	if fields := strings.Fields(extraArgs); len(fields) > 0 {
+	if fields := ParseCommandLineArgs(extraArgs); len(fields) > 0 {
 		args = append(args, fields...)
 	}
 
@@ -172,4 +187,50 @@ func installMSI(parent context.Context, msiPath string, extraArgs string) (bool,
 		return false, fmt.Errorf("msiexec exited with code %d", code)
 	}
 	return false, errors.New("Windows Installer is busy (1618) after retries")
+}
+
+// installEXE runs an uploaded executable installer with the administrator's
+// configured silent arguments. 0 = success, 3010/1641 = success with reboot
+// required. 1618 (another install in progress) is retried.
+func installEXE(parent context.Context, exePath string, extraArgs string) (bool, error) {
+	args := ParseCommandLineArgs(extraArgs)
+	for attempt := 1; attempt <= 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
+		cmd := exec.CommandContext(ctx, exePath, args...)
+		cmd.Dir = filepath.Dir(exePath)
+		configureCommand(cmd)
+		cmd.WaitDelay = 30 * time.Second
+		err := cmd.Run()
+		timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+		cancel()
+
+		code := 0
+		if err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				code = exitErr.ExitCode()
+			} else if timedOut {
+				return false, errors.New("installer timed out")
+			} else {
+				return false, fmt.Errorf("run installer: %w", err)
+			}
+		}
+		switch code {
+		case 0:
+			return false, nil
+		case 3010, 1641:
+			return true, nil
+		case 1618:
+			if attempt < 3 {
+				select {
+				case <-parent.Done():
+					return false, parent.Err()
+				case <-time.After(20 * time.Second):
+				}
+				continue
+			}
+		}
+		return false, fmt.Errorf("installer exited with code %d", code)
+	}
+	return false, errors.New("installer is busy (1618) after retries")
 }

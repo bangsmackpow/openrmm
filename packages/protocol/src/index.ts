@@ -56,9 +56,12 @@ export const softwareAppSchema = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
   downloadUrl: z.string().url(),
-  installerType: z.enum(["msi", "zip"]),
+  installerType: z.enum(["msi", "exe", "zip"]),
   installArgs: z.string().default(""),
+  /** Legacy built-in MSI DisplayName regex. */
   detectionPattern: z.string().optional(),
+  /** Custom package registry DisplayName substring (case-insensitive). */
+  detectionNameContains: z.string().optional(),
   executable: z.string().optional(),
   signerContains: z.string().optional(),
   sha256: z

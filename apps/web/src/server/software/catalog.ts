@@ -1,4 +1,4 @@
-export type SoftwareInstallerType = "msi" | "zip";
+export type SoftwareInstallerType = "msi" | "exe" | "zip";
 
 export interface SoftwareDefinition {
   id: string;
@@ -8,14 +8,18 @@ export interface SoftwareDefinition {
   description: string;
   installerType: SoftwareInstallerType;
   installArgs: string;
-  /** Registry DisplayName regex (case-insensitive) for MSI-installed apps. */
+  /** Registry DisplayName regex (case-insensitive) for built-in MSI apps. */
   detectionPattern?: string;
+  /** Registry DisplayName substring (case-insensitive) for custom tenant packages. */
+  detectionNameContains?: string;
   /** Executable relative to the extracted version directory for zip apps. */
   executable?: string;
-  /** Required substring of the Authenticode signer subject for MSI apps. */
+  /** Required substring of the Authenticode signer subject for MSI/EXE apps. */
   signerContains?: string;
   /** Installed automatically on every endpoint. */
   autoInstall?: boolean;
+  /** True for tenant-uploaded MSI/EXE packages managed on the Software page. */
+  custom?: boolean;
 }
 
 export const SOFTWARE_CATALOG: readonly SoftwareDefinition[] = [

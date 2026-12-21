@@ -4,13 +4,14 @@ import { z } from "zod";
 import { isAdminRole, requireAdmin, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
-import { getSoftwareDefinition } from "#/server/software/catalog";
+import { resolveSoftwareDefinition } from "#/server/software/custom";
 import { loadSoftwarePageData } from "#/server/software/page-data";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
 
 export type {
   SoftwareAppView,
   SoftwareDeploymentView,
+  SoftwarePackageView,
   SoftwarePageData,
   SoftwarePolicyView,
 } from "#/server/software/page-data";
@@ -38,7 +39,7 @@ export const deploySoftwareFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => deployInputSchema.parse(data))
   .handler(async ({ data }) => {
     const ctx = await requirePermission("software");
-    const definition = getSoftwareDefinition(data.appId);
+    const definition = await resolveSoftwareDefinition(env, ctx.tenant.id, data.appId);
     if (!definition) throw new Error("Unknown software application.");
 
     const release = await env.DB.prepare("SELECT * FROM software_releases WHERE app_id = ?")

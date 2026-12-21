@@ -278,6 +278,57 @@ export const softwareReleases = sqliteTable("software_releases", {
 });
 
 /**
+ * Tenant-managed software packages uploaded as MSI/EXE installers. Their id
+ * doubles as the catalog app id used by software_releases, device_software,
+ * and software_policies; uploaded versions publish into software_releases.
+ */
+export const softwarePackages = sqliteTable(
+  "software_packages",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    name: text("name").notNull(),
+    publisher: text("publisher"),
+    description: text("description"),
+    /** Case-insensitive substring matched against registry DisplayName. */
+    detectionName: text("detection_name").notNull(),
+    /** Optional Authenticode signer subject substring required for installs/updates. */
+    signerContains: text("signer_contains"),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [index("software_packages_tenant_idx").on(table.tenantId)],
+);
+
+/** Immutable uploaded installer versions for a tenant software package. */
+export const softwarePackageVersions = sqliteTable(
+  "software_package_versions",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    packageId: text("package_id").notNull(),
+    version: text("version").notNull(),
+    installerType: text("installer_type").notNull(),
+    installArgs: text("install_args").notNull().default(""),
+    sha256: text("sha256").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    originalFileName: text("original_file_name").notNull(),
+    r2Key: text("r2_key").notNull(),
+    detectedFramework: text("detected_framework"),
+    suggestedArgs: text("suggested_args"),
+    createdBy: text("created_by"),
+    createdAt: text("created_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("software_package_versions_package_version_uq").on(table.packageId, table.version),
+    uniqueIndex("software_package_versions_r2_key_uq").on(table.r2Key),
+    index("software_package_versions_tenant_idx").on(table.tenantId),
+    index("software_package_versions_package_idx").on(table.packageId),
+  ],
+);
+
+/**
  * Desired and observed software state per device. Row existence means the app
  * is desired (deployed) on that device; target_version follows the catalog's
  * latest release so updates flow through the same reconciler.

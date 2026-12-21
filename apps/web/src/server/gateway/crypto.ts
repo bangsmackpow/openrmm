@@ -141,6 +141,69 @@ export async function verifyRemoteTicket(
   }
 }
 
+export interface SoftwareDownloadClaims {
+  scope: "software_download";
+  versionId: string;
+  tenantId: string;
+  deviceId: string;
+  exp: number;
+}
+
+export async function mintSoftwareDownloadToken(
+  secret: string,
+  claims: Omit<SoftwareDownloadClaims, "exp" | "scope">,
+  ttlSeconds = 6 * 60 * 60,
+): Promise<string> {
+  const body: SoftwareDownloadClaims = {
+    ...claims,
+    scope: "software_download",
+    exp: Math.floor(Date.now() / 1000) + Math.max(1, ttlSeconds),
+  };
+  const payload = bytesToBase64Url(encoder.encode(JSON.stringify(body)));
+  const key = await importHmacKey(secret);
+  const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(payload)));
+  return `${payload}.${bytesToBase64Url(signature)}`;
+}
+
+export async function verifySoftwareDownloadToken(
+  secret: string,
+  token: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<SoftwareDownloadClaims | null> {
+  const [payload, signature, extra] = token.split(".");
+  if (!payload || !signature || extra) return null;
+  try {
+    const key = await importHmacKey(secret);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      base64UrlToBytes(signature) as unknown as BufferSource,
+      encoder.encode(payload),
+    );
+    if (!valid) return null;
+    const parsed = JSON.parse(decoder.decode(base64UrlToBytes(payload))) as Partial<SoftwareDownloadClaims>;
+    if (
+      parsed.scope !== "software_download" ||
+      typeof parsed.versionId !== "string" ||
+      typeof parsed.tenantId !== "string" ||
+      typeof parsed.deviceId !== "string" ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= nowSeconds
+    ) {
+      return null;
+    }
+    return {
+      scope: "software_download",
+      versionId: parsed.versionId,
+      tenantId: parsed.tenantId,
+      deviceId: parsed.deviceId,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface TerminalTicketClaims {
   scope: "terminal";
   terminalId: string;

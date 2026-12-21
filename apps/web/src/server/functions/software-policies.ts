@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { isAdminRole, requireAdmin, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
-import { getSoftwareDefinition } from "#/server/software/catalog";
+import { resolveSoftwareDefinition } from "#/server/software/custom";
 import { loadSoftwarePolicyRows, reconcileSoftwarePoliciesAndPush } from "#/server/software/policies";
 import { loadSoftwarePageData } from "#/server/software/page-data";
 import { validatePolicyTarget } from "#/server/functions/policy-targets";
@@ -59,7 +59,7 @@ export const createSoftwarePolicyFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => policyFieldsSchema.parse(data))
   .handler(async ({ data }) => {
     const ctx = await requireAdmin();
-    const definition = getSoftwareDefinition(data.appId);
+    const definition = await resolveSoftwareDefinition(env, ctx.tenant.id, data.appId);
     if (!definition) throw new Error("Unknown software application.");
     const name = data.name.trim();
     await assertUniquePolicyName(ctx.tenant.id, name);
@@ -127,7 +127,7 @@ export const updateSoftwarePolicyFn = createServerFn({ method: "POST" })
       (rows) => rows.find((row) => row.id === data.policyId) ?? null,
     );
     if (!existing) throw new Error("Software policy not found in this workspace.");
-    const definition = getSoftwareDefinition(data.appId);
+    const definition = await resolveSoftwareDefinition(env, ctx.tenant.id, data.appId);
     if (!definition) throw new Error("Unknown software application.");
     const name = data.name.trim();
     await assertUniquePolicyName(ctx.tenant.id, name, data.policyId);

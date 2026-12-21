@@ -28,6 +28,7 @@ import {
   type PatchOperationRow,
 } from "#/server/patches/shared";
 import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/server/software/catalog";
+import { mintSoftwareDownloadToken } from "./crypto";
 import { isSoftwareRolloutEligible } from "#/lib/software-rollout";
 import { reconcileSoftwarePolicies } from "#/server/software/policies";
 import { BUILTIN_SCRIPTS } from "#/server/scripts/builtins";
@@ -89,6 +90,20 @@ interface DeviceSoftwareJoinedRow extends DeviceSoftwareRow {
   download_url: string;
   sha256: string | null;
   release_updated_at: string;
+}
+
+interface CustomPackageManifestRow {
+  package_id: string;
+  package_name: string;
+  publisher: string | null;
+  description: string | null;
+  detection_name: string;
+  signer_contains: string | null;
+  version_id: string;
+  version: string;
+  installer_type: string;
+  install_args: string;
+  sha256: string;
 }
 
 interface SoftwareUninstallOperationRow {
@@ -1316,21 +1331,62 @@ export class Gateway extends DurableObject<Env> {
       }
     }
 
+    const customManifests = new Map<string, CustomPackageManifestRow>();
+    if (eligibleRows.some((row) => !getSoftwareDefinition(row.app_id))) {
+      const customRows = await this.env.DB.prepare(
+        `SELECT p.id AS package_id, p.name AS package_name, p.publisher, p.description, p.detection_name,
+                p.signer_contains, v.id AS version_id, v.version, v.installer_type, v.install_args, v.sha256
+           FROM software_packages p
+           JOIN software_package_versions v ON v.package_id = p.id AND v.tenant_id = p.tenant_id
+          WHERE p.tenant_id = ?`,
+      )
+        .bind(att.tenantId)
+        .all<CustomPackageManifestRow>();
+      for (const item of customRows.results ?? []) {
+        customManifests.set(`${item.package_id}\u0000${item.version}`, item);
+      }
+    }
+
     const apps: SoftwareApp[] = [];
     for (const row of eligibleRows) {
       const definition = getSoftwareDefinition(row.app_id);
-      if (!definition) continue;
+      if (definition) {
+        apps.push({
+          appId: definition.id,
+          name: definition.name,
+          version: row.release_version,
+          downloadUrl: row.download_url,
+          installerType: definition.installerType,
+          installArgs: definition.installArgs,
+          ...(definition.detectionPattern ? { detectionPattern: definition.detectionPattern } : {}),
+          ...(definition.executable ? { executable: definition.executable } : {}),
+          ...(definition.signerContains ? { signerContains: definition.signerContains } : {}),
+          sha256: row.sha256,
+        });
+        continue;
+      }
+      const custom = customManifests.get(`${row.app_id}\u0000${row.release_version}`);
+      if (!custom || !row.download_url.startsWith("/api/software/packages/versions/")) continue;
+      const origin = (this.env.AGENT_ORIGIN ?? this.env.BETTER_AUTH_URL ?? "").trim().replace(/\/+$/, "");
+      if (!origin) {
+        console.warn("Gateway: cannot build custom package download URL (missing AGENT_ORIGIN)");
+        continue;
+      }
+      const token = await mintSoftwareDownloadToken(this.env.REALTIME_TICKET_SECRET, {
+        versionId: custom.version_id,
+        tenantId: att.tenantId,
+        deviceId: att.deviceId,
+      });
       apps.push({
-        appId: definition.id,
-        name: definition.name,
+        appId: custom.package_id,
+        name: custom.package_name,
         version: row.release_version,
-        downloadUrl: row.download_url,
-        installerType: definition.installerType,
-        installArgs: definition.installArgs,
-        ...(definition.detectionPattern ? { detectionPattern: definition.detectionPattern } : {}),
-        ...(definition.executable ? { executable: definition.executable } : {}),
-        ...(definition.signerContains ? { signerContains: definition.signerContains } : {}),
-        sha256: row.sha256,
+        downloadUrl: `${origin}${row.download_url}?token=${encodeURIComponent(token)}`,
+        installerType: custom.installer_type === "exe" ? "exe" : "msi",
+        installArgs: custom.install_args ?? "",
+        detectionNameContains: custom.detection_name,
+        ...(custom.signer_contains ? { signerContains: custom.signer_contains } : {}),
+        sha256: custom.sha256,
       });
     }
 

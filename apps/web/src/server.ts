@@ -12,6 +12,7 @@ import { runPatchTick } from "#/server/patches/tick";
 import { runSecurityPostureTick } from "#/server/security/posture-tick";
 import { runRetentionCleanup } from "#/server/security/retention";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
+import { handleSoftwarePackageDownload, handleSoftwarePackageUpload } from "#/server/software/package-routes";
 import { runSoftwareTick } from "#/server/software/tick";
 import { runScheduledReportsTick } from "#/server/reports/scheduled";
 import { reconcileRemoteSessions } from "#/server/remote/sweep";
@@ -24,7 +25,7 @@ export { RemoteSession } from "#/server/gateway/remote-session";
 const CATALOG_CRON = "23 */6 * * *";
 const THIRD_PARTY_CRON = "11 * * * *";
 /** Older online agents (>=0.10.0, which support `rmm-agent update`) are nudged by cron. */
-const MIN_AGENT_VERSION = "0.12.2";
+const MIN_AGENT_VERSION = "0.12.3";
 
 function websocketOriginOf(value: string | undefined): string {
   const raw = (value ?? "").trim();
@@ -115,6 +116,18 @@ export default {
     if (url.pathname === "/api/health" && request.method === "GET") {
       const workerEnv = (await import("cloudflare:workers")).env;
       return withSecurityHeaders(await handleHealthRequest(workerEnv), request, workerEnv);
+    }
+    if (url.pathname === "/api/software/packages/upload" && request.method === "POST") {
+      const workerEnv = (await import("cloudflare:workers")).env;
+      return withSecurityHeaders(await handleSoftwarePackageUpload(request, workerEnv), request, workerEnv);
+    }
+    if (
+      url.pathname.startsWith("/api/software/packages/versions/") &&
+      url.pathname.endsWith("/download") &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      const workerEnv = (await import("cloudflare:workers")).env;
+      return withSecurityHeaders(await handleSoftwarePackageDownload(request, workerEnv), request, workerEnv);
     }
 
     // TanStack Start reads its own bindings from cloudflare:workers.

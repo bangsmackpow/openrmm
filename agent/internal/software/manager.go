@@ -248,6 +248,8 @@ func (m *Manager) install(ctx context.Context, app protocol.SoftwareApp) (instal
 	switch app.InstallerType {
 	case "msi":
 		extension = ".msi"
+	case "exe":
+		extension = ".exe"
 	case "zip":
 		extension = ".zip"
 	default:
@@ -275,7 +277,7 @@ func (m *Manager) install(ctx context.Context, app protocol.SoftwareApp) (instal
 			return installResult{}, fmt.Errorf("SHA-256 mismatch: expected %s, downloaded %s", expected, digest)
 		}
 	}
-	if app.InstallerType == "msi" && hasSigner {
+	if (app.InstallerType == "msi" || app.InstallerType == "exe") && hasSigner {
 		if err := verifyAuthenticode(installerPath, app.SignerContains); err != nil {
 			return installResult{}, fmt.Errorf("signature verification failed: %w", err)
 		}
@@ -290,6 +292,8 @@ func (m *Manager) install(ctx context.Context, app protocol.SoftwareApp) (instal
 	switch app.InstallerType {
 	case "msi":
 		rebootRequired, err = installMSI(ctx, installerPath, app.InstallArgs)
+	case "exe":
+		rebootRequired, err = installEXE(ctx, installerPath, app.InstallArgs)
 	case "zip":
 		err = installZip(installerPath, app)
 		if err == nil {
@@ -308,6 +312,21 @@ func (m *Manager) install(ctx context.Context, app protocol.SoftwareApp) (instal
 	detected, found, detectErr := detectInstalled(app)
 	if detectErr != nil {
 		return installResult{}, fmt.Errorf("verify installed version: %w", detectErr)
+	}
+	// Some EXE bootstrappers exit before their installer finishes writing the
+	// uninstall registry entry; poll briefly unless a reboot is required.
+	if !rebootRequired && (!found || compareVersions(detected, app.Version) < 0) {
+		deadline := time.Now().Add(30 * time.Second)
+		for (!found || compareVersions(detected, app.Version) < 0) && time.Now().Before(deadline) && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+				detected, found, detectErr = detectInstalled(app)
+				if detectErr != nil {
+					return installResult{}, fmt.Errorf("verify installed version: %w", detectErr)
+				}
+			}
+		}
 	}
 	if !found {
 		if rebootRequired {
@@ -428,6 +447,9 @@ func validateDownloadURL(raw string) (*url.URL, error) {
 }
 
 func detectInstalled(app protocol.SoftwareApp) (string, bool, error) {
+	if strings.TrimSpace(app.DetectionNameContains) != "" {
+		return detectInstalledContaining(app.DetectionNameContains)
+	}
 	switch app.InstallerType {
 	case "zip":
 		pointer, err := apps.ReadPointer(app.AppID)
@@ -443,6 +465,8 @@ func detectInstalled(app protocol.SoftwareApp) (string, bool, error) {
 			return "", false, errors.New("MSI manifest is missing detectionPattern")
 		}
 		return detectInstalledMSI(app.DetectionPattern)
+	case "exe":
+		return "", false, errors.New("EXE manifest is missing detectionNameContains")
 	default:
 		return "", false, fmt.Errorf("unsupported installer type %q", app.InstallerType)
 	}

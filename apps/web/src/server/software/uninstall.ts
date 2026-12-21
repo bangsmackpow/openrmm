@@ -4,6 +4,7 @@ import { z } from "zod";
 import { writeAudit, type MemberContext } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
+import { loadTenantSoftwareDefinitions } from "#/server/software/custom";
 import {
   loadDeviceSoftwareInventoryData,
   matchCatalogDefinition,
@@ -70,7 +71,8 @@ export async function executeSoftwareUninstall(
     throw new Error("This device already has a software uninstall in progress. Wait for it to finish.");
   }
 
-  const definition = matchCatalogDefinition({ displayName: inventory.display_name });
+  const definitions = await loadTenantSoftwareDefinitions(env, ctx.tenant.id);
+  const definition = matchCatalogDefinition({ displayName: inventory.display_name }, definitions);
   let removedManualDeployment = false;
   if (definition) {
     const deployment = await env.DB.prepare(
