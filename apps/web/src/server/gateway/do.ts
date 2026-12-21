@@ -823,46 +823,50 @@ export class Gateway extends DurableObject<Env> {
       if (!device) continue;
       if (compareVersions(device.agent_version, minVersion) >= 0) continue;
       if (compareVersions(device.agent_version, "0.10.0") < 0) continue;
-      const recentCutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-      const staleCutoff = new Date(Date.now() - 60 * 1000).toISOString();
+      const nowMs = Date.now();
+      const staleCutoff = new Date(nowMs - 60 * 1000).toISOString();
       const recentUpdate = await this.env.DB.prepare(
         `SELECT id, status, created_at FROM jobs
           WHERE tenant_id = ? AND device_id = ? AND created_by = 'system:agent-update'
-            AND (status NOT IN ('succeeded','failed','timed_out','cancelled','delivery_failed')
-                 OR created_at > ?)
           ORDER BY created_at DESC LIMIT 1`,
       )
-        .bind(att.tenantId, att.deviceId, recentCutoff)
+        .bind(att.tenantId, att.deviceId)
         .first<{ id: string; status: string; created_at: string }>();
       if (recentUpdate) {
-        const staleDispatched =
-          (recentUpdate.status === "queued" || recentUpdate.status === "dispatched") &&
-          recentUpdate.created_at <= staleCutoff;
-        if (!staleDispatched) continue;
-        await this.env.DB.prepare(
-          `UPDATE jobs SET status = 'delivery_failed', error = ?, completed_at = ?
-            WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched')`,
-        )
-          .bind(
-            "Auto-update job was not acknowledged by the agent; will retry on a later nudge.",
-            isoNow(),
-            recentUpdate.id,
-            att.tenantId,
+        const activeUpdate = !isTerminal(recentUpdate.status);
+        if (activeUpdate) {
+          const staleDispatched =
+            (recentUpdate.status === "queued" || recentUpdate.status === "dispatched") &&
+            recentUpdate.created_at <= staleCutoff;
+          if (!staleDispatched) continue;
+          await this.env.DB.prepare(
+            `UPDATE jobs SET status = 'delivery_failed', error = ?, completed_at = ?
+              WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched')`,
           )
-          .run();
-        // An update job normally acknowledges within a second. If it did not,
-        // the socket is half-open or the agent control loop is wedged. Close it
-        // so presence clears and the agent (if alive) reconnects cleanly
-        // instead of every retry landing on the same dead socket.
-        try {
-          ws.close(4002, "agent did not acknowledge update job");
-        } catch {
-          // already closed
+            .bind(
+              "Auto-update job was not acknowledged by the agent; will retry on a later nudge.",
+              isoNow(),
+              recentUpdate.id,
+              att.tenantId,
+            )
+            .run();
+          // An update job normally acknowledges within a second. If it did not,
+          // the socket is half-open or the agent control loop is wedged. Close it
+          // so presence clears and the agent (if alive) reconnects cleanly
+          // instead of every retry landing on the same dead socket.
+          try {
+            ws.close(4002, "agent did not acknowledge update job");
+          } catch {
+            // already closed
+          }
+          continue;
         }
-        // Do not immediately enqueue another update job: the failed row above
-        // counts as a recent attempt and suppresses further nudges for 30
-        // minutes. Falling through here caused a new failed job every minute.
-        continue;
+        // Delivery failures get a short cooldown so a freshly reconnected agent
+        // can update promptly; attempts that actually ran keep the longer
+        // cooldown to avoid churn while the updater restarts the service.
+        const cooldownMs = recentUpdate.status === "delivery_failed" ? 2 * 60 * 1000 : 30 * 60 * 1000;
+        const createdAtMs = Date.parse(recentUpdate.created_at);
+        if (Number.isFinite(createdAtMs) && nowMs - createdAtMs < cooldownMs) continue;
       }
       const activeOtherJob = await this.env.DB.prepare(
         `SELECT id FROM jobs
