@@ -182,14 +182,18 @@ Other collected events (service 7031/7034, Application Error 1000, Windows Updat
 
 **Email notifications:** Cloudflare Email Service outbound via the Worker `send_email` binding `EMAIL` (`env.EMAIL.send(...)`, no API key). The sender domain (for example `rmm.builtnetworks.com`) must be onboarded to Cloudflare Email Service for this account; Cloudflare manages its bounce MX/SPF/DKIM records. Emails are sent once per open alert: repeated occurrences while an alert is open update the alert detail without resending. Missing configuration or send errors (including `E_SENDER_DOMAIN_*` / `E_RECIPIENT_*`) are recorded on the alert (`notify_error`) and shown in the UI; telemetry ingest never fails because email failed. When an alert resolves, a recovery email is sent if the original opening email was delivered and email/recipients are still configured; recovery failures are recorded on the resolved alert without failing the resolve. Recipients come from the workspace **Settings** page when configured (otherwise falling back to the Worker-level `ALERT_EMAIL_TO`); workspace settings also set a minimum severity for email and can suppress patch/vulnerability alert emails while still recording those alerts in the console. The sender comes from `ALERT_EMAIL_FROM`. A five-minute security posture tick opens/resolves `patch_overdue` alerts (missing security updates past the effective policy/workspace deadline) and `vulnerability_sla` alerts (open critical/important findings older than the SLA, exempting accepted-risk findings).
 
-Set the sender/recipient values with Wrangler (or the dashboard) after onboarding the sender domain:
+The production sender addresses are committed as non-secret plain Worker `vars` in `apps/web/wrangler.jsonc` (verified with `pnpm --filter @rmm/web build` and `wrangler deploy --dry-run`):
 
-```powershell
-"OpenRMM Alerts <alerts@rmm.builtnetworks.com>" | pnpm --filter @rmm/web exec wrangler secret put ALERT_EMAIL_FROM
-"support@yourdomain.com" | pnpm --filter @rmm/web exec wrangler secret put ALERT_EMAIL_TO
-```
+| Var | Production value | Purpose |
+|---|---|---|
+| `ALERT_EMAIL_FROM` | `alert@rmm.builtnetworks.com` | Monitoring/security alert sender (onboarded Cloudflare Email Service domain). |
+| `AUTH_EMAIL_FROM` | `auth@rmm.builtnetworks.com` | Better Auth invite/password-reset/verification sender (falls back to `ALERT_EMAIL_FROM`). |
+| `AGENT_ORIGIN` | `https://openrmm.curtislamasters.workers.dev` | Agent/installer/download/realtime origin. |
+| `PLATFORM_ADMIN_EMAILS` | `curtis@builtnetworks.com` | `/admin` platform tenant manager allowlist. |
 
-Local development simulates the `EMAIL` binding in Wrangler (messages are logged rather than sent). Use `remote: true` on the binding temporarily if you need real sends from local dev.
+`ALERT_EMAIL_TO` (optional Worker-level fallback recipient when a workspace has no recipients configured) is **not** committed to the repo; set it separately in the Cloudflare dashboard or with `pnpm --filter @rmm/web exec wrangler secret put ALERT_EMAIL_TO` if needed. Other secrets (`BETTER_AUTH_SECRET`, `REALTIME_TICKET_SECRET`, `BETTER_AUTH_URL`, `DATA_ENCRYPTION_KEY`, `JOB_SIGNING_PRIVATE_KEY`) remain dashboard/Wrangler secrets.
+
+Local development simulates the `EMAIL` binding in Wrangler (messages are logged rather than sent); configure `.dev.vars` (see `apps/web/.dev.vars.example`) for local sender overrides. Use `remote: true` on the binding temporarily if you need real sends from local dev.
 
 **Workers cron (three schedules):**
 - `* * * * *` - offline detection, stale-alert/stale-job cleanup, scheduled patch dispatch + stale patch reconciliation, patch policy auto-install (`runPatchPolicyTick`, respecting maintenance windows), stale software-uninstall sweep (`runSoftwareTick`), agent update nudges, retention pruning, and every five minutes the security posture tick (`runSecurityPostureTick`: overdue patch + CVE SLA alerts)

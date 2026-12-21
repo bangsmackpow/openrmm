@@ -13,15 +13,16 @@ BETTER_AUTH_URL=http://localhost:3000
 AGENT_ORIGIN=http://localhost:3000
 
 # Email alerts use the Cloudflare Email Service `send_email` binding (EMAIL).
-# The sender must belong to an onboarded Email Service domain (for example
-# rmm.builtnetworks.com). Without both values alerts are still recorded and
-# shown in Monitoring with notify_error set; local dev simulates delivery.
-# ALERT_EMAIL_FROM=OpenRMM Alerts <alerts@rmm.builtnetworks.com>
+# The sender must belong to an onboarded Email Service domain (rmm.builtnetworks.com).
+# Production sender vars are committed in wrangler.jsonc; override locally if needed.
+# Without sender/recipient configuration alerts are still recorded and shown in
+# Monitoring with notify_error set; local dev simulates delivery.
+# ALERT_EMAIL_FROM=alert@rmm.builtnetworks.com
 # ALERT_EMAIL_TO=support@builtnetworks.com
 
 # Transactional auth email (password reset, email verification) also uses the
 # EMAIL binding. Falls back to ALERT_EMAIL_FROM when omitted.
-# AUTH_EMAIL_FROM=OpenRMM <no-reply@rmm.builtnetworks.com>
+# AUTH_EMAIL_FROM=auth@rmm.builtnetworks.com
 
 # Comma-separated emails allowed to use the platform /admin tenant manager.
 PLATFORM_ADMIN_EMAILS=you@example.com
