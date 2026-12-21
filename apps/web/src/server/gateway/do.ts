@@ -1238,9 +1238,16 @@ export class Gateway extends DurableObject<Env> {
       .run();
     if ((updated.meta.changes ?? 0) === 0) return { delivered: false };
 
+    // Agents 0.7-0.15 compare job.tenantId with the tenant stored in their
+    // enrollment identity. Moving a device to another workspace (platform
+    // admin) changes the DB tenant without re-enrolling the endpoint, so a
+    // moved device would silently ignore every pushed job. Tenant ownership is
+    // already enforced server-side by the authenticated socket + job row; omit
+    // the tenant hint on the wire and sign that exact wire payload instead.
+    const wireJob: ProtocolJob = { ...job, tenantId: "" };
     let signature: string;
     try {
-      signature = signJob(this.env, job);
+      signature = signJob(this.env, wireJob);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not sign job for dispatch.";
       console.error("Gateway: job signing failed", error);
@@ -1250,7 +1257,7 @@ export class Gateway extends DurableObject<Env> {
     }
 
     try {
-      target.send(JSON.stringify({ type: "job", protocolVersion: PROTOCOL_VERSION, job, signature }));
+      target.send(JSON.stringify({ type: "job", protocolVersion: PROTOCOL_VERSION, job: wireJob, signature }));
     } catch {
       const failed = await this.markDeliveryFailed(job.id, job.tenantId, "Agent connection closed while dispatching");
       if (failed) this.broadcast(job.tenantId, { type: "job.update", job: failed });
