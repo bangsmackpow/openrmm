@@ -14,9 +14,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -41,14 +44,24 @@ const (
 
 var sha256Pattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
+type govncArtifact struct {
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+type govncPlatformArtifacts struct {
+	Client govncArtifact `json:"client"`
+	Server govncArtifact `json:"server"`
+}
+
 type govncManifest struct {
-	Version   string `json:"version"`
-	Signature string `json:"signature"`
-	Server    struct {
-		File   string `json:"file"`
-		SHA256 string `json:"sha256"`
-		Size   int64  `json:"size"`
-	} `json:"server"`
+	Version   string                            `json:"version"`
+	Signature string                            `json:"signature"`
+	Schema    int                               `json:"schema"`
+	Server    govncArtifact                     `json:"server"`
+	Client    govncArtifact                     `json:"client"`
+	Platforms map[string]govncPlatformArtifacts `json:"platforms"`
 }
 
 type Manager struct {
@@ -335,10 +348,8 @@ func (m *Manager) ensureServerBinary(ctx context.Context) (string, error) {
 	if manifest.Server.Size <= 0 || manifest.Server.Size > maxServerBytes {
 		return "", errors.New("remote manifest has an invalid server size")
 	}
-	file := filepath.Base(manifest.Server.File)
-	if file == "" || file == "." || file == string(filepath.Separator) || strings.Contains(file, "..") {
-		file = "GoVNCServer.exe"
-	}
+	remoteFile := safeServerArtifactName(manifest.Server.File)
+	localName := serverBinaryName()
 
 	dirs := make([]string, 0, 2)
 	if m.serviceMode {
@@ -350,7 +361,7 @@ func (m *Manager) ensureServerBinary(ctx context.Context) (string, error) {
 
 	var lastErr error
 	for _, dir := range dirs {
-		target := filepath.Join(dir, "GoVNCServer.exe")
+		target := filepath.Join(dir, localName)
 		if matchesHash(target, sha) {
 			return target, nil
 		}
@@ -358,16 +369,31 @@ func (m *Manager) ensureServerBinary(ctx context.Context) (string, error) {
 			lastErr = err
 			continue
 		}
-		if err := m.downloadBinary(ctx, sha, manifest.Server.Size, target); err != nil {
+		if err := m.downloadBinary(ctx, remoteFile, sha, manifest.Server.Size, target); err != nil {
 			lastErr = err
 			continue
 		}
 		return target, nil
 	}
 	if lastErr == nil {
-		lastErr = errors.New("could not stage GoVNCServer.exe")
+		lastErr = fmt.Errorf("could not stage %s", localName)
 	}
 	return "", lastErr
+}
+
+func serverBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "GoVNCServer.exe"
+	}
+	return "govnc-server"
+}
+
+func safeServerArtifactName(raw string) string {
+	file := path.Base(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/"))
+	if file == "" || file == "." || file == "/" || strings.Contains(file, "..") {
+		return serverBinaryName()
+	}
+	return file
 }
 
 func matchesHash(path, expected string) bool {
@@ -384,27 +410,51 @@ func matchesHash(path, expected string) bool {
 }
 
 func (m *Manager) fetchManifest(ctx context.Context) (govncManifest, error) {
-	runCtx, cancel := context.WithTimeout(ctx, manifestTimeout)
-	defer cancel()
-	url := strings.TrimRight(m.identity.Server, "/") + "/govnc/manifest.json?ts=" + fmt.Sprintf("%d", time.Now().UnixNano())
-	request, err := http.NewRequestWithContext(runCtx, http.MethodGet, url, nil)
+	body, status, err := m.fetchManifestBody(ctx, "/govnc/manifest-v2.json")
 	if err != nil {
 		return govncManifest{}, err
+	}
+	if status == http.StatusOK {
+		return parseGovncManifestV2(body, runtime.GOOS+"-"+runtime.GOARCH, signing.Verify)
+	}
+	if status != http.StatusNotFound {
+		return govncManifest{}, fmt.Errorf("fetch govnc manifest-v2: HTTP %d", status)
+	}
+
+	// Legacy fallback for Workers that only serve the v1 Windows manifest.
+	body, status, err = m.fetchManifestBody(ctx, "/govnc/manifest.json")
+	if err != nil {
+		return govncManifest{}, err
+	}
+	if status != http.StatusOK {
+		return govncManifest{}, fmt.Errorf("fetch govnc manifest: HTTP %d", status)
+	}
+	return parseGovncManifestV1(body)
+}
+
+func (m *Manager) fetchManifestBody(ctx context.Context, path string) ([]byte, int, error) {
+	runCtx, cancel := context.WithTimeout(ctx, manifestTimeout)
+	defer cancel()
+	targetURL := strings.TrimRight(m.identity.Server, "/") + path + "?ts=" + fmt.Sprintf("%d", time.Now().UnixNano())
+	request, err := http.NewRequestWithContext(runCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, 0, err
 	}
 	request.Header.Set("User-Agent", "rmm-agent/remote")
 	request.Header.Set("Cache-Control", "no-cache")
 	response, err := m.client.Do(request)
 	if err != nil {
-		return govncManifest{}, fmt.Errorf("fetch govnc manifest: %w", err)
+		return nil, 0, fmt.Errorf("fetch govnc manifest: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return govncManifest{}, fmt.Errorf("fetch govnc manifest: HTTP %d", response.StatusCode)
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, 64*1024))
+	if readErr != nil {
+		return nil, response.StatusCode, readErr
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 32*1024))
-	if err != nil {
-		return govncManifest{}, err
-	}
+	return body, response.StatusCode, nil
+}
+
+func parseGovncManifestV1(body []byte) (govncManifest, error) {
 	var manifest govncManifest
 	if err := json.Unmarshal(body, &manifest); err != nil {
 		return govncManifest{}, fmt.Errorf("parse govnc manifest: %w", err)
@@ -418,14 +468,59 @@ func (m *Manager) fetchManifest(ctx context.Context) (govncManifest, error) {
 	if err := signing.Verify(payload, manifest.Signature); err != nil {
 		return govncManifest{}, fmt.Errorf("verify govnc manifest signature: %w", err)
 	}
+	manifest.Schema = 1
 	return manifest, nil
 }
 
-func (m *Manager) downloadBinary(ctx context.Context, sha string, size int64, target string) error {
+func parseGovncManifestV2(
+	body []byte,
+	platform string,
+	verify func([]byte, string) error,
+) (govncManifest, error) {
+	var manifest govncManifest
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return govncManifest{}, fmt.Errorf("parse govnc manifest-v2: %w", err)
+	}
+	if manifest.Schema != 2 {
+		return govncManifest{}, fmt.Errorf("unsupported govnc manifest schema %d", manifest.Schema)
+	}
+	if len(manifest.Platforms) == 0 {
+		return govncManifest{}, errors.New("govnc manifest-v2 has no platform artifacts")
+	}
+	platformList := make([]signing.GovncPlatform, 0, len(manifest.Platforms))
+	for name, artifacts := range manifest.Platforms {
+		platformList = append(platformList, signing.GovncPlatform{
+			Name: name,
+			Client: signing.GovncArtifact{
+				File:   strings.TrimSpace(artifacts.Client.File),
+				SHA256: strings.ToLower(strings.TrimSpace(artifacts.Client.SHA256)),
+				Size:   artifacts.Client.Size,
+			},
+			Server: signing.GovncArtifact{
+				File:   strings.TrimSpace(artifacts.Server.File),
+				SHA256: strings.ToLower(strings.TrimSpace(artifacts.Server.SHA256)),
+				Size:   artifacts.Server.Size,
+			},
+		})
+	}
+	payload := signing.GovncManifestV2Payload(strings.TrimSpace(manifest.Version), platformList)
+	if err := verify(payload, manifest.Signature); err != nil {
+		return govncManifest{}, fmt.Errorf("verify govnc manifest-v2 signature: %w", err)
+	}
+	selected, ok := manifest.Platforms[platform]
+	if !ok {
+		return govncManifest{}, fmt.Errorf("govnc manifest-v2 has no server for %s", platform)
+	}
+	manifest.Client = selected.Client
+	manifest.Server = selected.Server
+	return manifest, nil
+}
+
+func (m *Manager) downloadBinary(ctx context.Context, remoteFile, sha string, size int64, target string) error {
 	runCtx, cancel := context.WithTimeout(ctx, binaryTimeout)
 	defer cancel()
-	url := strings.TrimRight(m.identity.Server, "/") + "/govnc/GoVNCServer.exe?sha256=" + sha
-	request, err := http.NewRequestWithContext(runCtx, http.MethodGet, url, nil)
+	targetURL := strings.TrimRight(m.identity.Server, "/") + "/govnc/" + url.PathEscape(remoteFile) + "?sha256=" + sha
+	request, err := http.NewRequestWithContext(runCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return err
 	}
@@ -433,11 +528,11 @@ func (m *Manager) downloadBinary(ctx context.Context, sha string, size int64, ta
 	request.Header.Set("Cache-Control", "no-cache")
 	response, err := m.client.Do(request)
 	if err != nil {
-		return fmt.Errorf("download GoVNCServer.exe: %w", err)
+		return fmt.Errorf("download %s: %w", remoteFile, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("download GoVNCServer.exe: HTTP %d", response.StatusCode)
+		return fmt.Errorf("download %s: HTTP %d", remoteFile, response.StatusCode)
 	}
 	tempPath := target + ".part"
 	file, err := os.OpenFile(tempPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o700)
@@ -457,12 +552,12 @@ func (m *Manager) downloadBinary(ctx context.Context, sha string, size int64, ta
 	}
 	if written > maxServerBytes || (size > 0 && written != size) {
 		_ = os.Remove(tempPath)
-		return fmt.Errorf("GoVNCServer.exe size mismatch (got %d, expected %d)", written, size)
+		return fmt.Errorf("%s size mismatch (got %d, expected %d)", remoteFile, written, size)
 	}
 	digest := hex.EncodeToString(hasher.Sum(nil))
 	if digest != sha {
 		_ = os.Remove(tempPath)
-		return fmt.Errorf("GoVNCServer.exe checksum mismatch")
+		return fmt.Errorf("%s checksum mismatch", remoteFile)
 	}
 	if err := os.Rename(tempPath, target); err != nil {
 		_ = os.Remove(tempPath)

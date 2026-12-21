@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -66,6 +67,39 @@ func AgentManifestPayload(version, sha256 string, size int64) []byte {
 
 func GovncManifestPayload(version, serverFile, serverSHA256 string, serverSize int64) []byte {
 	return []byte("rmm-govnc-manifest-v1\n" + version + "\n" + serverFile + "\n" + serverSHA256 + "\n" + strconv.FormatInt(serverSize, 10))
+}
+
+type GovncArtifact struct {
+	File   string
+	SHA256 string
+	Size   int64
+}
+
+type GovncPlatform struct {
+	Name   string
+	Client GovncArtifact
+	Server GovncArtifact
+}
+
+// GovncManifestV2Payload signs every platform's client and server metadata.
+// Platform keys are sorted so the control plane and agents always construct
+// the exact same bytes regardless of JSON/map ordering.
+func GovncManifestV2Payload(version string, platforms []GovncPlatform) []byte {
+	ordered := append([]GovncPlatform(nil), platforms...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Name < ordered[j].Name })
+	lines := []string{"rmm-govnc-manifest-v2", version}
+	for _, platform := range ordered {
+		lines = append(lines,
+			platform.Name,
+			platform.Client.File,
+			platform.Client.SHA256,
+			strconv.FormatInt(platform.Client.Size, 10),
+			platform.Server.File,
+			platform.Server.SHA256,
+			strconv.FormatInt(platform.Server.Size, 10),
+		)
+	}
+	return []byte(strings.Join(lines, "\n"))
 }
 
 func JobPayload(job protocol.Job) []byte {

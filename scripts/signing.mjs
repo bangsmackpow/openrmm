@@ -53,3 +53,24 @@ export function agentManifestPayload(version, sha256, size) {
 export function govncManifestPayload(version, serverFile, serverSha256, serverSize) {
   return `rmm-govnc-manifest-v1\n${version}\n${serverFile}\n${serverSha256}\n${serverSize}`;
 }
+
+/**
+ * Platform-aware GoVNC manifest payload. Platform keys are sorted so the
+ * signer and every verifier construct the exact same byte sequence.
+ */
+export function govncManifestV2Payload(version, platforms) {
+  const lines = ["rmm-govnc-manifest-v2", version];
+  for (const key of Object.keys(platforms).sort()) {
+    const entry = platforms[key];
+    lines.push(
+      key,
+      entry.client.file,
+      entry.client.sha256,
+      String(entry.client.size),
+      entry.server.file,
+      entry.server.sha256,
+      String(entry.server.size),
+    );
+  }
+  return lines.join("\n");
+}
