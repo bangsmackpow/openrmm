@@ -27,6 +27,10 @@ import {
   suggestPackageDefaults,
   type InstallerDetection,
 } from "#/lib/installer-detect";
+import {
+  SOFTWARE_PRESET_GROUPS,
+  findSoftwarePackagePreset,
+} from "#/lib/software-presets";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
 import {
   POLICY_TARGET_TYPE_LABELS,
@@ -110,6 +114,7 @@ function formatFileSize(bytes: number): string {
 
 interface PackageFormState {
   packageId: string | null;
+  presetId: string | null;
   packageName: string;
   name: string;
   version: string;
@@ -412,6 +417,7 @@ function SoftwarePage() {
     setPackageNotice(null);
     setPackageForm({
       packageId: null,
+      presetId: null,
       packageName: "",
       name: "",
       version: "",
@@ -432,6 +438,7 @@ function SoftwarePage() {
     setPackageNotice(null);
     setPackageForm({
       packageId: pkg.id,
+      presetId: null,
       packageName: pkg.name,
       name: pkg.name,
       version: "",
@@ -448,7 +455,48 @@ function SoftwarePage() {
     });
   }
 
+  function applyPackagePreset(presetId: string) {
+    const preset = findSoftwarePackagePreset(presetId);
+    setPackageForm((previous) => {
+      if (!previous || previous.packageId) return previous;
+      if (!preset) {
+        return {
+          ...previous,
+          presetId: null,
+          name: "",
+          publisher: "",
+          description: "",
+          detectionName: "",
+          signerContains: "",
+          installArgs: "",
+          error: null,
+        };
+      }
+      const detected = previous.detected;
+      let installArgs = preset.installArgs;
+      if (detected) {
+        if (detected.installerType === "exe" && preset.expectedInstallerType !== "exe") {
+          installArgs = detected.defaultInstallArgs;
+        } else if (detected.installerType === "msi" && preset.expectedInstallerType === "exe") {
+          installArgs = "";
+        }
+      }
+      return {
+        ...previous,
+        presetId: preset.id,
+        name: preset.name,
+        publisher: preset.publisher,
+        description: preset.description,
+        detectionName: preset.detectionName,
+        signerContains: preset.signerContains,
+        installArgs,
+        error: null,
+      };
+    });
+  }
+
   async function selectPackageFile(file: File | null) {
+    const detectionBeforeFile = packageForm?.detected ?? null;
     if (!file) {
       setPackageForm((previous) =>
         previous ? { ...previous, file: null, detected: null, detecting: false, error: null } : previous,
@@ -489,6 +537,7 @@ function SoftwarePage() {
       setPackageForm((previous) => {
         if (!previous) return previous;
         const defaults = suggestPackageDefaults(file.name);
+        const preset = findSoftwarePackagePreset(previous.presetId);
         const next: PackageFormState = {
           ...previous,
           file,
@@ -501,7 +550,15 @@ function SoftwarePage() {
           if (!previous.detectionName.trim()) next.detectionName = defaults.detectionName;
           if (!previous.version.trim()) next.version = defaults.version;
         }
-        if (detection.installerType === "exe" && !previous.installArgs.trim()) {
+        if (preset) {
+          const detectionMismatch = preset.expectedInstallerType !== detection.installerType;
+          const previousMismatch = detectionBeforeFile
+            ? preset.expectedInstallerType !== detectionBeforeFile.installerType
+            : false;
+          if (detectionMismatch || previousMismatch) {
+            next.installArgs = detection.installerType === "exe" ? detection.defaultInstallArgs : "";
+          }
+        } else if (detection.installerType === "exe" && !previous.installArgs.trim()) {
           next.installArgs = detection.defaultInstallArgs;
         }
         return next;
@@ -594,6 +651,12 @@ function SoftwarePage() {
     if (!normalizedQuery) return true;
     return `${app.name} ${app.publisher} ${app.channel} ${app.description}`.toLowerCase().includes(normalizedQuery);
   }
+
+  const activePreset = findSoftwarePackagePreset(packageForm?.presetId);
+  const presetTypeMismatch =
+    activePreset && packageForm?.detected && activePreset.expectedInstallerType !== packageForm.detected.installerType
+      ? activePreset
+      : null;
 
   const totals = useMemo(() => {
     let managed = 0;
@@ -776,6 +839,68 @@ function SoftwarePage() {
             </div>
 
             <div className="mt-4 space-y-3">
+              {!packageForm.packageId && (
+                <div>
+                  <label htmlFor="software-package-preset" className="label">
+                    Start from a common SMB preset (optional)
+                  </label>
+                  <select
+                    id="software-package-preset"
+                    className="input"
+                    value={packageForm.presetId ?? ""}
+                    onChange={(event) => applyPackagePreset(event.target.value)}
+                    disabled={packageForm.submitting}
+                    data-testid="software-package-preset"
+                  >
+                    <option value="">Blank / custom package</option>
+                    {SOFTWARE_PRESET_GROUPS.map((group) => (
+                      <optgroup key={group.category} label={group.category}>
+                        {group.presets.map((preset) => (
+                          <option key={preset.id} value={preset.id}>
+                            {preset.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[11px] leading-relaxed text-mist-500">
+                    Presets pre-fill package metadata, detection name, and silent-switch guidance. Installer binaries
+                    are never bundled; upload your licensed MSI or EXE below.
+                  </p>
+                  {activePreset && (
+                    <div
+                      data-testid="software-package-preset-info"
+                      className="mt-2 rounded-lg border border-line bg-sunken px-3.5 py-3 text-xs leading-relaxed text-mist-300"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="badge badge-run">
+                          {activePreset.expectedInstallerType === "msi" ? "MSI preferred" : "EXE"}
+                        </span>
+                        <span className="font-semibold text-mist-100">{activePreset.name}</span>
+                        <span className="text-[11px] text-mist-500">{activePreset.category}</span>
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-mist-400">
+                        Silent baseline:{" "}
+                        <code className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[11px] text-mist-200">
+                          {activePreset.suggestedSwitches}
+                        </code>
+                      </p>
+                      <p className="mt-1.5">{activePreset.guidance}</p>
+                      {activePreset.uploadSizeWarning && (
+                        <p
+                          role="note"
+                          data-testid="software-package-preset-size-warning"
+                          className="mt-1.5 flex items-start gap-1.5 text-[11px] text-amber-300"
+                        >
+                          <TriangleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                          <span>{activePreset.uploadSizeWarning}</span>
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label htmlFor="software-package-file" className="label">
                   Installer file (MSI or EXE, max 100 MiB)
@@ -830,6 +955,20 @@ function SoftwarePage() {
                       ? `msiexec /i "${packageForm.file?.name ?? "installer.msi"}" /qn /norestart${packageForm.installArgs.trim() ? ` ${packageForm.installArgs.trim()}` : ""}`
                       : `"${packageForm.file?.name ?? "installer.exe"}"${packageForm.installArgs.trim() ? ` ${packageForm.installArgs.trim()}` : " (enter silent switches)"}`}
                   </p>
+                  {presetTypeMismatch && (
+                    <p
+                      role="alert"
+                      data-testid="software-package-preset-mismatch"
+                      className="mt-2 flex items-start gap-1.5 rounded border border-amber-400/25 bg-amber-400/10 px-2 py-1.5 text-[11px] text-amber-200"
+                    >
+                      <TriangleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                      <span>
+                        Preset expects {presetTypeMismatch.expectedInstallerType.toUpperCase()} but this file was
+                        detected as {packageForm.detected.installerType.toUpperCase()}. Confirm this is the intended
+                        variant and review the install arguments (or choose Blank / custom package).
+                      </span>
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -1316,8 +1455,9 @@ function CustomSoftwarePackagesPanel({
         <div>
           <h2 className="text-sm font-semibold text-mist-100">Custom packages</h2>
           <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-mist-500">
-            Upload tenant-managed MSI or EXE installers, detect silent switches automatically, then deploy them to
-            devices or target them with software policies, rollout rings, and inventory-based updates.
+            Start from common SMB presets or upload tenant-managed MSI/EXE installers, detect silent switches
+            automatically, then deploy them to devices or target them with software policies, rollout rings, and
+            inventory-based updates.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -1356,8 +1496,8 @@ function CustomSoftwarePackagesPanel({
         <div className="px-5 py-7 text-center">
           <p className="text-sm font-medium text-mist-300">No custom packages yet</p>
           <p className="mx-auto mt-1 max-w-lg text-xs leading-relaxed text-mist-500">
-            Add an MSI or EXE installer to manage applications beyond the built-in catalog. The upload wizard detects
-            the installer type and suggests silent switches.
+            Add an MSI or EXE installer to manage applications beyond the built-in catalog. Choose a common SMB preset
+            to prefill metadata and silent-switch guidance; detection reviews the uploaded file.
           </p>
         </div>
       ) : (
