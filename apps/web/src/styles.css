@@ -458,7 +458,9 @@ a:focus-visible {
 }
 
 .fade-in {
-  animation: fade-in 180ms ease-out both;
+  /* `backwards` avoids retaining a transform fill after the animation, which
+     would otherwise become a containing block for fixed-position dialogs. */
+  animation: fade-in 180ms ease-out backwards;
 }
 @keyframes fade-in {
   from {

@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { formatDateTime, friendlyError } from "#/lib/format";
 import { DeviceFilesDialog } from "#/components/DeviceFilesPanel";
 import {
@@ -44,6 +45,7 @@ export function useRemoteAccess() {
   const [remoteStatus, setRemoteStatus] = useState<RemoteSessionStatus | null>(null);
   const [remoteEnding, setRemoteEnding] = useState(false);
   const [remotePollError, setRemotePollError] = useState<string | null>(null);
+  const [remoteDialogOpen, setRemoteDialogOpen] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
 
@@ -70,6 +72,7 @@ export function useRemoteAccess() {
       }
       setRemoteDevice(device);
       setRemoteSession(session);
+      setRemoteDialogOpen(true);
       setRemoteStatus({
         status: "requested",
         serverConnected: false,
@@ -108,6 +111,7 @@ export function useRemoteAccess() {
     if (closeAfter) {
       setRemoteSession(null);
       setRemoteStatus(null);
+      setRemoteDialogOpen(false);
     }
     try {
       await endRemoteSessionFn({ data: { sessionId } });
@@ -134,6 +138,23 @@ export function useRemoteAccess() {
     } catch {
       setRemoteError("Could not access the clipboard. Select the text and copy it manually.");
     }
+  }
+
+  function hideRemoteDialog() {
+    setRemoteDialogOpen(false);
+  }
+
+  function showRemoteDialog() {
+    if (remoteSession) setRemoteDialogOpen(true);
+  }
+
+  function dismissRemoteSession() {
+    setRemoteSession(null);
+    setRemoteStatus(null);
+    setRemoteDevice(null);
+    setRemoteDialogOpen(false);
+    setRemoteError(null);
+    setRemotePollError(null);
   }
 
   const pollSessionId = remoteSession?.sessionId ?? null;
@@ -166,7 +187,18 @@ export function useRemoteAccess() {
           );
         }
         const terminal = ["ended", "expired", "failed"].includes(current.status);
-        timer = window.setTimeout(() => void poll(), current.viewerConnected || terminal ? 4000 : 1000);
+        const delay = terminal
+          ? remoteDialogOpen
+            ? 4000
+            : 15_000
+          : current.viewerConnected
+            ? remoteDialogOpen
+              ? 4000
+              : 15_000
+            : remoteDialogOpen
+              ? 1000
+              : 4000;
+        timer = window.setTimeout(() => void poll(), delay);
       } catch {
         if (!active) return;
         failures += 1;
@@ -181,7 +213,7 @@ export function useRemoteAccess() {
       active = false;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [pollSessionId]);
+  }, [pollSessionId, remoteDialogOpen]);
 
   return {
     remoteStartingId,
@@ -190,13 +222,15 @@ export function useRemoteAccess() {
     remoteSession,
     remoteStatus,
     remoteEnding,
+    remoteDialogOpen,
     copied,
     startRemoteAccess,
     retryRemoteAccess,
     endRemoteSession,
     copyText,
-    setRemoteSession,
-    setRemoteStatus,
+    hideRemoteDialog,
+    showRemoteDialog,
+    dismissRemoteSession,
   };
 }
 
@@ -215,17 +249,20 @@ export function RemoteAccessDialog({
     remoteEnding,
     remoteError,
     remotePollError,
+    remoteDialogOpen,
     copied,
     retryRemoteAccess,
     endRemoteSession,
     copyText,
-    setRemoteSession,
-    setRemoteStatus,
+    hideRemoteDialog,
+    showRemoteDialog,
+    dismissRemoteSession,
   } = remote;
 
   const [waitSeconds, setWaitSeconds] = useState(0);
   const [nowMs, setNowMs] = useState<number | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
+  const hideTimerRef = useRef<number | null>(null);
   const waitSessionId = remoteSession?.sessionId ?? null;
   const waitServerReady = Boolean(remoteStatus?.serverConnected && remoteStatus?.tlsFingerprint);
   const waitViewerConnected = Boolean(remoteStatus?.viewerConnected);
@@ -254,7 +291,25 @@ export function RemoteAccessDialog({
     return () => window.clearInterval(timer);
   }, [waitSessionId, waitServerReady, waitViewerConnected, waitEnded]);
 
+  useEffect(() => {
+    if (!remoteDialogOpen) setFilesOpen(false);
+  }, [remoteDialogOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    };
+  }, []);
+
   if (!remoteSession) return null;
+
+  function hideAfterViewerLaunch() {
+    if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = null;
+      hideRemoteDialog();
+    }, 450);
+  }
 
   const status = remoteStatus;
   const ended = !status || ["ended", "expired", "failed"].includes(status.status);
@@ -278,17 +333,34 @@ export function RemoteAccessDialog({
   const remainingMinutes =
     nowMs !== null ? Math.max(0, Math.ceil((Date.parse(remoteSession.expiresAt) - nowMs) / 60_000)) : null;
 
-  return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
-      <div className="panel w-full max-w-xl p-4 sm:p-5">
+  const dialog = (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-overlay p-4"
+      role="dialog"
+      aria-modal="true"
+      data-testid="remote-access-dialog"
+    >
+      <div className="panel max-h-[92vh] w-full max-w-xl overflow-y-auto p-4 sm:p-5">
         <div className="flex items-start justify-between gap-3">
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-brand-300">On-demand VNC session</p>
             <h2 className="mt-1 text-base font-semibold text-mist-100">Remote access - {remoteSession.deviceName}</h2>
           </div>
-          <span className={`badge ${status?.viewerConnected ? "badge-ok" : ended ? "badge-muted" : "badge-warn"}`}>
-            {statusText}
-          </span>
+          <div className="flex flex-none items-center gap-2">
+            <span className={`badge ${status?.viewerConnected ? "badge-ok" : ended ? "badge-muted" : "badge-warn"}`}>
+              {statusText}
+            </span>
+            <button
+              type="button"
+              className="rounded p-1 text-mist-500 hover:text-mist-100"
+              onClick={hideRemoteDialog}
+              title="Hide this panel (the remote session stays active)"
+              aria-label="Hide remote access panel"
+              data-testid="remote-hide"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         <p className="mt-3 text-xs leading-relaxed text-mist-500">
@@ -298,7 +370,8 @@ export function RemoteAccessDialog({
           {remainingMinutes !== null && !ended ? (
             <span data-testid="remote-session-remaining"> (about {remainingMinutes} min remaining)</span>
           ) : null}
-          . When the endpoint is ready, click <strong className="font-semibold text-mist-100">Open in GoVNC</strong>.
+          . This panel is only for launching GoVNC or troubleshooting. Opening GoVNC or hiding this panel leaves the
+          session running; use the floating session control to reopen details or end it.
         </p>
 
         {ended && status?.endedReason && (
@@ -327,7 +400,8 @@ export function RemoteAccessDialog({
               href={govncUri}
               className="btn btn-primary btn-sm no-underline"
               data-testid="remote-open-viewer"
-              title="Open this remote session in GoVNC"
+              title="Open this remote session in GoVNC and hide this panel"
+              onClick={hideAfterViewerLaunch}
             >
               <Monitor className="h-3.5 w-3.5" />
               Open in GoVNC
@@ -394,23 +468,28 @@ export function RemoteAccessDialog({
               Try again
             </button>
           )}
-          <button
-            type="button"
-            data-testid="remote-close"
-            className="btn btn-sm text-red-200"
-            onClick={() => {
-              if (ended) {
-                setRemoteSession(null);
-                setRemoteStatus(null);
-              } else {
-                void endRemoteSession(true);
-              }
-            }}
-            disabled={remoteEnding}
-          >
-            {remoteEnding ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
-            {ended ? "Close" : "End session"}
-          </button>
+          {!ended ? (
+            <button
+              type="button"
+              data-testid="remote-end-session"
+              className="btn btn-sm text-red-200"
+              onClick={() => void endRemoteSession(true)}
+              disabled={remoteEnding}
+            >
+              {remoteEnding ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
+              End session
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="remote-close"
+              className="btn btn-sm"
+              onClick={dismissRemoteSession}
+            >
+              <X className="h-3.5 w-3.5" />
+              Close
+            </button>
+          )}
         </div>
 
         {!status?.viewerConnected && !ended && serverReady && waitSeconds >= 6 && (
@@ -471,7 +550,7 @@ export function RemoteAccessDialog({
           </div>
         )}
       </div>
-      {filesOpen && (
+      {remoteDialogOpen && filesOpen && (
         <DeviceFilesDialog
           deviceId={remoteSession.deviceId}
           deviceName={remoteSession.deviceName}
@@ -481,4 +560,81 @@ export function RemoteAccessDialog({
       )}
     </div>
   );
+
+  const sessionControl = (
+    <div
+      className="fixed bottom-4 right-4 z-40 w-[min(27rem,calc(100vw-2rem))]"
+      role="status"
+      aria-live="polite"
+      data-testid="remote-session-chip"
+    >
+      <div className="panel flex flex-wrap items-center gap-2.5 px-3.5 py-3 shadow-2xl">
+        <span
+          className={`dot flex-none ${
+            status?.viewerConnected ? "dot-on" : ended ? "dot-off" : "dot-on dot-pulse"
+          }`}
+        />
+        <div className="min-w-0 flex-1 basis-36">
+          <p className="truncate text-xs font-semibold text-mist-100">
+            Remote session - {remoteSession.deviceName}
+          </p>
+          <p
+            className="mt-0.5 truncate text-[11px] text-mist-500"
+            title={ended && status?.endedReason ? status.endedReason : undefined}
+            data-testid="remote-chip-status"
+          >
+            {statusText}
+            {remainingMinutes !== null && !ended ? ` · about ${remainingMinutes} min left` : ""}
+          </p>
+        </div>
+        <div className="flex flex-none items-center gap-1.5">
+          {serverReady && !ended && (
+            <a
+              href={govncUri}
+              className="btn btn-primary btn-sm no-underline"
+              data-testid="remote-chip-open"
+              title="Open this remote session in GoVNC"
+            >
+              <Monitor className="h-3.5 w-3.5" />
+              Open
+            </a>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={showRemoteDialog}
+            data-testid="remote-session-details"
+            title="Show session details, launcher, and troubleshooting"
+          >
+            Details
+          </button>
+          {!ended ? (
+            <button
+              type="button"
+              className="btn btn-sm text-red-200"
+              onClick={() => void endRemoteSession(true)}
+              disabled={remoteEnding}
+              data-testid="remote-session-chip-end"
+              title="End the remote session and stop the endpoint server"
+            >
+              {remoteEnding ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
+              End
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={dismissRemoteSession}
+              data-testid="remote-session-chip-dismiss"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  if (typeof document === "undefined") return null;
+  return createPortal(remoteDialogOpen ? dialog : sessionControl, document.body);
 }

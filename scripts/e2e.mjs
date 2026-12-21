@@ -1079,8 +1079,18 @@ async function main() {
     await runRfbSessionTest(relayUrl, suffix);
     // Use a DOM click: the earlier govnc:// auto-launch attempt can leave the
     // headless browser's mouse input attached to its external-protocol prompt.
-    await page.evaluate(() => document.querySelector('[data-testid="remote-close"]')?.click());
+    // Hiding the launch panel must not end the session; end it explicitly from
+    // the floating session control (or dismiss it if the test viewer already closed).
+    await page.evaluate(() => document.querySelector('[data-testid="remote-hide"]')?.click());
     await page.getByText("On-demand VNC session").waitFor({ state: "detached", timeout: 10_000 });
+    await page.getByTestId("remote-session-chip").waitFor({ timeout: 10_000 });
+    if ((await page.getByTestId("remote-session-chip-end").count()) > 0) {
+      await page.evaluate(() => document.querySelector('[data-testid="remote-session-chip-end"]')?.click());
+      await page.getByTestId("remote-session-chip").waitFor({ state: "detached", timeout: 10_000 });
+    } else {
+      await page.evaluate(() => document.querySelector('[data-testid="remote-session-chip-dismiss"]')?.click());
+      await page.getByTestId("remote-session-chip").waitFor({ state: "detached", timeout: 10_000 });
+    }
     console.log("   Remote session started on demand, relayed RFB through the RemoteSession DO, and ended cleanly.");
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-devices-remote.png"), fullPage: true });
 
