@@ -7,6 +7,7 @@ export type OperationalPermission =
   | "scripts"
   | "terminal"
   | "remoteAccess"
+  | "fileTransfer"
   | "software"
   | "patches"
   | "vulnerabilities"
@@ -18,6 +19,7 @@ export const OPERATIONAL_PERMISSIONS: readonly OperationalPermission[] = [
   "scripts",
   "terminal",
   "remoteAccess",
+  "fileTransfer",
   "software",
   "patches",
   "vulnerabilities",
@@ -28,6 +30,7 @@ export const PERMISSION_LABELS: Record<OperationalPermission, string> = {
   scripts: "run scripts",
   terminal: "open interactive terminals",
   remoteAccess: "start remote access sessions",
+  fileTransfer: "upload, download, or delete endpoint files",
   software: "deploy, update, or uninstall software",
   patches: "install or cancel Windows patches and restarts",
   vulnerabilities: "acknowledge or remediate vulnerability findings",
@@ -38,6 +41,7 @@ export const ALL_PERMISSIONS: AppPermissions = {
   scripts: true,
   terminal: true,
   remoteAccess: true,
+  fileTransfer: true,
   software: true,
   patches: true,
   vulnerabilities: true,
@@ -48,6 +52,7 @@ export const NO_PERMISSIONS: AppPermissions = {
   scripts: false,
   terminal: false,
   remoteAccess: false,
+  fileTransfer: false,
   software: false,
   patches: false,
   vulnerabilities: false,
@@ -86,6 +91,7 @@ export function resolvePermissions(
     | "allowTechnicianScripts"
     | "allowTechnicianTerminal"
     | "allowTechnicianRemoteAccess"
+    | "allowTechnicianFileTransfer"
     | "allowTechnicianSoftware"
     | "allowTechnicianPatches"
     | "allowTechnicianVulnerabilities"
@@ -98,6 +104,7 @@ export function resolvePermissions(
     scripts: Boolean(settings.allowTechnicianScripts),
     terminal: Boolean(settings.allowTechnicianTerminal),
     remoteAccess: Boolean(settings.allowTechnicianRemoteAccess),
+    fileTransfer: Boolean(settings.allowTechnicianFileTransfer),
     software: Boolean(settings.allowTechnicianSoftware),
     patches: Boolean(settings.allowTechnicianPatches),
     vulnerabilities: Boolean(settings.allowTechnicianVulnerabilities),

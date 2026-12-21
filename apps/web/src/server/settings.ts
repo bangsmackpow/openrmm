@@ -18,9 +18,11 @@ interface TenantSettingsRow {
   require_script_approval: number;
   require_terminal_approval: number;
   require_remote_access_approval: number;
+  require_file_transfer_approval: number;
   allow_technician_scripts: number;
   allow_technician_terminal: number;
   allow_technician_remote_access: number;
+  allow_technician_file_transfer: number;
   allow_technician_software: number;
   allow_technician_patches: number;
   allow_technician_vulnerabilities: number;
@@ -51,9 +53,11 @@ function rowToSettings(row: TenantSettingsRow): TenantSettings {
     requireScriptApproval: Boolean(row.require_script_approval),
     requireTerminalApproval: Boolean(row.require_terminal_approval),
     requireRemoteAccessApproval: Boolean(row.require_remote_access_approval),
+    requireFileTransferApproval: Boolean(row.require_file_transfer_approval),
     allowTechnicianScripts: Boolean(row.allow_technician_scripts),
     allowTechnicianTerminal: Boolean(row.allow_technician_terminal),
     allowTechnicianRemoteAccess: Boolean(row.allow_technician_remote_access),
+    allowTechnicianFileTransfer: Boolean(row.allow_technician_file_transfer),
     allowTechnicianSoftware: Boolean(row.allow_technician_software),
     allowTechnicianPatches: Boolean(row.allow_technician_patches),
     allowTechnicianVulnerabilities: Boolean(row.allow_technician_vulnerabilities),
@@ -82,9 +86,11 @@ export interface TenantSettingsInput {
   requireScriptApproval: boolean;
   requireTerminalApproval: boolean;
   requireRemoteAccessApproval: boolean;
+  requireFileTransferApproval: boolean;
   allowTechnicianScripts: boolean;
   allowTechnicianTerminal: boolean;
   allowTechnicianRemoteAccess: boolean;
+  allowTechnicianFileTransfer: boolean;
   allowTechnicianSoftware: boolean;
   allowTechnicianPatches: boolean;
   allowTechnicianVulnerabilities: boolean;
@@ -110,9 +116,11 @@ export async function saveTenantSettings(
     requireScriptApproval: input.requireScriptApproval ? 1 : 0,
     requireTerminalApproval: input.requireTerminalApproval ? 1 : 0,
     requireRemoteAccessApproval: input.requireRemoteAccessApproval ? 1 : 0,
+    requireFileTransferApproval: input.requireFileTransferApproval ? 1 : 0,
     allowTechnicianScripts: input.allowTechnicianScripts ? 1 : 0,
     allowTechnicianTerminal: input.allowTechnicianTerminal ? 1 : 0,
     allowTechnicianRemoteAccess: input.allowTechnicianRemoteAccess ? 1 : 0,
+    allowTechnicianFileTransfer: input.allowTechnicianFileTransfer ? 1 : 0,
     allowTechnicianSoftware: input.allowTechnicianSoftware ? 1 : 0,
     allowTechnicianPatches: input.allowTechnicianPatches ? 1 : 0,
     allowTechnicianVulnerabilities: input.allowTechnicianVulnerabilities ? 1 : 0,
@@ -128,11 +136,11 @@ export async function saveTenantSettings(
     `INSERT INTO tenant_settings
        (tenant_id, alert_email_to, alert_min_severity, notify_security_alerts, require_two_factor,
         require_uninstall_approval, require_script_approval, require_terminal_approval,
-        require_remote_access_approval, allow_technician_scripts, allow_technician_terminal,
-        allow_technician_remote_access, allow_technician_software, allow_technician_patches,
+        require_remote_access_approval, require_file_transfer_approval, allow_technician_scripts, allow_technician_terminal,
+        allow_technician_remote_access, allow_technician_file_transfer, allow_technician_software, allow_technician_patches,
         allow_technician_vulnerabilities, allow_technician_devices, patch_deadline_days,
         vulnerability_sla_days, updated_by, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET
        alert_email_to = excluded.alert_email_to,
        alert_min_severity = excluded.alert_min_severity,
@@ -142,9 +150,11 @@ export async function saveTenantSettings(
        require_script_approval = excluded.require_script_approval,
        require_terminal_approval = excluded.require_terminal_approval,
        require_remote_access_approval = excluded.require_remote_access_approval,
+       require_file_transfer_approval = excluded.require_file_transfer_approval,
        allow_technician_scripts = excluded.allow_technician_scripts,
        allow_technician_terminal = excluded.allow_technician_terminal,
        allow_technician_remote_access = excluded.allow_technician_remote_access,
+       allow_technician_file_transfer = excluded.allow_technician_file_transfer,
        allow_technician_software = excluded.allow_technician_software,
        allow_technician_patches = excluded.allow_technician_patches,
        allow_technician_vulnerabilities = excluded.allow_technician_vulnerabilities,
@@ -164,9 +174,11 @@ export async function saveTenantSettings(
       normalized.requireScriptApproval,
       normalized.requireTerminalApproval,
       normalized.requireRemoteAccessApproval,
+      normalized.requireFileTransferApproval,
       normalized.allowTechnicianScripts,
       normalized.allowTechnicianTerminal,
       normalized.allowTechnicianRemoteAccess,
+      normalized.allowTechnicianFileTransfer,
       normalized.allowTechnicianSoftware,
       normalized.allowTechnicianPatches,
       normalized.allowTechnicianVulnerabilities,

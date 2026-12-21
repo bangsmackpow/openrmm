@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"builtnetworks.com/rmm/agent/internal/executor"
+	"builtnetworks.com/rmm/agent/internal/filetransfer"
 	"builtnetworks.com/rmm/agent/internal/patch"
 	"builtnetworks.com/rmm/agent/internal/protocol"
 	"builtnetworks.com/rmm/agent/internal/remote"
@@ -28,7 +29,7 @@ import (
 	"builtnetworks.com/rmm/agent/internal/terminal"
 )
 
-const AgentVersion = "0.12.3"
+const AgentVersion = "0.13.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -63,6 +64,7 @@ type Client struct {
 	telemetry   *telemetry.Sender
 	remote      *remote.Manager
 	terminal    *terminal.Manager
+	files       *filetransfer.Manager
 	patch       *patch.Manager
 }
 
@@ -129,6 +131,9 @@ func NewClient(identity state.Identity, stateDir string, serviceMode bool, logge
 				Error:      errMsg,
 			}, false)
 		},
+	})
+	client.files = filetransfer.New(identity, logger.With("component", "files"), func(msg protocol.DeviceFileTransferStatusMessage) {
+		client.send(msg, msg.Status != "running")
 	})
 	client.patch = patch.New(identity, logger.With("component", "patch"), func(msg protocol.PatchOperationStatusMessage) {
 		client.send(msg, msg.Status != "running")
@@ -334,6 +339,30 @@ func (c *Client) runConnection(ctx context.Context) error {
 				continue
 			}
 			c.terminal.Close(msg.TerminalID)
+		case "file_list_request":
+			var msg protocol.DeviceFileListRequestMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed file list request", "error", err)
+				continue
+			}
+			list, listErr := c.files.List()
+			response := protocol.DeviceFileListResponseMessage{
+				Type:      "file_list_response",
+				RequestID: msg.RequestID,
+				Files:     list,
+			}
+			if listErr != nil {
+				response.Error = listErr.Error()
+				response.Files = []protocol.DeviceFileEntry{}
+			}
+			c.send(response, false)
+		case "file_transfer":
+			var msg protocol.DeviceFileTransferMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed file transfer request", "error", err)
+				continue
+			}
+			go c.files.Transfer(sessionCtx, msg)
 		case "patch_scan":
 			c.patch.RequestScan("manual")
 		case "patch_install":

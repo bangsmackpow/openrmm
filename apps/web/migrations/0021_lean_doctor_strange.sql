@@ -1,0 +1,1 @@
+ALTER TABLE `tenant_settings` ADD `require_file_transfer_approval` integer DEFAULT 0 NOT NULL;

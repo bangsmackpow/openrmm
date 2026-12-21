@@ -27,10 +27,16 @@ function SettingsPage() {
   const [requireRemoteAccessApproval, setRequireRemoteAccessApproval] = useState(
     initial.settings.requireRemoteAccessApproval,
   );
+  const [requireFileTransferApproval, setRequireFileTransferApproval] = useState(
+    initial.settings.requireFileTransferApproval,
+  );
   const [allowTechnicianScripts, setAllowTechnicianScripts] = useState(initial.settings.allowTechnicianScripts);
   const [allowTechnicianTerminal, setAllowTechnicianTerminal] = useState(initial.settings.allowTechnicianTerminal);
   const [allowTechnicianRemoteAccess, setAllowTechnicianRemoteAccess] = useState(
     initial.settings.allowTechnicianRemoteAccess,
+  );
+  const [allowTechnicianFileTransfer, setAllowTechnicianFileTransfer] = useState(
+    initial.settings.allowTechnicianFileTransfer,
   );
   const [allowTechnicianSoftware, setAllowTechnicianSoftware] = useState(initial.settings.allowTechnicianSoftware);
   const [allowTechnicianPatches, setAllowTechnicianPatches] = useState(initial.settings.allowTechnicianPatches);
@@ -60,9 +66,11 @@ function SettingsPage() {
           requireScriptApproval,
           requireTerminalApproval,
           requireRemoteAccessApproval,
+          requireFileTransferApproval,
           allowTechnicianScripts,
           allowTechnicianTerminal,
           allowTechnicianRemoteAccess,
+          allowTechnicianFileTransfer,
           allowTechnicianSoftware,
           allowTechnicianPatches,
           allowTechnicianVulnerabilities,
@@ -311,6 +319,21 @@ function SettingsPage() {
                 </span>
               </span>
             </label>
+            <label className="flex items-start gap-2.5 rounded-lg border border-line bg-surface-subtle p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={requireFileTransferApproval}
+                onChange={(event) => setRequireFileTransferApproval(event.target.checked)}
+                className="mt-0.5"
+                data-testid="settings-require-file-transfer-approval"
+              />
+              <span>
+                <span className="block font-semibold text-mist-200">Require a second admin approval for endpoint file transfers</span>
+                <span className="mt-0.5 block text-[11px] leading-relaxed text-mist-500">
+                  Uploads, downloads, and deletes in C:\\rmm ask for approval first. Approving issues a 15-minute grant for the requester; retrying the transfer consumes the grant. Applies to every role including owners/admins.
+                </span>
+              </span>
+            </label>
           </div>
         </section>
 
@@ -343,6 +366,13 @@ function SettingsPage() {
                   detail: "GoVNC remote desktop, session status polling, and ending sessions.",
                   checked: allowTechnicianRemoteAccess,
                   set: setAllowTechnicianRemoteAccess,
+                },
+                {
+                  key: "allowTechnicianFileTransfer",
+                  label: "Transfer endpoint files",
+                  detail: "Browse, upload to, download from, and delete files in the fixed C:\\rmm folder (100 MiB cap).",
+                  checked: allowTechnicianFileTransfer,
+                  set: setAllowTechnicianFileTransfer,
                 },
                 {
                   key: "allowTechnicianSoftware",

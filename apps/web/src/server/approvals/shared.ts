@@ -7,6 +7,7 @@ export const APPROVAL_ACTIONS = [
   "script_run",
   "remote_session",
   "terminal_session",
+  "file_transfer",
 ] as const;
 export type ApprovalAction = (typeof APPROVAL_ACTIONS)[number];
 
@@ -17,10 +18,11 @@ export const APPROVAL_ACTION_LABELS: Record<string, string> = {
   script_run: "Script execution",
   remote_session: "Remote access session",
   terminal_session: "Interactive terminal",
+  file_transfer: "Endpoint file transfer",
 };
 
-export function isGrantAction(action: string): action is "remote_session" | "terminal_session" {
-  return action === "remote_session" || action === "terminal_session";
+export function isGrantAction(action: string): action is "remote_session" | "terminal_session" | "file_transfer" {
+  return action === "remote_session" || action === "terminal_session" || action === "file_transfer";
 }
 
 export interface ApprovalRequestRow {

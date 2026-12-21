@@ -11,9 +11,11 @@ export interface TenantSettings {
   requireScriptApproval: boolean;
   requireTerminalApproval: boolean;
   requireRemoteAccessApproval: boolean;
+  requireFileTransferApproval: boolean;
   allowTechnicianScripts: boolean;
   allowTechnicianTerminal: boolean;
   allowTechnicianRemoteAccess: boolean;
+  allowTechnicianFileTransfer: boolean;
   allowTechnicianSoftware: boolean;
   allowTechnicianPatches: boolean;
   allowTechnicianVulnerabilities: boolean;
@@ -35,9 +37,11 @@ export const DEFAULT_TENANT_SETTINGS: TenantSettingsDefaults = {
   requireScriptApproval: false,
   requireTerminalApproval: false,
   requireRemoteAccessApproval: false,
+  requireFileTransferApproval: false,
   allowTechnicianScripts: true,
   allowTechnicianTerminal: true,
   allowTechnicianRemoteAccess: true,
+  allowTechnicianFileTransfer: true,
   allowTechnicianSoftware: true,
   allowTechnicianPatches: true,
   allowTechnicianVulnerabilities: true,

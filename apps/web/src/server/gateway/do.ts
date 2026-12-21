@@ -5,6 +5,9 @@ import {
   terminalClientMessageSchema,
   type AgentExitMessage,
   type AgentHelloMessage,
+  type DeviceFileEntry,
+  type DeviceFileListResponseMessage,
+  type DeviceFileTransferStatusMessage,
   type GatewayEvent,
   type JobView,
   type ProtocolJob,
@@ -121,6 +124,34 @@ interface SoftwareUninstallOperationRow {
   reboot_required: number;
 }
 
+interface DeviceFileTransferRow {
+  id: string;
+  tenant_id: string;
+  device_id: string;
+  direction: string;
+  file_name: string;
+  size_bytes: number;
+  sha256: string | null;
+  r2_key: string | null;
+  status: string;
+  message: string | null;
+  requested_by: string;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+  dispatched_at: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+interface PendingFileList {
+  deviceId: string;
+  tenantId: string;
+  resolve: (files: DeviceFileEntry[]) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 function rowToSoftwareView(row: DeviceSoftwareRow): SoftwareView {
   return {
     tenantId: row.tenant_id,
@@ -141,6 +172,8 @@ function rowToSoftwareView(row: DeviceSoftwareRow): SoftwareView {
  * audit metadata live in D1. Hibernation keeps idle connections cheap.
  */
 export class Gateway extends DurableObject<Env> {
+  private pendingFileLists = new Map<string, PendingFileList>();
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -162,6 +195,8 @@ export class Gateway extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) {
       const att = this.attachment(ws);
       if (att?.kind === "agent" && att.deviceId === deviceId) {
+        this.rejectPendingFileLists(att.deviceId, "Agent reconnected before answering the file listing request.");
+        await this.interruptFileTransfers(att, "Agent reconnected before the file transfer completed.");
         try {
           ws.close(4001, "replaced by a newer connection");
         } catch {
@@ -797,6 +832,211 @@ export class Gateway extends DurableObject<Env> {
     }
   }
 
+  /**
+   * RPC: list the endpoint's fixed C:\rmm drop folder. The agent answers over
+   * the control socket; a short timeout covers offline/older agents.
+   */
+  async listDeviceFiles(tenantId: string, deviceId: string, requestId: string): Promise<DeviceFileEntry[]> {
+    const target = this.findAgentSocket(deviceId, tenantId);
+    if (!target) {
+      throw new Error("Device is offline; listing files requires a live agent connection.");
+    }
+    return await new Promise<DeviceFileEntry[]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.pendingFileLists.has(requestId)) return;
+        this.pendingFileLists.delete(requestId);
+        reject(
+          new Error(
+            "The agent did not respond to the file listing request. Update the endpoint agent to 0.13.0 or later and try again.",
+          ),
+        );
+      }, 10_000);
+      this.pendingFileLists.set(requestId, { deviceId, tenantId, resolve, reject, timer });
+      try {
+        target.send(JSON.stringify({ type: "file_list_request", requestId }));
+      } catch {
+        clearTimeout(timer);
+        this.pendingFileLists.delete(requestId);
+        reject(new Error("Agent connection closed before the file listing request could be sent."));
+      }
+    });
+  }
+
+  private resolveFileList(msg: DeviceFileListResponseMessage): void {
+    const pending = this.pendingFileLists.get(msg.requestId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pendingFileLists.delete(msg.requestId);
+    if (msg.error) pending.reject(new Error(msg.error));
+    else pending.resolve(msg.files ?? []);
+  }
+
+  private rejectPendingFileLists(deviceId: string, message: string): void {
+    for (const [requestId, pending] of this.pendingFileLists) {
+      if (pending.deviceId !== deviceId) continue;
+      clearTimeout(pending.timer);
+      this.pendingFileLists.delete(requestId);
+      pending.reject(new Error(message));
+    }
+  }
+
+  /** RPC: push a queued device file transfer to the connected agent. */
+  async dispatchFileTransfer(
+    tenantId: string,
+    transferId: string,
+  ): Promise<{ delivered: boolean; reason?: string }> {
+    const row = await this.env.DB.prepare(
+      "SELECT * FROM device_file_transfers WHERE id = ? AND tenant_id = ?",
+    )
+      .bind(transferId, tenantId)
+      .first<DeviceFileTransferRow>();
+    if (!row) return { delivered: false, reason: "File transfer not found." };
+    if (row.status !== "queued") {
+      return { delivered: false, reason: "File transfer is already dispatched or finished." };
+    }
+    const now = isoNow();
+    if (row.expires_at <= now) {
+      await this.env.DB.prepare(
+        `UPDATE device_file_transfers
+            SET status = 'expired', message = 'File transfer request expired.', completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND status = 'queued'`,
+      )
+        .bind(now, now, row.id, tenantId)
+        .run();
+      if (row.r2_key) await this.env.OUTPUTS.delete(row.r2_key).catch(() => undefined);
+      return { delivered: false, reason: "File transfer request expired." };
+    }
+    const target = this.findAgentSocket(row.device_id, tenantId);
+    if (!target) {
+      return { delivered: false, reason: "Device is offline; file transfer requires a live agent connection." };
+    }
+    const claimed = await this.env.DB.prepare(
+      `UPDATE device_file_transfers
+          SET status = 'dispatched', dispatched_at = COALESCE(dispatched_at, ?), updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND status = 'queued'`,
+    )
+      .bind(now, now, row.id, tenantId)
+      .run();
+    if ((claimed.meta.changes ?? 0) === 0) {
+      return { delivered: false, reason: "File transfer is already dispatched or finished." };
+    }
+    try {
+      target.send(
+        JSON.stringify({
+          type: "file_transfer",
+          transferId: row.id,
+          direction: row.direction,
+          fileName: row.file_name,
+          ...(row.size_bytes > 0 ? { sizeBytes: row.size_bytes } : {}),
+          ...(row.sha256 ? { sha256: row.sha256 } : {}),
+        }),
+      );
+    } catch {
+      const failedAt = isoNow();
+      await this.env.DB.prepare(
+        `UPDATE device_file_transfers
+            SET status = 'failed', message = ?, completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND status IN ('dispatched', 'running')`,
+      )
+        .bind("Agent connection closed before the file transfer could be sent.", failedAt, failedAt, row.id, tenantId)
+        .run();
+      if (row.r2_key) await this.env.OUTPUTS.delete(row.r2_key).catch(() => undefined);
+      return { delivered: false, reason: "Agent connection closed before the file transfer could be sent." };
+    }
+    return { delivered: true };
+  }
+
+  private async handleFileTransferStatus(
+    att: AgentAttachment,
+    msg: DeviceFileTransferStatusMessage,
+  ): Promise<void> {
+    const row = await this.env.DB.prepare(
+      "SELECT * FROM device_file_transfers WHERE id = ? AND tenant_id = ? AND device_id = ?",
+    )
+      .bind(msg.transferId, att.tenantId, att.deviceId)
+      .first<DeviceFileTransferRow>();
+    if (!row) return;
+    if (["succeeded", "failed", "expired", "interrupted", "ready"].includes(row.status)) return;
+
+    const now = isoNow();
+    const message = (msg.message ?? "").trim().slice(0, 500) || null;
+    const sha256 = msg.sha256 ?? row.sha256;
+    const sizeBytes = msg.sizeBytes ?? row.size_bytes;
+    if (msg.status === "running") {
+      await this.env.DB.prepare(
+        `UPDATE device_file_transfers
+            SET status = 'running', started_at = COALESCE(started_at, ?), message = ?, updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched')`,
+      )
+        .bind(now, message ?? "Transferring file.", now, row.id, att.tenantId)
+        .run();
+      return;
+    }
+    if (msg.status === "failed") {
+      await this.env.DB.prepare(
+        `UPDATE device_file_transfers
+            SET status = 'failed', message = ?, started_at = COALESCE(started_at, ?),
+                completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched', 'running')`,
+      )
+        .bind(message ?? "File transfer failed.", now, now, now, row.id, att.tenantId)
+        .run();
+      if (row.r2_key) await this.env.OUTPUTS.delete(row.r2_key).catch(() => undefined);
+      return;
+    }
+
+    if (row.direction === "download") {
+      await this.env.DB.prepare(
+        `UPDATE device_file_transfers
+            SET status = 'ready', size_bytes = ?, sha256 = ?, message = ?,
+                started_at = COALESCE(started_at, ?), completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched', 'running')`,
+      )
+        .bind(
+          sizeBytes,
+          sha256,
+          message ?? "File ready to download.",
+          now,
+          now,
+          now,
+          row.id,
+          att.tenantId,
+        )
+        .run();
+      return;
+    }
+
+    await this.env.DB.prepare(
+      `UPDATE device_file_transfers
+          SET status = 'succeeded', size_bytes = ?, sha256 = ?, message = ?,
+              started_at = COALESCE(started_at, ?), completed_at = COALESCE(completed_at, ?), updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND status IN ('queued', 'dispatched', 'running')`,
+    )
+      .bind(
+        sizeBytes,
+        sha256,
+        message ?? (row.direction === "delete" ? "File deleted." : "File saved to the endpoint."),
+        now,
+        now,
+        now,
+        row.id,
+        att.tenantId,
+      )
+      .run();
+    if (row.r2_key) {
+      try {
+        await this.env.OUTPUTS.delete(row.r2_key);
+        await this.env.DB.prepare(
+          "UPDATE device_file_transfers SET r2_key = NULL WHERE id = ? AND tenant_id = ?",
+        )
+          .bind(row.id, att.tenantId)
+          .run();
+      } catch (error) {
+        console.warn("Gateway: failed to delete completed file transfer object", error);
+      }
+    }
+  }
+
   /** RPC: push a job to a connected agent. Returns delivered=false when offline. */
   async dispatchJob(job: ProtocolJob): Promise<{ delivered: boolean }> {
     const target = this.ctx
@@ -1057,6 +1297,14 @@ export class Gateway extends DurableObject<Env> {
       this.routeTerminalFromAgent(att, msg);
       return;
     }
+    if (msg.type === "file_list_response") {
+      this.resolveFileList(msg);
+      return;
+    }
+    if (msg.type === "file_transfer_status") {
+      await this.handleFileTransferStatus(att, msg);
+      return;
+    }
     if (msg.type === "patch_operation_status") {
       await this.handlePatchOperationStatus(att, msg);
       return;
@@ -1112,6 +1360,9 @@ export class Gateway extends DurableObject<Env> {
       });
     if (hasReplacement) return;
 
+    this.rejectPendingFileLists(att.deviceId, "Agent disconnected before answering the file listing request.");
+    await this.interruptFileTransfers(att, "Agent disconnected before the file transfer completed.");
+
     const now = isoNow();
     await this.env.DB.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ? AND tenant_id = ?")
       .bind(now, att.deviceId, att.tenantId)
@@ -1138,6 +1389,33 @@ export class Gateway extends DurableObject<Env> {
     }
 
     this.broadcast(att.tenantId, { type: "device.presence", deviceId: att.deviceId, online: false, at: now });
+  }
+
+  private async interruptFileTransfers(att: AgentAttachment, message: string): Promise<void> {
+    const now = isoNow();
+    try {
+      const interruptedFiles = await this.env.DB.prepare(
+        `UPDATE device_file_transfers
+            SET status = 'interrupted', message = ?, completed_at = COALESCE(completed_at, ?), updated_at = ?
+          WHERE tenant_id = ? AND device_id = ? AND status IN ('queued', 'dispatched', 'running')
+          RETURNING id, r2_key`,
+      )
+        .bind(message, now, now, att.tenantId, att.deviceId)
+        .all<{ id: string; r2_key: string | null }>();
+      for (const transfer of interruptedFiles.results ?? []) {
+        if (transfer.r2_key) await this.env.OUTPUTS.delete(transfer.r2_key).catch(() => undefined);
+      }
+      if ((interruptedFiles.results ?? []).length > 0) {
+        await this.env.DB.prepare(
+          `UPDATE device_file_transfers SET r2_key = NULL
+            WHERE tenant_id = ? AND device_id = ? AND status = 'interrupted' AND r2_key IS NOT NULL`,
+        )
+          .bind(att.tenantId, att.deviceId)
+          .run();
+      }
+    } catch (error) {
+      console.warn("Gateway: failed to interrupt file transfers on disconnect", error);
+    }
   }
 
   async webSocketError(ws: WebSocket, error: unknown): Promise<void> {

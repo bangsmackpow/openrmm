@@ -94,6 +94,15 @@ function buildTitleDetails(row: Pick<ApprovalRequestRow, "action" | "payload_jso
     const engine = approvalText(payload, "engine") || "auto";
     title = "Interactive terminal";
     details["Engine"] = engine;
+  } else if (row.action === "file_transfer") {
+    const direction = approvalText(payload, "direction");
+    const fileName = approvalText(payload, "fileName") || "File";
+    const sizeBytes = approvalNumber(payload, "sizeBytes");
+    const verb = direction === "upload" ? "Upload" : direction === "download" ? "Download" : "Delete";
+    title = `${verb} ${fileName}`;
+    details["File"] = fileName;
+    if (direction) details["Direction"] = direction;
+    if (sizeBytes !== null && sizeBytes > 0) details["Size"] = `${sizeBytes} bytes`;
   }
 
   const reason = row.reason?.trim();

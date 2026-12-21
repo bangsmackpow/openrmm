@@ -25,9 +25,11 @@ describe("approval request helpers", () => {
   it("distinguishes grant-based actions from execute-on-approve actions", () => {
     expect(isGrantAction("remote_session")).toBe(true);
     expect(isGrantAction("terminal_session")).toBe(true);
+    expect(isGrantAction("file_transfer")).toBe(true);
     expect(isGrantAction("script_run")).toBe(false);
     expect(isGrantAction("software_uninstall")).toBe(false);
     expect(APPROVAL_ACTION_LABELS.script_run).toBe("Script execution");
+    expect(APPROVAL_ACTION_LABELS.file_transfer).toBe("Endpoint file transfer");
   });
 
   it("issues a bounded future grant expiry", () => {

@@ -16,6 +16,7 @@ const EMPTY_ACCESS: AppAccessValue = {
     scripts: false,
     terminal: false,
     remoteAccess: false,
+    fileTransfer: false,
     software: false,
     patches: false,
     vulnerabilities: false,

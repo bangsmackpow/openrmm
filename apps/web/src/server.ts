@@ -12,6 +12,8 @@ import { runPatchTick } from "#/server/patches/tick";
 import { runSecurityPostureTick } from "#/server/security/posture-tick";
 import { runRetentionCleanup } from "#/server/security/retention";
 import { refreshSoftwareCatalogAndNotify } from "#/server/software/sync";
+import { handleDeviceFileBrowserRequest } from "#/server/files/routes";
+import { reconcileDeviceFileTransfers } from "#/server/files/sweep";
 import { handleSoftwarePackageDownload, handleSoftwarePackageUpload } from "#/server/software/package-routes";
 import { runSoftwareTick } from "#/server/software/tick";
 import { runScheduledReportsTick } from "#/server/reports/scheduled";
@@ -25,7 +27,7 @@ export { RemoteSession } from "#/server/gateway/remote-session";
 const CATALOG_CRON = "23 */6 * * *";
 const THIRD_PARTY_CRON = "11 * * * *";
 /** Older online agents (>=0.10.0, which support `rmm-agent update`) are nudged by cron. */
-const MIN_AGENT_VERSION = "0.12.3";
+const MIN_AGENT_VERSION = "0.13.0";
 
 function websocketOriginOf(value: string | undefined): string {
   const raw = (value ?? "").trim();
@@ -128,6 +130,11 @@ export default {
     ) {
       const workerEnv = (await import("cloudflare:workers")).env;
       return withSecurityHeaders(await handleSoftwarePackageDownload(request, workerEnv), request, workerEnv);
+    }
+    if (url.pathname.startsWith("/api/devices/") && url.pathname.includes("/files/")) {
+      const workerEnv = (await import("cloudflare:workers")).env;
+      const handled = await handleDeviceFileBrowserRequest(request, workerEnv);
+      if (handled) return withSecurityHeaders(handled, request, workerEnv);
     }
 
     // TanStack Start reads its own bindings from cloudflare:workers.
@@ -262,6 +269,17 @@ export default {
         })
         .catch((error) => {
           console.error("remote session sweep failed", error);
+        }),
+    );
+    ctx.waitUntil(
+      runTrackedTick(env, "device-files", () => reconcileDeviceFileTransfers(env, scheduledMs))
+        .then((result) => {
+          if (result.expired > 0 || result.cleaned > 0) {
+            console.log("device file sweep", JSON.stringify(result));
+          }
+        })
+        .catch((error) => {
+          console.error("device file sweep failed", error);
         }),
     );
     if (new Date(scheduledMs).getUTCMinutes() % 5 === 0) {

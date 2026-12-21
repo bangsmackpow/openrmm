@@ -144,6 +144,54 @@ describe("protocol schemas", () => {
     expect(status.type).toBe("remote_session_status");
   });
 
+  it("validates device file transfer frames", () => {
+    const listRequest = serverToAgentMessageSchema.parse({
+      type: "file_list_request",
+      requestId: "fl_1",
+    });
+    expect(listRequest.type).toBe("file_list_request");
+    const listResponse = agentToServerMessageSchema.parse({
+      type: "file_list_response",
+      requestId: "fl_1",
+      files: [{ name: "report.txt", sizeBytes: 12, modifiedAt: "2026-12-21T00:00:00Z" }],
+    });
+    expect(listResponse.type).toBe("file_list_response");
+    const transfer = serverToAgentMessageSchema.parse({
+      type: "file_transfer",
+      transferId: "xfr_1",
+      direction: "upload",
+      fileName: "report.txt",
+      sizeBytes: 12,
+      sha256: "a".repeat(64),
+    });
+    expect(transfer.type).toBe("file_transfer");
+    const status = agentToServerMessageSchema.parse({
+      type: "file_transfer_status",
+      transferId: "xfr_1",
+      status: "succeeded",
+      message: "Saved",
+      sizeBytes: 12,
+      sha256: "a".repeat(64),
+    });
+    expect(status.type).toBe("file_transfer_status");
+    expect(() =>
+      serverToAgentMessageSchema.parse({
+        type: "file_transfer",
+        transferId: "xfr_1",
+        direction: "rename",
+        fileName: "report.txt",
+      }),
+    ).toThrow();
+    expect(() =>
+      agentToServerMessageSchema.parse({
+        type: "file_transfer_status",
+        transferId: "xfr_1",
+        status: "running",
+        sha256: "not-a-hash",
+      }),
+    ).toThrow();
+  });
+
   it("validates interactive terminal frames", () => {
     const open = serverToAgentMessageSchema.parse({
       type: "terminal_open",

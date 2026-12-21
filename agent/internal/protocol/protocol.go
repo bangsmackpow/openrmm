@@ -226,6 +226,42 @@ type RemoteSessionStatusMessage struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
+type DeviceFileEntry struct {
+	Name       string `json:"name"`
+	SizeBytes  int64  `json:"sizeBytes"`
+	ModifiedAt string `json:"modifiedAt"`
+}
+
+type DeviceFileListRequestMessage struct {
+	Type      string `json:"type"`
+	RequestID string `json:"requestId"`
+}
+
+type DeviceFileListResponseMessage struct {
+	Type      string            `json:"type"`
+	RequestID string            `json:"requestId"`
+	Files     []DeviceFileEntry `json:"files"`
+	Error     string            `json:"error,omitempty"`
+}
+
+type DeviceFileTransferMessage struct {
+	Type       string `json:"type"`
+	TransferID string `json:"transferId"`
+	Direction  string `json:"direction"`
+	FileName   string `json:"fileName"`
+	SizeBytes  int64  `json:"sizeBytes,omitempty"`
+	SHA256     string `json:"sha256,omitempty"`
+}
+
+type DeviceFileTransferStatusMessage struct {
+	Type       string `json:"type"`
+	TransferID string `json:"transferId"`
+	Status     string `json:"status"`
+	Message    string `json:"message,omitempty"`
+	SizeBytes  int64  `json:"sizeBytes,omitempty"`
+	SHA256     string `json:"sha256,omitempty"`
+}
+
 // Terminal frames drive an interactive PowerShell/Bash shell over the control socket.
 type TerminalOpenMessage struct {
 	Type       string `json:"type"`

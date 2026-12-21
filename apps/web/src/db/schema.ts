@@ -22,9 +22,11 @@ export const tenantSettings = sqliteTable("tenant_settings", {
   requireScriptApproval: integer("require_script_approval").notNull().default(0),
   requireTerminalApproval: integer("require_terminal_approval").notNull().default(0),
   requireRemoteAccessApproval: integer("require_remote_access_approval").notNull().default(0),
+  requireFileTransferApproval: integer("require_file_transfer_approval").notNull().default(0),
   allowTechnicianScripts: integer("allow_technician_scripts").notNull().default(1),
   allowTechnicianTerminal: integer("allow_technician_terminal").notNull().default(1),
   allowTechnicianRemoteAccess: integer("allow_technician_remote_access").notNull().default(1),
+  allowTechnicianFileTransfer: integer("allow_technician_file_transfer").notNull().default(1),
   allowTechnicianSoftware: integer("allow_technician_software").notNull().default(1),
   allowTechnicianPatches: integer("allow_technician_patches").notNull().default(1),
   allowTechnicianVulnerabilities: integer("allow_technician_vulnerabilities").notNull().default(1),
@@ -553,6 +555,36 @@ export const remoteSessions = sqliteTable(
     endedReason: text("ended_reason"),
   },
   (table) => [index("remote_sessions_tenant_created_idx").on(table.tenantId, table.createdAt)],
+);
+
+/** Upload/download/delete operations scoped to the endpoint's fixed C:\rmm folder. */
+export const deviceFileTransfers = sqliteTable(
+  "device_file_transfers",
+  {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    deviceId: text("device_id").notNull(),
+    /** upload (console -> endpoint), download (endpoint -> console), delete. */
+    direction: text("direction").notNull(),
+    fileName: text("file_name").notNull(),
+    sizeBytes: integer("size_bytes").notNull().default(0),
+    sha256: text("sha256"),
+    r2Key: text("r2_key"),
+    status: text("status").notNull().default("queued"),
+    message: text("message"),
+    requestedBy: text("requested_by").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    dispatchedAt: text("dispatched_at"),
+    startedAt: text("started_at"),
+    completedAt: text("completed_at"),
+  },
+  (table) => [
+    index("device_file_transfers_tenant_created_idx").on(table.tenantId, table.createdAt),
+    index("device_file_transfers_device_created_idx").on(table.deviceId, table.createdAt),
+    index("device_file_transfers_status_idx").on(table.status),
+  ],
 );
 
 /**

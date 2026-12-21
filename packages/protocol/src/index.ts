@@ -218,6 +218,48 @@ export const remoteSessionStatusMessageSchema = z.object({
 });
 export type RemoteSessionStatusMessage = z.infer<typeof remoteSessionStatusMessageSchema>;
 
+/** Files in the endpoint's fixed C:\rmm drop folder (agent 0.13.0+). */
+export const deviceFileEntrySchema = z.object({
+  name: z.string().min(1).max(200),
+  sizeBytes: z.number().int().nonnegative(),
+  modifiedAt: z.string().min(1).max(64),
+});
+export type DeviceFileEntry = z.infer<typeof deviceFileEntrySchema>;
+
+export const deviceFileListRequestMessageSchema = z.object({
+  type: z.literal("file_list_request"),
+  requestId: z.string().min(1).max(128),
+});
+export type DeviceFileListRequestMessage = z.infer<typeof deviceFileListRequestMessageSchema>;
+
+export const deviceFileListResponseMessageSchema = z.object({
+  type: z.literal("file_list_response"),
+  requestId: z.string().min(1).max(128),
+  files: z.array(deviceFileEntrySchema).max(500).default([]),
+  error: z.string().max(500).optional(),
+});
+export type DeviceFileListResponseMessage = z.infer<typeof deviceFileListResponseMessageSchema>;
+
+export const deviceFileTransferMessageSchema = z.object({
+  type: z.literal("file_transfer"),
+  transferId: z.string().min(1).max(128),
+  direction: z.enum(["upload", "download", "delete"]),
+  fileName: z.string().min(1).max(200),
+  sizeBytes: z.number().int().nonnegative().optional(),
+  sha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+});
+export type DeviceFileTransferMessage = z.infer<typeof deviceFileTransferMessageSchema>;
+
+export const deviceFileTransferStatusMessageSchema = z.object({
+  type: z.literal("file_transfer_status"),
+  transferId: z.string().min(1).max(128),
+  status: z.enum(["running", "succeeded", "failed"]),
+  message: z.string().max(500).optional(),
+  sizeBytes: z.number().int().nonnegative().optional(),
+  sha256: z.string().regex(/^[a-fA-F0-9]{64}$/).optional(),
+});
+export type DeviceFileTransferStatusMessage = z.infer<typeof deviceFileTransferStatusMessageSchema>;
+
 /** Interactive PowerShell/terminal session relayed over the agent control socket. */
 export const terminalOpenMessageSchema = z.object({
   type: z.literal("terminal_open"),
@@ -405,6 +447,8 @@ export const serverToAgentMessageSchema = z.discriminatedUnion("type", [
   patchRebootCancelMessageSchema,
   softwareInventoryScanMessageSchema,
   softwareUninstallMessageSchema,
+  deviceFileListRequestMessageSchema,
+  deviceFileTransferMessageSchema,
 ]);
 export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
 
@@ -469,6 +513,8 @@ export const agentToServerMessageSchema = z.discriminatedUnion("type", [
   terminalOpenedMessageSchema,
   terminalOutputMessageSchema,
   terminalExitMessageSchema,
+  deviceFileListResponseMessageSchema,
+  deviceFileTransferStatusMessageSchema,
   patchOperationStatusMessageSchema,
 ]);
 export type AgentToServerMessage = z.infer<typeof agentToServerMessageSchema>;

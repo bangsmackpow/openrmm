@@ -2,6 +2,7 @@ import {
   Check,
   CircleAlert,
   Copy,
+  FolderOpen,
   LoaderCircle,
   Monitor,
   RefreshCw,
@@ -9,6 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { formatDateTime, friendlyError } from "#/lib/format";
+import { DeviceFilesDialog } from "#/components/DeviceFilesPanel";
 import {
   endRemoteSessionFn,
   getRemoteSessionFn,
@@ -223,6 +225,7 @@ export function RemoteAccessDialog({
 
   const [waitSeconds, setWaitSeconds] = useState(0);
   const [nowMs, setNowMs] = useState<number | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
   const waitSessionId = remoteSession?.sessionId ?? null;
   const waitServerReady = Boolean(remoteStatus?.serverConnected && remoteStatus?.tlsFingerprint);
   const waitViewerConnected = Boolean(remoteStatus?.viewerConnected);
@@ -355,6 +358,15 @@ export function RemoteAccessDialog({
           <button
             type="button"
             className="btn btn-sm"
+            onClick={() => setFilesOpen(true)}
+            data-testid="remote-open-files"
+            title="Upload, download, or delete files in the endpoint's C:\rmm folder"
+          >
+            <FolderOpen className="h-3.5 w-3.5" /> Files
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
             onClick={() => void copyText(command, "remote-command")}
             disabled={ended}
           >
@@ -459,6 +471,14 @@ export function RemoteAccessDialog({
           </div>
         )}
       </div>
+      {filesOpen && (
+        <DeviceFilesDialog
+          deviceId={remoteSession.deviceId}
+          deviceName={remoteSession.deviceName}
+          online={!ended || Boolean(status?.serverConnected)}
+          onClose={() => setFilesOpen(false)}
+        />
+      )}
     </div>
   );
 }

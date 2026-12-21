@@ -141,6 +141,20 @@
       "when": 1797825448365,
       "tag": "0019_wise_riptide",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797828304632,
+      "tag": "0020_small_adam_warlock",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797828958067,
+      "tag": "0021_lean_doctor_strange",
+      "breakpoints": true
     }
   ]
 }
