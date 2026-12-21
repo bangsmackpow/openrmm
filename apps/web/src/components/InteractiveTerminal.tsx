@@ -6,7 +6,9 @@ import { friendlyError } from "#/lib/format";
 import { startTerminalFn } from "#/server/functions/terminal";
 
 const MAX_OUTPUT_CHARS = 300_000;
-const CONNECT_TIMEOUT_MS = 15_000;
+const CONNECT_TIMEOUT_MS = 30_000;
+const HEARTBEAT_INTERVAL_MS = 20_000;
+const HEARTBEAT_TIMEOUT_MS = 55_000;
 
 type TerminalStatus = "idle" | "connecting" | "connected" | "exited";
 
@@ -46,6 +48,8 @@ export function InteractiveTerminal({
   const outputRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const connectTimerRef = useRef<number | null>(null);
+  const heartbeatTimerRef = useRef<number | null>(null);
+  const heartbeatDeadlineRef = useRef(0);
   const draftRef = useRef("");
   const autoStartedRef = useRef(false);
   const mountedRef = useRef(true);
@@ -54,6 +58,13 @@ export function InteractiveTerminal({
     if (connectTimerRef.current !== null) {
       window.clearTimeout(connectTimerRef.current);
       connectTimerRef.current = null;
+    }
+  }
+
+  function clearHeartbeat() {
+    if (heartbeatTimerRef.current !== null) {
+      window.clearInterval(heartbeatTimerRef.current);
+      heartbeatTimerRef.current = null;
     }
   }
 
@@ -67,6 +78,7 @@ export function InteractiveTerminal({
 
   function disposeSocket(sendClose: boolean) {
     clearConnectTimer();
+    clearHeartbeat();
     const socket = socketRef.current;
     socketRef.current = null;
     if (!socket) return;
@@ -113,15 +125,43 @@ export function InteractiveTerminal({
         `rmm.ticket.${info.ticket}`,
       ]);
       socketRef.current = socket;
+      let opened = false;
 
       connectTimerRef.current = window.setTimeout(() => {
         if (socketRef.current !== socket) return;
         setError(
-          "No response from the endpoint agent. Make sure the agent is online and updated (0.8.0 or newer), then reconnect.",
+          "No response from the endpoint agent. Make sure the agent is online and updated, then reconnect.",
         );
         setStatus("exited");
+        setInterrupting(false);
         disposeSocket(true);
       }, CONNECT_TIMEOUT_MS);
+
+      socket.onopen = () => {
+        if (socketRef.current !== socket) return;
+        heartbeatDeadlineRef.current = Date.now() + HEARTBEAT_TIMEOUT_MS;
+        clearHeartbeat();
+        heartbeatTimerRef.current = window.setInterval(() => {
+          if (socketRef.current !== socket || socket.readyState !== WebSocket.OPEN) return;
+          if (Date.now() > heartbeatDeadlineRef.current) {
+            setError("Terminal connection stopped responding. Click Reconnect to start a new shell.");
+            setStatus("exited");
+            setInterrupting(false);
+            disposeSocket(false);
+            return;
+          }
+          try {
+            socket.send(JSON.stringify({ type: "ping" }));
+          } catch {
+            // onclose handles the teardown.
+          }
+        }, HEARTBEAT_INTERVAL_MS);
+        try {
+          socket.send(JSON.stringify({ type: "ping" }));
+        } catch {
+          // onclose handles the teardown.
+        }
+      };
 
       socket.onmessage = (message) => {
         if (socketRef.current !== socket) return;
@@ -134,7 +174,11 @@ export function InteractiveTerminal({
         if (!parsedFrame.success) return;
         const frame = parsedFrame.data;
 
-        if (frame.type === "terminal_opened") {
+        if (frame.type === "pong") {
+          heartbeatDeadlineRef.current = Date.now() + HEARTBEAT_TIMEOUT_MS;
+        } else if (frame.type === "terminal_opened") {
+          opened = true;
+          heartbeatDeadlineRef.current = Date.now() + HEARTBEAT_TIMEOUT_MS;
           clearConnectTimer();
           setSessionEngine(
             `${frame.engine}${frame.version ? ` ${frame.version}` : ""}${frame.pid ? ` · PID ${frame.pid}` : ""}`,
@@ -147,6 +191,7 @@ export function InteractiveTerminal({
           appendOutput(frame.data);
         } else if (frame.type === "terminal_exit") {
           clearConnectTimer();
+          clearHeartbeat();
           setStatus("exited");
           setInterrupting(false);
           if (frame.error) {
@@ -156,18 +201,30 @@ export function InteractiveTerminal({
           } else {
             appendOutput("\r\n[Shell exited]\r\n");
           }
+          disposeSocket(false);
         }
       };
       socket.onerror = () => {
         if (socketRef.current !== socket) return;
-        setError("Could not connect to the console terminal gateway.");
+        setError(
+          opened
+            ? "Terminal connection lost."
+            : "Could not connect to the console terminal gateway. Check that the device is online, then reconnect.",
+        );
       };
       socket.onclose = () => {
         if (socketRef.current !== socket) return;
         socketRef.current = null;
         clearConnectTimer();
-        setStatus((previous) => (previous === "exited" ? previous : "exited"));
-        setError((previous) => previous ?? "Terminal connection closed.");
+        clearHeartbeat();
+        setStatus("exited");
+        setError(
+          (previous) =>
+            previous ??
+            (opened
+              ? "Terminal connection closed. Click Reconnect to start a new shell."
+              : "Terminal connection closed before the shell started. The device may have gone offline."),
+        );
         setInterrupting(false);
       };
     } catch (cause) {

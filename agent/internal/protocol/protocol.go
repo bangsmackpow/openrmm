@@ -30,6 +30,29 @@ type JobMessage struct {
 	Signature       string `json:"signature,omitempty"`
 }
 
+// PingMessage is the gateway's application-level liveness probe. Agents
+// respond with a PongMessage so the gateway can detect half-open sockets.
+type PingMessage struct {
+	Type string `json:"type"`
+	At   string `json:"at"`
+}
+
+type PongMessage struct {
+	Type string `json:"type"`
+	At   string `json:"at"`
+}
+
+// UpdateStatusMessage reports the installed service's automatic update state
+// so operators can see why an endpoint is not updating.
+type UpdateStatusMessage struct {
+	Type           string `json:"type"`
+	Status         string `json:"status"`
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion,omitempty"`
+	Message        string `json:"message,omitempty"`
+	CheckedAt      string `json:"checkedAt,omitempty"`
+}
+
 type Capabilities struct {
 	PwshVersion       string `json:"pwshVersion,omitempty"`
 	PowershellVersion string `json:"powershellVersion,omitempty"`
@@ -49,17 +72,17 @@ type HelloMessage struct {
 
 // SoftwareApp is a desired application release pushed from the gateway.
 type SoftwareApp struct {
-	AppID            string `json:"appId"`
-	Name             string `json:"name"`
-	Version          string `json:"version"`
-	DownloadURL      string `json:"downloadUrl"`
-	InstallerType    string `json:"installerType"`
-	InstallArgs      string `json:"installArgs"`
-	DetectionPattern string `json:"detectionPattern,omitempty"`
+	AppID                 string `json:"appId"`
+	Name                  string `json:"name"`
+	Version               string `json:"version"`
+	DownloadURL           string `json:"downloadUrl"`
+	InstallerType         string `json:"installerType"`
+	InstallArgs           string `json:"installArgs"`
+	DetectionPattern      string `json:"detectionPattern,omitempty"`
 	DetectionNameContains string `json:"detectionNameContains,omitempty"`
-	Executable       string `json:"executable,omitempty"`
-	SignerContains   string `json:"signerContains,omitempty"`
-	SHA256           string `json:"sha256,omitempty"`
+	Executable            string `json:"executable,omitempty"`
+	SignerContains        string `json:"signerContains,omitempty"`
+	SHA256                string `json:"sha256,omitempty"`
 }
 
 type SoftwareMessage struct {

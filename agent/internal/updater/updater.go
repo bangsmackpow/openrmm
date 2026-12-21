@@ -27,6 +27,7 @@ import (
 
 const (
 	defaultCheckInterval = 6 * time.Hour
+	defaultRetryInterval = 15 * time.Minute
 	maxManifestBytes     = 16 * 1024
 	maxBinaryBytes       = 64 * 1024 * 1024
 	manifestPath         = "/download/rmm-agent.json"
@@ -52,13 +53,44 @@ type Updater struct {
 	manifestPublicKey ed25519.PublicKey
 
 	checkInterval time.Duration
+	retryInterval time.Duration
 	initialDelay  time.Duration
+	onStatus      func(Status)
 
 	// Test seams.
 	executablePath  string
 	applyFn         func(ctx context.Context, stagedPath, targetPath, stateDir string) error
 	applyDetachedFn func(ctx context.Context, stagedPath, targetPath, stateDir string, delaySeconds int) error
 	verifyFn        func(ctx context.Context, stagedPath, expectedVersion string) error
+}
+
+// Status is the outcome of one automatic update check, reported over the
+// control connection so operators can diagnose endpoints that fail to update.
+type Status struct {
+	State          string
+	CurrentVersion string
+	LatestVersion  string
+	Message        string
+	CheckedAt      time.Time
+}
+
+// SetStatusCallback registers a listener for update check outcomes. Call it
+// before Run; the callback may be invoked from the updater goroutine.
+func (u *Updater) SetStatusCallback(callback func(Status)) {
+	u.onStatus = callback
+}
+
+func (u *Updater) reportStatus(state, latestVersion, message string) {
+	if u.onStatus == nil {
+		return
+	}
+	u.onStatus(Status{
+		State:          state,
+		CurrentVersion: u.currentVersion,
+		LatestVersion:  latestVersion,
+		Message:        message,
+		CheckedAt:      time.Now().UTC(),
+	})
 }
 
 // UpdateResult reports a one-shot update check triggered from the console.
@@ -83,6 +115,7 @@ func New(server, currentVersion, stateDir string, logger *slog.Logger) *Updater 
 		client:            &http.Client{Timeout: 60 * time.Second},
 		manifestPublicKey: signing.DefaultPublicKey(),
 		checkInterval:     defaultCheckInterval,
+		retryInterval:     defaultRetryInterval,
 		// Spread fleet restarts and avoid competing with startup/enrollment.
 		initialDelay:   60*time.Second + time.Duration(time.Now().UnixNano()%int64(5*time.Minute)),
 		executablePath: exe,
@@ -103,9 +136,16 @@ func (u *Updater) Run(ctx context.Context, stop func()) {
 		}
 	}
 	for {
-		applied, err := u.CheckAndApply(ctx, stop)
+		applied, manifest, err := u.checkAndApply(ctx, stop)
 		if err != nil {
-			u.logger.Warn("agent update check failed", "error", err)
+			u.logger.Warn("agent update check failed", "error", err, "latestVersion", manifest.Version)
+			u.reportStatus("failed", manifest.Version, err.Error())
+		} else if applied {
+			u.logger.Info("agent update check", "currentVersion", u.currentVersion, "latestVersion", manifest.Version, "updateAvailable", true)
+			u.reportStatus("staged", manifest.Version, "Update staged; restarting into the new version.")
+		} else {
+			u.logger.Info("agent update check", "currentVersion", u.currentVersion, "latestVersion", manifest.Version, "updateAvailable", false)
+			u.reportStatus("up_to_date", manifest.Version, "")
 		}
 		if applied {
 			return
@@ -113,6 +153,13 @@ func (u *Updater) Run(ctx context.Context, stop func()) {
 		interval := u.checkInterval
 		if interval <= 0 {
 			interval = defaultCheckInterval
+		}
+		if err != nil {
+			retry := u.retryInterval
+			if retry <= 0 {
+				retry = defaultRetryInterval
+			}
+			interval = retry
 		}
 		timer := time.NewTimer(interval)
 		select {
@@ -127,22 +174,27 @@ func (u *Updater) Run(ctx context.Context, stop func()) {
 // CheckAndApply performs one manifest check. It returns applied=true when a
 // newer build was staged and the apply helper was launched.
 func (u *Updater) CheckAndApply(ctx context.Context, stop func()) (bool, error) {
+	applied, _, err := u.checkAndApply(ctx, stop)
+	return applied, err
+}
+
+func (u *Updater) checkAndApply(ctx context.Context, stop func()) (bool, Manifest, error) {
 	if u.server == "" {
-		return false, errors.New("updater: server URL is empty")
+		return false, Manifest{}, errors.New("updater: server URL is empty")
 	}
 	manifest, err := u.fetchManifest(ctx)
 	if err != nil {
-		return false, err
+		return false, Manifest{}, err
 	}
 	if compareVersions(manifest.Version, u.currentVersion) <= 0 {
-		return false, nil
+		return false, manifest, nil
 	}
 
 	target := u.executablePath
 	if target == "" {
 		exe, exeErr := os.Executable()
 		if exeErr != nil {
-			return false, fmt.Errorf("resolve executable path: %w", exeErr)
+			return false, manifest, fmt.Errorf("resolve executable path: %w", exeErr)
 		}
 		target = exe
 	}
@@ -152,7 +204,7 @@ func (u *Updater) CheckAndApply(ctx context.Context, stop func()) (bool, error) 
 	staged := filepath.Join(filepath.Dir(target), stagedFilename)
 
 	if err := u.downloadBinary(ctx, manifest, staged); err != nil {
-		return false, err
+		return false, manifest, err
 	}
 	verify := u.verifyFn
 	if verify == nil {
@@ -160,7 +212,7 @@ func (u *Updater) CheckAndApply(ctx context.Context, stop func()) (bool, error) 
 	}
 	if err := verify(ctx, staged, manifest.Version); err != nil {
 		_ = os.Remove(staged)
-		return false, fmt.Errorf("verify downloaded agent version: %w", err)
+		return false, manifest, fmt.Errorf("verify downloaded agent version: %w", err)
 	}
 
 	apply := u.applyFn
@@ -169,7 +221,7 @@ func (u *Updater) CheckAndApply(ctx context.Context, stop func()) (bool, error) 
 	}
 	if err := apply(ctx, staged, target, u.stateDir); err != nil {
 		_ = os.Remove(staged)
-		return false, fmt.Errorf("launch update helper: %w", err)
+		return false, manifest, fmt.Errorf("launch update helper: %w", err)
 	}
 
 	u.logger.Info("agent update staged; restarting into new version",
@@ -180,7 +232,7 @@ func (u *Updater) CheckAndApply(ctx context.Context, stop func()) (bool, error) 
 	if stop != nil {
 		stop()
 	}
-	return true, nil
+	return true, manifest, nil
 }
 
 // CheckAndStageUpdate performs a one-shot manifest check from a separate CLI

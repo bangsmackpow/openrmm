@@ -14,7 +14,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"builtnetworks.com/rmm/agent/internal/signing"
 )
@@ -138,6 +141,59 @@ func TestCheckAndApplyStagesNewerVerifiedBuild(t *testing.T) {
 	}
 	if string(stagedBytes) != string(newBinary) {
 		t.Fatalf("staged content mismatch: %q", stagedBytes)
+	}
+}
+
+func TestRunReportsFailureAndRetriesBeforeNextSixHourCheck(t *testing.T) {
+	var requests atomic.Int32
+	manifestBody := signedManifest("0.5.0", hex.EncodeToString(make([]byte, 32)), 0)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path == "/download/rmm-agent.json" {
+			_, _ = io.WriteString(w, manifestBody)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	updater, _ := newTestUpdater(t, server.URL)
+	updater.initialDelay = 0
+	updater.checkInterval = time.Hour
+	updater.retryInterval = 10 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	var states []Status
+	updater.SetStatusCallback(func(status Status) {
+		mu.Lock()
+		states = append(states, status)
+		mu.Unlock()
+		if status.State == "up_to_date" {
+			cancel()
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		updater.Run(ctx, func() {})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for updater retry")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(states) < 2 || states[0].State != "failed" || states[1].State != "up_to_date" {
+		t.Fatalf("unexpected status sequence: %+v", states)
+	}
+	if states[1].LatestVersion != "0.5.0" {
+		t.Fatalf("expected latest version 0.5.0, got %q", states[1].LatestVersion)
 	}
 }
 

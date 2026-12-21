@@ -29,7 +29,7 @@ import (
 	"builtnetworks.com/rmm/agent/internal/terminal"
 )
 
-const AgentVersion = "0.14.0"
+const AgentVersion = "0.15.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -58,6 +58,9 @@ type Client struct {
 
 	activeMu   sync.Mutex
 	activeJobs map[string]context.CancelFunc
+
+	updateMu     sync.Mutex
+	updateStatus *protocol.UpdateStatusMessage
 
 	software    *software.Manager
 	softwareInv *softwareinv.Manager
@@ -400,11 +403,32 @@ func (c *Client) runConnection(ctx context.Context) error {
 				c.logger.Debug("cancel requested for job that is not running", "jobId", msg.JobID)
 			}
 		case "ping":
-			// Server application-level ping: the WebSocket pong is enough, nothing to do.
+			var msg protocol.PingMessage
+			if err := json.Unmarshal(data, &msg); err != nil {
+				c.logger.Warn("ignoring malformed gateway ping", "error", err)
+				continue
+			}
+			at := msg.At
+			if at == "" {
+				at = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+			c.send(protocol.PongMessage{Type: "pong", At: at}, false)
 		default:
 			// Forward compatibility: ignore unknown server message types.
 		}
 	}
+}
+
+// SetUpdateStatus records the latest automatic update state and sends it to
+// the gateway. It is sent durably so a status produced before the control
+// connection is established is flushed after the next hello.
+func (c *Client) SetUpdateStatus(status protocol.UpdateStatusMessage) {
+	status.Type = "agent_update_status"
+	copyOfStatus := status
+	c.updateMu.Lock()
+	c.updateStatus = &copyOfStatus
+	c.updateMu.Unlock()
+	c.send(status, true)
 }
 
 // The active connection and the outbound frame queue share one mutex. Frames

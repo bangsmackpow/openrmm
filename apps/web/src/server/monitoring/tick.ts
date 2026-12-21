@@ -106,7 +106,26 @@ export async function runMonitoringTick(env: Env): Promise<MonitoringTickResult>
   const jobUpdates: D1PreparedStatement[] = [];
   const JOB_GRACE_MS = 120_000;
   const CANCEL_GRACE_MS = 90_000;
+  const DELIVERY_ACK_TIMEOUT_MS = 90_000;
   for (const job of activeJobs.results ?? []) {
+    if (job.status === "dispatched" && job.dispatched_at) {
+      const dispatchedAt = Date.parse(job.dispatched_at);
+      if (Number.isFinite(dispatchedAt) && now - dispatchedAt >= DELIVERY_ACK_TIMEOUT_MS) {
+        jobUpdates.push(
+          env.DB.prepare(
+            `UPDATE jobs
+                SET status = 'delivery_failed', completed_at = ?, error = ?
+              WHERE id = ? AND tenant_id = ? AND status = 'dispatched'`,
+          ).bind(
+            checkedAt,
+            "Agent did not acknowledge the job within 90 seconds; the connection may be stale.",
+            job.id,
+            job.tenant_id,
+          ),
+        );
+        continue;
+      }
+    }
     if (job.status === "cancelling" && job.cancel_requested_at) {
       const requestedAt = Date.parse(job.cancel_requested_at);
       if (Number.isFinite(requestedAt) && now - requestedAt >= CANCEL_GRACE_MS) {

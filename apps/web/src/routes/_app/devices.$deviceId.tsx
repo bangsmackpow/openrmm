@@ -110,6 +110,25 @@ function sortJobs(list: JobView[]): JobView[] {
   return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 25);
 }
 
+function agentUpdateLabel(status: string | null): string {
+  switch (status) {
+    case "disabled":
+      return "Disabled (not service mode)";
+    case "pending":
+      return "Check scheduled";
+    case "up_to_date":
+      return "Up to date";
+    case "update_available":
+      return "Update available";
+    case "staged":
+      return "Update staged";
+    case "failed":
+      return "Check failed";
+    default:
+      return "No report yet";
+  }
+}
+
 function DeviceDetailPage() {
   const initial = Route.useLoaderData();
   const { deviceId } = Route.useParams();
@@ -1024,6 +1043,34 @@ function DeviceDetailPage() {
               <dd className="truncate text-right text-mist-100">{device.osVersion ?? "Unknown"}</dd>
               <dt className="text-mist-500">Agent</dt>
               <dd className="truncate text-right font-mono text-xs text-mist-100">{device.agentVersion}</dd>
+              <dt className="text-mist-500">Auto-update</dt>
+              <dd className="text-right text-xs">
+                <span
+                  className={
+                    device.agentUpdateStatus === "failed"
+                      ? "font-medium text-red-300"
+                      : device.agentUpdateStatus === "disabled"
+                        ? "font-medium text-amber-200"
+                        : device.agentUpdateStatus === "up_to_date"
+                          ? "font-medium text-emerald-300"
+                          : "text-mist-200"
+                  }
+                >
+                  {agentUpdateLabel(device.agentUpdateStatus)}
+                </span>
+                {device.agentUpdateLatestVersion && (
+                  <span className="text-mist-500"> · latest {device.agentUpdateLatestVersion}</span>
+                )}
+                {device.agentUpdateMessage && (
+                  <span className="mt-0.5 block text-[10.5px] leading-snug text-mist-500">
+                    {device.agentUpdateMessage}
+                  </span>
+                )}
+              </dd>
+              <dt className="text-mist-500">Last update check</dt>
+              <dd className="truncate text-right text-mist-100" suppressHydrationWarning>
+                {device.agentUpdateCheckedAt ? formatRelativeTime(device.agentUpdateCheckedAt) : "-"}
+              </dd>
               <dt className="text-mist-500">PowerShell 7</dt>
               <dd className="truncate text-right font-mono text-xs text-mist-100">
                 {device.capabilities.pwshVersion ?? "Not detected"}

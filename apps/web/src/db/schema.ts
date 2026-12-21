@@ -178,6 +178,10 @@ export const devices = sqliteTable(
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
     lastSeenAt: text("last_seen_at"),
+    agentUpdateStatus: text("agent_update_status"),
+    agentUpdateLatestVersion: text("agent_update_latest_version"),
+    agentUpdateMessage: text("agent_update_message"),
+    agentUpdateCheckedAt: text("agent_update_checked_at"),
   },
   (table) => [
     index("devices_tenant_idx").on(table.tenantId),

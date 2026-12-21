@@ -1,7 +1,7 @@
 import { gatewayStub } from "#/server/gateway/stub";
 import { isoNow } from "#/server/gateway/shared";
 
-export const AGENT_VERSION = "0.14.0";
+export const AGENT_VERSION = "0.15.0";
 
 export const TICK_INTERVALS_MS: Record<string, number> = {
   "software-catalog": 7 * 60 * 60 * 1000,

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"builtnetworks.com/rmm/agent/internal/agent"
+	"builtnetworks.com/rmm/agent/internal/protocol"
 	"builtnetworks.com/rmm/agent/internal/state"
 	"builtnetworks.com/rmm/agent/internal/updater"
 )
@@ -26,12 +27,34 @@ func runDaemon(ctx context.Context, stateDir, serverOverride string, logger *slo
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if autoUpdate && runtime.GOOS == "windows" {
-		updateRunner := updater.New(identity.Server, agent.AgentVersion, stateDir, logger)
-		go updateRunner.Run(runCtx, cancel)
-	}
-
 	client := agent.NewClient(identity, stateDir, autoUpdate, logger)
+	if autoUpdate && runtime.GOOS == "windows" {
+		client.SetUpdateStatus(protocol.UpdateStatusMessage{
+			Type:           "agent_update_status",
+			Status:         "pending",
+			CurrentVersion: agent.AgentVersion,
+			Message:        "Automatic update check runs shortly after startup and every 6 hours.",
+		})
+		updateRunner := updater.New(identity.Server, agent.AgentVersion, stateDir, logger)
+		updateRunner.SetStatusCallback(func(status updater.Status) {
+			client.SetUpdateStatus(protocol.UpdateStatusMessage{
+				Type:           "agent_update_status",
+				Status:         status.State,
+				CurrentVersion: status.CurrentVersion,
+				LatestVersion:  status.LatestVersion,
+				Message:        status.Message,
+				CheckedAt:      status.CheckedAt.UTC().Format(time.RFC3339),
+			})
+		})
+		go updateRunner.Run(runCtx, cancel)
+	} else {
+		client.SetUpdateStatus(protocol.UpdateStatusMessage{
+			Type:           "agent_update_status",
+			Status:         "disabled",
+			CurrentVersion: agent.AgentVersion,
+			Message:        "Automatic updates are only enabled when the agent runs as the Windows service.",
+		})
+	}
 	logger.Info("starting agent",
 		"agentVersion", agent.AgentVersion,
 		"server", identity.Server,

@@ -67,6 +67,16 @@ export async function handleTelemetry(request: Request, env: Env): Promise<Respo
   }
   await recordDeviceWanIp(env, request, device);
 
+  // Any telemetry proves the agent is alive. Throttle updates to once every
+  // two minutes so high-frequency event bursts do not amplify D1 writes.
+  const lastSeenCutoff = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+  await env.DB.prepare(
+    `UPDATE devices SET last_seen_at = ?
+      WHERE id = ? AND tenant_id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)`,
+  )
+    .bind(now, device.id, device.tenant_id, lastSeenCutoff)
+    .run();
+
   // Latest-health heartbeat: one row per device, overwritten in place. The
   // agent sends the latest sample with its periodic rollup upload.
   let acceptedMetrics = 0;

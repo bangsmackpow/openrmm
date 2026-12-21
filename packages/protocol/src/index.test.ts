@@ -10,6 +10,8 @@ import {
   runCommandInputSchema,
   serverToAgentMessageSchema,
   telemetryRequestSchema,
+  terminalClientMessageSchema,
+  terminalServerMessageSchema,
 } from "./index";
 
 function schemaPatchScanSample() {
@@ -74,6 +76,29 @@ describe("protocol schemas", () => {
         jobId: "job_1",
         phase: "finished",
         at: new Date().toISOString(),
+      }),
+    ).toThrow();
+
+    const pong = agentToServerMessageSchema.parse({
+      type: "pong",
+      at: new Date().toISOString(),
+    });
+    expect(pong.type).toBe("pong");
+
+    const updateStatus = agentToServerMessageSchema.parse({
+      type: "agent_update_status",
+      status: "failed",
+      currentVersion: "0.15.0",
+      latestVersion: "0.15.0",
+      message: "download manifest: HTTP 503",
+      checkedAt: new Date().toISOString(),
+    });
+    expect(updateStatus.type).toBe("agent_update_status");
+    expect(() =>
+      agentToServerMessageSchema.parse({
+        type: "agent_update_status",
+        status: "unknown",
+        currentVersion: "0.15.0",
       }),
     ).toThrow();
   });
@@ -231,6 +256,11 @@ describe("protocol schemas", () => {
       exitCode: 0,
     });
     expect(exit.type).toBe("terminal_exit");
+
+    const ping = terminalClientMessageSchema.parse({ type: "ping" });
+    expect(ping.type).toBe("ping");
+    const pong = terminalServerMessageSchema.parse({ type: "pong" });
+    expect(pong.type).toBe("pong");
   });
 
   it("validates Windows patch frames and scan payloads", () => {

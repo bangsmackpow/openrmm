@@ -336,10 +336,17 @@ export const terminalExitMessageSchema = z.object({
 });
 export type TerminalExitMessage = z.infer<typeof terminalExitMessageSchema>;
 
+/** Keepalive response for the browser terminal socket. */
+export const terminalPongMessageSchema = z.object({
+  type: z.literal("pong"),
+});
+export type TerminalPongMessage = z.infer<typeof terminalPongMessageSchema>;
+
 export const terminalServerMessageSchema = z.discriminatedUnion("type", [
   terminalOpenedMessageSchema,
   terminalOutputMessageSchema,
   terminalExitMessageSchema,
+  terminalPongMessageSchema,
 ]);
 export type TerminalServerMessage = z.infer<typeof terminalServerMessageSchema>;
 
@@ -347,6 +354,7 @@ export type TerminalServerMessage = z.infer<typeof terminalServerMessageSchema>;
 export const terminalClientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("input"), data: z.string().min(1).max(64 * 1024) }),
   z.object({ type: z.literal("interrupt") }),
+  z.object({ type: z.literal("ping") }),
   z.object({ type: z.literal("close") }),
 ]);
 export type TerminalClientMessage = z.infer<typeof terminalClientMessageSchema>;
@@ -524,11 +532,31 @@ export type AgentAckMessage = z.infer<typeof agentAckMessageSchema>;
 export type AgentOutputMessage = z.infer<typeof agentOutputMessageSchema>;
 export type AgentExitMessage = z.infer<typeof agentExitMessageSchema>;
 
+/** Agent reply to the gateway's application-level liveness ping. */
+export const agentPongMessageSchema = z.object({
+  type: z.literal("pong"),
+  at: z.string().max(64),
+});
+export type AgentPongMessage = z.infer<typeof agentPongMessageSchema>;
+
+/** Self-reported result of the agent's automatic update check. */
+export const agentUpdateStatusMessageSchema = z.object({
+  type: z.literal("agent_update_status"),
+  status: z.enum(["disabled", "pending", "up_to_date", "update_available", "staged", "failed"]),
+  currentVersion: z.string().min(1).max(64),
+  latestVersion: z.string().max(64).nullable().optional(),
+  message: z.string().max(500).optional(),
+  checkedAt: z.string().max(64).optional(),
+});
+export type AgentUpdateStatusMessage = z.infer<typeof agentUpdateStatusMessageSchema>;
+
 export const agentToServerMessageSchema = z.discriminatedUnion("type", [
   agentHelloMessageSchema,
   agentAckMessageSchema,
   agentOutputMessageSchema,
   agentExitMessageSchema,
+  agentPongMessageSchema,
+  agentUpdateStatusMessageSchema,
   softwareStatusMessageSchema,
   softwareUninstallStatusMessageSchema,
   remoteSessionStatusMessageSchema,

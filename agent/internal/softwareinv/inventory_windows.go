@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -360,11 +361,100 @@ func runMsiUninstall(parent context.Context, productCode string) (bool, error) {
 	return false, errors.New("Windows Installer is busy (1618) after retries")
 }
 
+// expandEnvironment expands %VAR% references in a registry command line.
+func expandEnvironment(value string) string {
+	src, err := windows.UTF16PtrFromString(value)
+	if err != nil {
+		return value
+	}
+	buf := make([]uint16, 32768)
+	n, err := windows.ExpandEnvironmentStrings(src, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || n > uint32(len(buf)) {
+		return value
+	}
+	return windows.UTF16ToString(buf[:n-1])
+}
+
+// firstCommandToken returns argv[0] parsed with the standard Windows command
+// line rules (CommandLineToArgvW).
+func firstCommandToken(commandLine string) (string, bool) {
+	ptr, err := windows.UTF16PtrFromString(commandLine)
+	if err != nil {
+		return "", false
+	}
+	var argc int32
+	argv, err := windows.CommandLineToArgv(ptr, &argc)
+	if err != nil || argc < 1 || argv == nil {
+		return "", false
+	}
+	defer windows.LocalFree(windows.Handle(unsafe.Pointer(argv)))
+	return windows.UTF16PtrToString((*uint16)(unsafe.Pointer(argv[0]))), true
+}
+
+// resolveDirectUninstaller returns the executable to launch directly when a
+// registry UninstallString/QuietUninstallString is a plain executable command.
+// Running cmd.exe via exec.Command re-escapes embedded quotes (producing
+// \"C:\Program Files\...\" which cmd does not recognize), so direct CreateProcess
+// with the original command line is both more reliable and avoids shell parsing.
+func resolveDirectUninstaller(commandLine string) (string, bool) {
+	if strings.ContainsAny(commandLine, "&|<>^\r\n\x00") {
+		return "", false
+	}
+	token, ok := firstCommandToken(commandLine)
+	if !ok {
+		return "", false
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return "", false
+	}
+	lower := strings.ToLower(token)
+	if strings.HasSuffix(lower, ".bat") || strings.HasSuffix(lower, ".cmd") {
+		return "", false
+	}
+	if filepath.IsAbs(token) {
+		info, err := os.Stat(token)
+		if err != nil || info.IsDir() {
+			return "", false
+		}
+		return token, true
+	}
+	if strings.ContainsAny(token, `\/`) {
+		return "", false
+	}
+	if resolved, err := exec.LookPath(token); err == nil {
+		return resolved, true
+	}
+	return "", false
+}
+
+func buildUninstallCommand(ctx context.Context, commandLine string) *exec.Cmd {
+	expanded := expandEnvironment(strings.TrimSpace(commandLine))
+	var cmd *exec.Cmd
+	if exe, ok := resolveDirectUninstaller(expanded); ok {
+		cmd = exec.CommandContext(ctx, exe)
+		cmd.Args = nil
+		executor.ConfigureBackgroundCommand(cmd)
+		cmd.SysProcAttr.CmdLine = expanded
+		return cmd
+	}
+	comspec := os.Getenv("ComSpec")
+	if strings.TrimSpace(comspec) == "" {
+		comspec = "cmd.exe"
+	}
+	cmd = exec.CommandContext(ctx, comspec)
+	cmd.Args = nil
+	executor.ConfigureBackgroundCommand(cmd)
+	// cmd.exe /s strips the first and last quote and preserves the rest, which
+	// handles quoted executable paths with spaces and arguments verbatim.
+	cmd.SysProcAttr.CmdLine = fmt.Sprintf(`"%s" /d /s /c "%s"`, cmd.Path, expanded)
+	return cmd
+}
+
 func runCommandLineUninstall(parent context.Context, commandLine, installLocation string) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, uninstallLimit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "cmd.exe", "/d", "/s", "/c", commandLine)
-	executor.ConfigureBackgroundCommand(cmd)
+	cmd := buildUninstallCommand(ctx, commandLine)
 	if strings.TrimSpace(installLocation) != "" {
 		if info, err := os.Stat(installLocation); err == nil && info.IsDir() {
 			cmd.Dir = filepath.Clean(installLocation)

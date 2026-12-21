@@ -69,6 +69,10 @@ export interface DeviceView {
   wanIpUpdatedAt: string | null;
   online: boolean;
   lastSeenAt: string | null;
+  agentUpdateStatus: string | null;
+  agentUpdateLatestVersion: string | null;
+  agentUpdateMessage: string | null;
+  agentUpdateCheckedAt: string | null;
   createdAt: string;
 }
 
@@ -95,6 +99,10 @@ interface DeviceRow {
   wan_ip_updated_at: string | null;
   created_at: string;
   last_seen_at: string | null;
+  agent_update_status: string | null;
+  agent_update_latest_version: string | null;
+  agent_update_message: string | null;
+  agent_update_checked_at: string | null;
 }
 
 interface DeviceHealthRow {
@@ -152,6 +160,10 @@ function toDeviceView(row: DeviceRow, online: boolean): DeviceView {
     wanIpUpdatedAt: row.wan_ip_updated_at,
     online,
     lastSeenAt: row.last_seen_at,
+    agentUpdateStatus: row.agent_update_status,
+    agentUpdateLatestVersion: row.agent_update_latest_version,
+    agentUpdateMessage: row.agent_update_message,
+    agentUpdateCheckedAt: row.agent_update_checked_at,
     createdAt: row.created_at,
   };
 }

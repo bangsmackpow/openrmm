@@ -5,6 +5,8 @@ import {
   terminalClientMessageSchema,
   type AgentExitMessage,
   type AgentHelloMessage,
+  type AgentPongMessage,
+  type AgentUpdateStatusMessage,
   type DeviceFileEntry,
   type DeviceFileListResponseMessage,
   type DeviceFileTransferStatusMessage,
@@ -38,12 +40,25 @@ import { BUILTIN_SCRIPTS } from "#/server/scripts/builtins";
 import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, stripAnsi, type JobRow } from "./shared";
 import { decryptJobRow, sealText } from "#/server/security/data-crypto";
 import { signJob } from "#/server/security/job-signing";
+import {
+  AGENT_LAST_SEEN_WRITE_INTERVAL_MS,
+  AGENT_LIVENESS_INTERVAL_MS,
+  agentLivenessOverdue,
+  supportsAppLiveness,
+  TERMINAL_HEARTBEAT_TIMEOUT_MS,
+  TERMINAL_OPEN_TIMEOUT_MS,
+} from "./liveness";
 
 type AgentAttachment = {
   kind: "agent";
   deviceId: string;
   tenantId: string;
   connectedAt: string;
+  agentVersion?: string;
+  protocolVersion?: number;
+  lastPingAt?: string;
+  lastPongAt?: string;
+  lastSeenWriteAt?: string;
 };
 
 type ConsoleAttachment = {
@@ -60,6 +75,9 @@ type TerminalAttachment = {
   tenantId: string;
   userId: string;
   connectedAt: string;
+  opened?: boolean;
+  heartbeat?: boolean;
+  lastPingAt?: string;
 };
 
 type Attachment = AgentAttachment | ConsoleAttachment | TerminalAttachment;
@@ -208,17 +226,120 @@ export class Gateway extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    const attachment: AgentAttachment = { kind: "agent", deviceId, tenantId, connectedAt: isoNow() };
+    const now = isoNow();
+    const attachment: AgentAttachment = {
+      kind: "agent",
+      deviceId,
+      tenantId,
+      connectedAt: now,
+      lastSeenWriteAt: now,
+    };
     server.serializeAttachment(attachment);
     this.ctx.acceptWebSocket(server);
+    await this.ensureWatchdogAlarm();
 
-    const now = isoNow();
     await this.env.DB.prepare("UPDATE devices SET last_seen_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?")
       .bind(now, now, deviceId, tenantId)
       .run();
 
     this.broadcast(tenantId, { type: "device.presence", deviceId, online: true, at: now });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Schedule the periodic liveness/terminal watchdog if it is not already
+   * pending. Hibernation-safe: all socket state lives in attachments. */
+  private async ensureWatchdogAlarm(): Promise<void> {
+    try {
+      const existing = await this.ctx.storage.getAlarm();
+      if (existing === null) {
+        await this.ctx.storage.setAlarm(Date.now() + AGENT_LIVENESS_INTERVAL_MS);
+      }
+    } catch (error) {
+      console.warn("Gateway: failed to schedule watchdog alarm", error);
+    }
+  }
+
+  /**
+   * Periodic watchdog:
+   *  - pings liveness-capable agents (0.15.0+) and closes sockets that stop
+   *    answering within two intervals, clearing stale presence and terminals;
+   *  - best-effort app ping to legacy agents (ignored safely);
+   *  - expires terminal sockets whose shell never opened;
+   *  - closes terminal sockets that enabled browser heartbeats and then went
+   *    silent, so orphaned PowerShell processes are killed promptly.
+   */
+  async alarm(): Promise<void> {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let keepAlarm = false;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this.attachment(ws);
+      if (!att) continue;
+      if (att.kind === "agent" && ws.readyState === 1) {
+        keepAlarm = true;
+        if (agentLivenessOverdue(att, nowMs)) {
+          try {
+            ws.close(4002, "agent liveness timeout");
+          } catch {
+            // already closed
+          }
+          continue;
+        }
+        if (!supportsAppLiveness(att.agentVersion)) {
+          try {
+            ws.send(JSON.stringify({ type: "ping", at: nowIso }));
+          } catch {
+            // Legacy socket failures are handled by close events.
+          }
+          continue;
+        }
+        const awaitingPong = Boolean(att.lastPingAt) && (!att.lastPongAt || att.lastPongAt < (att.lastPingAt ?? ""));
+        if (awaitingPong) continue;
+        try {
+          ws.send(JSON.stringify({ type: "ping", at: nowIso }));
+          ws.serializeAttachment({ ...att, lastPingAt: nowIso });
+        } catch {
+          try {
+            ws.close(1011, "could not ping agent");
+          } catch {
+            // already closed
+          }
+        }
+        continue;
+      }
+      if (att.kind === "terminal" && ws.readyState === 1) {
+        keepAlarm = true;
+        const connectedMs = Date.parse(att.connectedAt);
+        if (!att.opened && Number.isFinite(connectedMs) && nowMs - connectedMs >= TERMINAL_OPEN_TIMEOUT_MS) {
+          this.finishTerminal(
+            ws,
+            att.terminalId,
+            "The endpoint agent did not open the shell in time. It may be offline or its control connection may be stale.",
+            4004,
+          );
+          continue;
+        }
+        if (att.heartbeat && att.lastPingAt) {
+          const pingedMs = Date.parse(att.lastPingAt);
+          if (Number.isFinite(pingedMs) && nowMs - pingedMs >= TERMINAL_HEARTBEAT_TIMEOUT_MS) {
+            try {
+              ws.close(4002, "terminal heartbeat timeout");
+            } catch {
+              // already closed
+            }
+          }
+        }
+      }
+    }
+    try {
+      if (keepAlarm) {
+        await this.ctx.storage.setAlarm(Date.now() + AGENT_LIVENESS_INTERVAL_MS);
+      } else {
+        await this.ctx.storage.deleteAlarm();
+      }
+    } catch (error) {
+      console.warn("Gateway: failed to reschedule watchdog alarm", error);
+    }
   }
 
   private async acceptConsole(request: Request): Promise<Response> {
@@ -242,7 +363,7 @@ export class Gateway extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client, headers });
   }
 
-  private acceptTerminal(request: Request): Response {
+  private async acceptTerminal(request: Request): Promise<Response> {
     const terminalId = request.headers.get("x-rmm-terminal-id");
     const deviceId = request.headers.get("x-rmm-device-id");
     const tenantId = request.headers.get("x-rmm-tenant-id");
@@ -277,15 +398,16 @@ export class Gateway extends DurableObject<Env> {
     };
     server.serializeAttachment(attachment);
     this.ctx.acceptWebSocket(server);
+    await this.ensureWatchdogAlarm();
 
     const agent = this.findAgentSocket(deviceId, tenantId);
     if (!agent) {
-      this.sendTerminalExit(server, terminalId, "Device is offline; interactive terminal requires a live agent connection.");
+      this.finishTerminal(server, terminalId, "Device is offline; interactive terminal requires a live agent connection.", 4004);
     } else {
       try {
         agent.send(JSON.stringify({ type: "terminal_open", terminalId, engine }));
       } catch {
-        this.sendTerminalExit(server, terminalId, "Could not reach the agent control connection.");
+        this.finishTerminal(server, terminalId, "Could not reach the agent control connection.", 4004);
       }
     }
     return this.upgradeResponse(client, request);
@@ -301,12 +423,33 @@ export class Gateway extends DurableObject<Env> {
     }
   }
 
+  /** Send the final exit frame and close the browser terminal socket so it
+   * cannot linger as an orphan after the shell is gone. */
+  private finishTerminal(ws: WebSocket, terminalId: string, error: string, code = 1011): void {
+    this.sendTerminalExit(ws, terminalId, error);
+    try {
+      ws.close(code, "terminal ended");
+    } catch {
+      // Socket already gone.
+    }
+  }
+
   private handleTerminalClientFrame(att: TerminalAttachment, ws: WebSocket, data: unknown): void {
     const parsed = terminalClientMessageSchema.safeParse(data);
     if (!parsed.success) return;
     const frame = parsed.data;
-    const agent = this.findAgentSocket(att.deviceId, att.tenantId);
 
+    if (frame.type === "ping") {
+      ws.serializeAttachment({ ...att, heartbeat: true, lastPingAt: isoNow() });
+      try {
+        if (ws.readyState === 1) ws.send(JSON.stringify({ type: "pong" }));
+      } catch {
+        // Socket already gone.
+      }
+      return;
+    }
+
+    const agent = this.findAgentSocket(att.deviceId, att.tenantId);
     if (frame.type === "close") {
       if (agent) {
         try {
@@ -324,7 +467,7 @@ export class Gateway extends DurableObject<Env> {
     }
 
     if (!agent) {
-      this.sendTerminalExit(ws, att.terminalId, "Device connection lost.");
+      this.finishTerminal(ws, att.terminalId, "Device connection lost.", 4004);
       return;
     }
     try {
@@ -334,7 +477,7 @@ export class Gateway extends DurableObject<Env> {
         agent.send(JSON.stringify({ type: "terminal_interrupt", terminalId: att.terminalId }));
       }
     } catch {
-      this.sendTerminalExit(ws, att.terminalId, "Device connection lost.");
+      this.finishTerminal(ws, att.terminalId, "Device connection lost.", 4004);
     }
   }
 
@@ -342,16 +485,22 @@ export class Gateway extends DurableObject<Env> {
     att: AgentAttachment,
     msg: TerminalOpenedMessage | TerminalOutputMessage | TerminalExitMessage,
   ): void {
-    const target = this.ctx.getWebSockets().find((ws) => {
+    let target: WebSocket | null = null;
+    let targetAttachment: TerminalAttachment | null = null;
+    for (const ws of this.ctx.getWebSockets()) {
       const terminal = this.attachment(ws);
-      return (
+      if (
         terminal?.kind === "terminal" &&
         terminal.terminalId === msg.terminalId &&
         terminal.tenantId === att.tenantId &&
         terminal.deviceId === att.deviceId &&
         ws.readyState === 1
-      );
-    });
+      ) {
+        target = ws;
+        targetAttachment = terminal;
+        break;
+      }
+    }
     if (!target) {
       if (msg.type === "terminal_opened") {
         const agent = this.findAgentSocket(att.deviceId, att.tenantId);
@@ -367,6 +516,17 @@ export class Gateway extends DurableObject<Env> {
       target.send(
         JSON.stringify(msg.type === "terminal_output" ? { ...msg, data: stripAnsi(msg.data) } : msg),
       );
+      if (msg.type === "terminal_opened" && targetAttachment) {
+        target.serializeAttachment({ ...targetAttachment, opened: true });
+      }
+      if (msg.type === "terminal_exit") {
+        // The shell is gone; close the browser socket after forwarding exit.
+        try {
+          target.close(1000, "terminal exited");
+        } catch {
+          // already closed
+        }
+      }
     } catch {
       // Terminal socket closed; its close handler stops the agent shell.
     }
@@ -378,11 +538,12 @@ export class Gateway extends DurableObject<Env> {
       if (
         terminal?.kind !== "terminal" ||
         terminal.tenantId !== att.tenantId ||
-        terminal.deviceId !== att.deviceId
+        terminal.deviceId !== att.deviceId ||
+        ws.readyState !== 1
       ) {
         continue;
       }
-      this.sendTerminalExit(ws, terminal.terminalId, "Device connection lost.");
+      this.finishTerminal(ws, terminal.terminalId, "Device connection lost.", 4004);
     }
   }
 
@@ -646,6 +807,14 @@ export class Gateway extends DurableObject<Env> {
       const att = this.attachment(ws);
       if (att?.kind !== "agent" || ws.readyState !== 1 || seen.has(att.deviceId)) continue;
       seen.add(att.deviceId);
+      if (agentLivenessOverdue(att, Date.now())) {
+        try {
+          ws.close(4002, "agent liveness timeout");
+        } catch {
+          // already closed
+        }
+        continue;
+      }
       const device = await this.env.DB.prepare(
         "SELECT agent_version FROM devices WHERE id = ? AND tenant_id = ?",
       )
@@ -681,6 +850,15 @@ export class Gateway extends DurableObject<Env> {
             att.tenantId,
           )
           .run();
+        // An update job normally acknowledges within a second. If it did not,
+        // the socket is half-open or the agent control loop is wedged. Close it
+        // so presence clears and the agent (if alive) reconnects cleanly
+        // instead of every retry landing on the same dead socket.
+        try {
+          ws.close(4002, "agent did not acknowledge update job");
+        } catch {
+          // already closed
+        }
         // Do not immediately enqueue another update job: the failed row above
         // counts as a recent attempt and suppresses further nudges for 30
         // minutes. Falling through here caused a new failed job every minute.
@@ -1136,21 +1314,31 @@ export class Gateway extends DurableObject<Env> {
   }
 
   private findAgentSocket(deviceId: string, tenantId: string): WebSocket | null {
+    const nowMs = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
       const att = this.attachment(ws);
-      if (att?.kind === "agent" && att.deviceId === deviceId && att.tenantId === tenantId && ws.readyState === 1) {
+      if (
+        att?.kind === "agent" &&
+        att.deviceId === deviceId &&
+        att.tenantId === tenantId &&
+        ws.readyState === 1 &&
+        !agentLivenessOverdue(att, nowMs)
+      ) {
         return ws;
       }
     }
     return null;
   }
 
-  /** RPC: device ids whose agent control socket is currently attached. */
+  /** RPC: device ids whose agent control socket is currently attached and live. */
   async getOnlineDeviceIds(): Promise<string[]> {
     const ids = new Set<string>();
+    const nowMs = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
       const att = this.attachment(ws);
-      if (att?.kind === "agent" && ws.readyState === 1) ids.add(att.deviceId);
+      if (att?.kind === "agent" && ws.readyState === 1 && !agentLivenessOverdue(att, nowMs)) {
+        ids.add(att.deviceId);
+      }
     }
     return [...ids];
   }
@@ -1279,6 +1467,14 @@ export class Gateway extends DurableObject<Env> {
     const msg = parsed.data;
     if (msg.type === "hello") {
       await this.handleHello(att, msg, ws);
+      return;
+    }
+    if (msg.type === "pong") {
+      await this.handlePong(att, ws, msg);
+      return;
+    }
+    if (msg.type === "agent_update_status") {
+      await this.handleAgentUpdateStatus(att, msg);
       return;
     }
     if (msg.type === "software_status") {
@@ -1461,6 +1657,15 @@ export class Gateway extends DurableObject<Env> {
 
   private async handleHello(att: AgentAttachment, msg: AgentHelloMessage, ws: WebSocket): Promise<void> {
     const now = isoNow();
+    const current = this.attachment(ws);
+    const base = current?.kind === "agent" ? current : att;
+    ws.serializeAttachment({
+      ...base,
+      agentVersion: msg.agentVersion,
+      protocolVersion: msg.protocolVersion,
+      lastPingAt: undefined,
+      lastPongAt: undefined,
+    });
     const lanIp = msg.capabilities.lanIp?.trim() || null;
     await this.env.DB.prepare(
       `UPDATE devices
@@ -1502,6 +1707,53 @@ export class Gateway extends DurableObject<Env> {
       await this.pushMonitoringPolicy(att, ws);
     } catch (error) {
       console.error("Gateway: failed to push monitoring policy", error);
+    }
+  }
+
+  /** Record a liveness pong and throttle D1 last_seen writes to once per 5 min. */
+  private async handlePong(att: AgentAttachment, ws: WebSocket, _msg: AgentPongMessage): Promise<void> {
+    const now = isoNow();
+    const current = this.attachment(ws);
+    const base = current?.kind === "agent" ? current : att;
+    const lastWriteMs = Date.parse(base.lastSeenWriteAt ?? "");
+    const shouldWrite =
+      !Number.isFinite(lastWriteMs) || Date.now() - lastWriteMs >= AGENT_LAST_SEEN_WRITE_INTERVAL_MS;
+    ws.serializeAttachment({
+      ...base,
+      lastPongAt: now,
+      ...(shouldWrite ? { lastSeenWriteAt: now } : {}),
+    });
+    if (!shouldWrite) return;
+    try {
+      await this.env.DB.prepare(
+        "UPDATE devices SET last_seen_at = ? WHERE id = ? AND tenant_id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)",
+      )
+        .bind(now, att.deviceId, att.tenantId, now)
+        .run();
+    } catch (error) {
+      console.warn("Gateway: failed to refresh device last_seen_at on pong", error);
+    }
+  }
+
+  /** Persist the agent's automatic update diagnostics for the device page. */
+  private async handleAgentUpdateStatus(att: AgentAttachment, msg: AgentUpdateStatusMessage): Promise<void> {
+    const latest = msg.latestVersion?.trim().slice(0, 64) || null;
+    const message = msg.message?.trim().slice(0, 500) || null;
+    const checkedAt =
+      msg.checkedAt && Number.isFinite(Date.parse(msg.checkedAt))
+        ? new Date(msg.checkedAt).toISOString()
+        : isoNow();
+    try {
+      await this.env.DB.prepare(
+        `UPDATE devices
+            SET agent_update_status = ?, agent_update_latest_version = ?,
+                agent_update_message = ?, agent_update_checked_at = ?
+          WHERE id = ? AND tenant_id = ?`,
+      )
+        .bind(msg.status, latest, message, checkedAt, att.deviceId, att.tenantId)
+        .run();
+    } catch (error) {
+      console.warn("Gateway: failed to store agent update status", error);
     }
   }
 
