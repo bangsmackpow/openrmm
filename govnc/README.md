@@ -1,7 +1,14 @@
 # GoVNC (vendored and extended for OpenRMM)
 
-This directory is a vendored copy of [bangsmackpow/govnc](https://github.com/bangsmackpow/govnc) 1.1.0 (MIT, see
-`LICENSE`), extended into a client/server pair for OpenRMM remote support:
+This directory is the vendored legacy Windows C# **1.3.8** reference copy (MIT, see `LICENSE`) of
+[bangsmackpow/govnc](https://github.com/bangsmackpow/govnc), extended into a WebSocket-relay client/server pair
+for OpenRMM remote support. Canonical development — including the Go 2.0 cross-platform viewer/server rewrite
+(Milestone 1 implemented and CI/release-dry-run verified, pending manual macOS TCC and Windows agent UAC/lock/
+SAS validation) — lives in the canonical repository. Production remains pinned to 1.3.8; see its
+[ROADMAP.md](https://github.com/bangsmackpow/govnc/blob/main/ROADMAP.md) for the next steps. Do not add new
+features to this vendored copy; make changes upstream and re-stage.
+
+Legacy Windows 1.3.8 extensions:
 
 - `src/WsStream.cs` adds a WebSocket binary-stream transport; `GoVNC.exe --relay <wss-url>` connects to an
   OpenRMM `RemoteSession` relay instead of a TCP host.
