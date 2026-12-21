@@ -1,5 +1,6 @@
 import { gatewayStub } from "#/server/gateway/stub";
 import { isoNow } from "#/server/gateway/shared";
+import { jobSigningPublicKey } from "#/server/security/job-signing";
 
 export const AGENT_VERSION = "0.15.0";
 
@@ -257,6 +258,7 @@ export async function handleHealthRequest(env: Env): Promise<Response> {
     version: AGENT_VERSION,
     time: new Date().toISOString(),
     latencyMs: Date.now() - started,
+    jobSigningPublicKey: jobSigningPublicKey(env),
     ...(error ? { error } : {}),
   };
   return new Response(JSON.stringify(body), {

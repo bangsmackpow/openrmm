@@ -34,7 +34,7 @@ export function jobSigningPayload(job: ProtocolJob): string {
   ].join("\n");
 }
 
-export function signJob(env: Env, job: ProtocolJob): string {
+export function jobSigningKeyPair(env: Env): nacl.SignKeyPair {
   const raw = env.JOB_SIGNING_PRIVATE_KEY?.trim();
   if (!raw) {
     throw new Error("JOB_SIGNING_PRIVATE_KEY is not configured; refusing to dispatch unsigned jobs.");
@@ -43,7 +43,21 @@ export function signJob(env: Env, job: ProtocolJob): string {
   if (seed.length !== nacl.sign.seedLength) {
     throw new Error(`JOB_SIGNING_PRIVATE_KEY must decode to ${nacl.sign.seedLength} bytes (got ${seed.length}).`);
   }
-  const keyPair = nacl.sign.keyPair.fromSeed(seed);
+  return nacl.sign.keyPair.fromSeed(seed);
+}
+
+/** Derived Ed25519 public key for the configured job signing secret. Useful
+ * for health diagnostics; it must match the key embedded in agent 0.11.0+. */
+export function jobSigningPublicKey(env: Env): string | null {
+  try {
+    return encodeBase64(jobSigningKeyPair(env).publicKey);
+  } catch {
+    return null;
+  }
+}
+
+export function signJob(env: Env, job: ProtocolJob): string {
+  const keyPair = jobSigningKeyPair(env);
   const signature = nacl.sign.detached(encoder.encode(jobSigningPayload(job)), keyPair.secretKey);
   return encodeBase64(signature);
 }
