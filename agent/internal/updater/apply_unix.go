@@ -53,12 +53,15 @@ func launchUnixApplyHelper(stagedPath, targetPath, stateDir string, delaySeconds
 			"--delay-seconds", strconv.Itoa(delaySeconds),
 		)
 	}
-	cmd := exec.Command(stagedPath, args...)
+	return launchSetsidApplyHelper(stagedPath, args)
+}
+
+func launchSetsidApplyHelper(executable string, args []string) error {
+	cmd := exec.Command(executable, args...)
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
-	// Start a new session so the helper survives the service cgroup/session
-	// teardown that happens when the current agent exits.
+	// Fallback: start a new session so the helper survives agent shutdown.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -101,11 +104,21 @@ func RunApplyUpdate(args []string) error {
 	logPath := fs.String("log", "", "update log file")
 	stopService := fs.Bool("stop-service", false, "stop the service before swapping (one-shot update)")
 	delaySeconds := fs.Int("delay-seconds", 0, "seconds to wait before stopping the service")
+	detached := fs.Bool("detached", false, "already running outside the agent service cgroup/session")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if strings.TrimSpace(*target) == "" || strings.TrimSpace(*staged) == "" {
 		return fmt.Errorf("--target and --staged are required")
+	}
+	if !*detached {
+		executable, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve updater helper executable: %w", err)
+		}
+		fullArgs := append([]string{"apply-update"}, args...)
+		fullArgs = append(fullArgs, "--detached")
+		return launchDetachedApplyHelper(executable, fullArgs)
 	}
 	logLine := func(format string, values ...any) {
 		message := fmt.Sprintf(format, values...)
