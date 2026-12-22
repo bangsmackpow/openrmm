@@ -54,10 +54,16 @@ type UpdateStatusMessage struct {
 }
 
 type Capabilities struct {
-	PwshVersion       string `json:"pwshVersion,omitempty"`
-	PowershellVersion string `json:"powershellVersion,omitempty"`
-	OSVersion         string `json:"osVersion,omitempty"`
-	LanIP             string `json:"lanIp,omitempty"`
+	PwshVersion        string `json:"pwshVersion,omitempty"`
+	PowershellVersion  string `json:"powershellVersion,omitempty"`
+	BashVersion        string `json:"bashVersion,omitempty"`
+	OSVersion          string `json:"osVersion,omitempty"`
+	LanIP              string `json:"lanIp,omitempty"`
+	ServiceManager     string `json:"serviceManager,omitempty"`
+	RemoteDesktop      bool   `json:"remoteDesktop,omitempty"`
+	PatchManagement    bool   `json:"patchManagement,omitempty"`
+	SoftwareManagement bool   `json:"softwareManagement,omitempty"`
+	Terminal           bool   `json:"terminal,omitempty"`
 }
 
 type HelloMessage struct {

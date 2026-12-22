@@ -60,15 +60,37 @@ func (e *Executor) ConfigureAgentContext(agentPath, stateDir string, serviceMode
 // DetectCapabilities probes which script engines are installed. This is best-effort:
 // missing engines are reported as empty strings.
 func DetectCapabilities() protocol.Capabilities {
-	caps := protocol.Capabilities{OSVersion: detectOSVersion(), LanIP: netinfo.PrimaryLANIPv4()}
+	return DetectCapabilitiesForMode(false)
+}
+
+// DetectCapabilitiesForMode additionally reports the supervision environment
+// and platform feature flags so the control plane can gate Windows-only actions.
+func DetectCapabilitiesForMode(serviceMode bool) protocol.Capabilities {
+	caps := protocol.Capabilities{
+		OSVersion:      detectOSVersion(),
+		LanIP:          netinfo.PrimaryLANIPv4(),
+		ServiceManager: detectServiceManager(serviceMode),
+	}
+	terminalReady := false
 	if engine, err := resolveEngine("pwsh"); err == nil {
 		caps.PwshVersion = engine.Version
+		terminalReady = true
 	}
 	if runtime.GOOS == "windows" {
 		if engine, err := resolveEngine("powershell"); err == nil {
 			caps.PowershellVersion = engine.Version
+			terminalReady = true
+		}
+		caps.RemoteDesktop = true
+		caps.PatchManagement = true
+		caps.SoftwareManagement = true
+	} else {
+		if engine, err := resolveEngine("bash"); err == nil {
+			caps.BashVersion = engine.Version
+			terminalReady = true
 		}
 	}
+	caps.Terminal = terminalReady
 	return caps
 }
 

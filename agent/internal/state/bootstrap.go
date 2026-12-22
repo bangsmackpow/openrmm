@@ -32,7 +32,7 @@ func SaveBootstrap(dir string, bootstrap Bootstrap) error {
 	if bootstrap.Server == "" || bootstrap.Token == "" {
 		return errors.New("bootstrap requires both server and token")
 	}
-	if err := os.MkdirAll(dir, dirPermissions); err != nil {
+	if err := secureStateDir(dir); err != nil {
 		return fmt.Errorf("create state directory: %w", err)
 	}
 	data, err := json.MarshalIndent(bootstrap, "", "  ")

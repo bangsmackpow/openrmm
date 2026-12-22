@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { assertDeviceCapability } from "#/lib/device-capabilities";
 import { writeAudit, type MemberContext } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -34,10 +35,11 @@ export async function executeSoftwareUninstall(
   data: SoftwareUninstallInput,
   options: SoftwareUninstallExecutionOptions = {},
 ): Promise<{ operationId: string; page: Awaited<ReturnType<typeof loadDeviceSoftwareInventoryData>> }> {
-  const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
+  const device = await env.DB.prepare("SELECT id, name, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
     .bind(data.deviceId, ctx.tenant.id)
-    .first<{ id: string; name: string }>();
+    .first<{ id: string; name: string; os: string; capabilities: string | null }>();
   if (!device) throw new Error("Device not found in this workspace.");
+  assertDeviceCapability(device, "softwareManagement", "Software uninstall");
   if (data.confirmDeviceName.trim() !== device.name) {
     throw new Error(`Type the exact computer name "${device.name}" to confirm this uninstall.`);
   }

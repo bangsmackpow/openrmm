@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { assertDeviceCapability } from "#/lib/device-capabilities";
 import { isAdminRole, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -96,10 +97,11 @@ export const requestPatchScanFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
     const ctx = await requirePermission("patches");
-    const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
+    const device = await env.DB.prepare("SELECT id, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
-      .first<{ id: string }>();
+      .first<{ id: string; os: string; capabilities: string | null }>();
     if (!device) throw new Error("Device not found in this workspace.");
+    assertDeviceCapability(device, "patchManagement", "Patch management");
 
     const result = await gatewayStub(env).requestPatchScan(ctx.tenant.id, device.id);
     if (!result.delivered) {
@@ -129,10 +131,11 @@ async function createPatchOperation(
   input: { deviceId: string; updateIds: string[]; rebootMode: "never" | "if_required" },
   schedule: { scheduledFor: string | null },
 ): Promise<HydratedOperation> {
-  const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
+  const device = await env.DB.prepare("SELECT id, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
     .bind(input.deviceId, ctx.tenant.id)
-    .first<{ id: string }>();
+    .first<{ id: string; os: string; capabilities: string | null }>();
   if (!device) throw new Error("Device not found in this workspace.");
+  assertDeviceCapability(device, "patchManagement", "Patch installation");
 
   const statusRow = await env.DB.prepare(
     "SELECT * FROM device_patch_status WHERE device_id = ? AND tenant_id = ?",
@@ -388,10 +391,11 @@ export const requestPatchRebootFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
     const ctx = await requirePermission("patches");
-    const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
+    const device = await env.DB.prepare("SELECT id, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
-      .first<{ id: string }>();
+      .first<{ id: string; os: string; capabilities: string | null }>();
     if (!device) throw new Error("Device not found in this workspace.");
+    assertDeviceCapability(device, "patchManagement", "Patch restart");
 
     const result = await gatewayStub(env).requestPatchReboot(
       ctx.tenant.id,
@@ -431,10 +435,11 @@ export const cancelPatchRebootFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
     const ctx = await requirePermission("patches");
-    const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
+    const device = await env.DB.prepare("SELECT id, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
-      .first<{ id: string }>();
+      .first<{ id: string; os: string; capabilities: string | null }>();
     if (!device) throw new Error("Device not found in this workspace.");
+    assertDeviceCapability(device, "patchManagement", "Patch restart");
 
     const result = await gatewayStub(env).cancelPatchReboot(ctx.tenant.id, device.id);
     if (!result.delivered) {

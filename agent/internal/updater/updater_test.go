@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,6 +34,21 @@ func testSigningPublicKey() ed25519.PublicKey {
 func signedManifest(version, sha string, size int64) string {
 	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(testSigningKey, signing.AgentManifestPayload(version, sha, size)))
 	return fmt.Sprintf(`{"version":%q,"sha256":%q,"size":%d,"signature":%q}`, version, sha, size, signature)
+}
+
+func signedManifestV2(version string, platforms map[string]signing.AgentArtifact) string {
+	artifactMap := make(map[string]signing.AgentArtifact, len(platforms))
+	jsonPlatforms := make(map[string]manifestV2Artifact, len(platforms))
+	for key, artifact := range platforms {
+		artifactMap[key] = artifact
+		jsonPlatforms[key] = manifestV2Artifact{File: artifact.File, SHA256: artifact.SHA256, Size: artifact.Size}
+	}
+	signature := base64.StdEncoding.EncodeToString(ed25519.Sign(testSigningKey, signing.AgentManifestV2Payload(version, artifactMap)))
+	body, err := json.Marshal(manifestV2{Schema: 2, Version: version, Platforms: jsonPlatforms, Signature: signature})
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
 }
 
 func TestCompareVersions(t *testing.T) {
@@ -84,6 +102,9 @@ func newTestUpdater(t *testing.T, serverURL string) (*Updater, string) {
 	updater := New(serverURL, "0.5.0", stateDir, logger)
 	updater.client = &http.Client{}
 	updater.manifestPublicKey = testSigningPublicKey()
+	// Existing tests exercise the legacy Windows manifest fallback; dedicated
+	// tests override platform to cover the signed v2 per-platform manifest.
+	updater.platform = "windows-amd64"
 	return updater, stateDir
 }
 
@@ -320,6 +341,102 @@ func TestCheckAndStageUpdateStagesAndLaunchesDetachedHelper(t *testing.T) {
 	}
 	if string(stagedBytes) != string(newBinary) {
 		t.Fatalf("staged content mismatch: %q", stagedBytes)
+	}
+}
+
+func TestParseManifestV2SelectsPlatformArtifact(t *testing.T) {
+	digest := hex.EncodeToString(make([]byte, 32))
+	body := signedManifestV2("0.16.0", map[string]signing.AgentArtifact{
+		"windows-amd64": {File: "rmm-agent.exe", SHA256: digest, Size: 10},
+		"linux-amd64":   {File: "rmm-agent-linux-amd64", SHA256: digest, Size: 20},
+		"darwin-arm64":  {File: "rmm-agent-darwin-arm64", SHA256: digest, Size: 30},
+	})
+	manifest, err := parseManifestV2WithKey([]byte(body), testSigningPublicKey(), "linux-amd64")
+	if err != nil {
+		t.Fatalf("parseManifestV2WithKey: %v", err)
+	}
+	if manifest.Version != "0.16.0" || manifest.File != "rmm-agent-linux-amd64" || manifest.Size != 20 || manifest.SHA256 != digest {
+		t.Fatalf("unexpected manifest: %+v", manifest)
+	}
+	if _, err := parseManifestV2WithKey([]byte(body), testSigningPublicKey(), "linux-arm64"); err == nil {
+		t.Fatal("expected missing platform error")
+	}
+	tampered := strings.Replace(body, "rmm-agent-linux-amd64", "rmm-agent-linux-arm64", 1)
+	if _, err := parseManifestV2WithKey([]byte(tampered), testSigningPublicKey(), "linux-amd64"); err == nil {
+		t.Fatal("expected signature failure after tampering")
+	}
+	unsafe := signedManifestV2("0.16.0", map[string]signing.AgentArtifact{
+		"linux-amd64": {File: "../rmm-agent-linux-amd64", SHA256: digest, Size: 20},
+	})
+	if _, err := parseManifestV2WithKey([]byte(unsafe), testSigningPublicKey(), "linux-amd64"); err == nil {
+		t.Fatal("expected unsafe artifact filename to fail")
+	}
+}
+
+func TestStagedPlatformManifestVerifiesWithEmbeddedKey(t *testing.T) {
+	manifestPath := filepath.Join("..", "..", "..", "apps", "web", "public", "download", "rmm-agent-manifest-v2.json")
+	body, err := os.ReadFile(manifestPath)
+	if os.IsNotExist(err) {
+		t.Skip("staged agent manifest not generated; run pnpm stage:agent to verify cross-language signing")
+	}
+	if err != nil {
+		t.Fatalf("read staged manifest: %v", err)
+	}
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	manifest, err := parseManifestV2WithKey(body, signing.DefaultPublicKey(), platform)
+	if err != nil {
+		t.Fatalf("verify staged manifest for %s: %v", platform, err)
+	}
+	if manifest.Version == "" || manifest.File == "" || manifest.SHA256 == "" {
+		t.Fatalf("incomplete staged manifest: %+v", manifest)
+	}
+	legacyPath := filepath.Join("..", "..", "..", "apps", "web", "public", "download", "rmm-agent.json")
+	legacyBody, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatalf("read staged legacy manifest: %v", err)
+	}
+	if _, err := parseManifestWithKey(legacyBody, signing.DefaultPublicKey()); err != nil {
+		t.Fatalf("verify staged legacy manifest: %v", err)
+	}
+}
+
+func TestCheckAndApplyDownloadsPlatformV2Artifact(t *testing.T) {
+	newBinary := []byte("linux-agent-binary")
+	sum := sha256.Sum256(newBinary)
+	digest := hex.EncodeToString(sum[:])
+	manifestBody := signedManifestV2("0.16.0", map[string]signing.AgentArtifact{
+		"linux-amd64": {File: "rmm-agent-linux-amd64", SHA256: digest, Size: int64(len(newBinary))},
+	})
+	var requestedPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/download/rmm-agent-manifest-v2.json":
+			_, _ = io.WriteString(w, manifestBody)
+		case "/download/rmm-agent-linux-amd64":
+			requestedPath = r.URL.Path
+			_, _ = w.Write(newBinary)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	targetDir := t.TempDir()
+	target := filepath.Join(targetDir, "rmm-agent")
+	if err := os.WriteFile(target, []byte("old-agent"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	updater, _ := newTestUpdater(t, server.URL)
+	updater.platform = "linux-amd64"
+	updater.executablePath = target
+	updater.verifyFn = func(context.Context, string, string) error { return nil }
+	updater.applyFn = func(context.Context, string, string, string) error { return nil }
+	applied, err := updater.CheckAndApply(context.Background(), func() {})
+	if err != nil {
+		t.Fatalf("CheckAndApply: %v", err)
+	}
+	if !applied || requestedPath != "/download/rmm-agent-linux-amd64" {
+		t.Fatalf("applied=%v downloaded=%q", applied, requestedPath)
 	}
 }
 

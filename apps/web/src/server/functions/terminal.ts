@@ -10,6 +10,7 @@ import {
   findUsableApprovalGrant,
   restoreApprovalGrant,
 } from "#/server/approvals/shared";
+import { assertDeviceCapability } from "#/lib/device-capabilities";
 import { requirePermission, writeAudit, type MemberContext } from "#/server/authz";
 import { mintTerminalTicket } from "#/server/gateway/crypto";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -82,10 +83,14 @@ export const startTerminalFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const ctx = await requirePermission("terminal");
-    const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
+    const device = await env.DB.prepare("SELECT id, name, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
-      .first<{ id: string; name: string }>();
+      .first<{ id: string; name: string; os: string; capabilities: string | null }>();
     if (!device) throw new Error("Device not found in this workspace.");
+    assertDeviceCapability(device, "terminal", "Interactive terminal");
+    if (data.engine === "powershell" && device.os.trim().toLowerCase() !== "windows") {
+      throw new Error("Windows PowerShell is only available on Windows endpoints.");
+    }
 
     const onlineIds = await gatewayStub(env).getOnlineDeviceIds();
     if (!onlineIds.includes(device.id)) {

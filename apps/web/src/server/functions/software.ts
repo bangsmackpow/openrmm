@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { assertDeviceCapability } from "#/lib/device-capabilities";
 import { isAdminRole, requireAdmin, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -51,20 +52,33 @@ export const deploySoftwareFn = createServerFn({ method: "POST" })
 
     let deviceIds: string[];
     if (data.allDevices) {
-      const rows = await env.DB.prepare("SELECT id FROM devices WHERE tenant_id = ? ORDER BY name COLLATE NOCASE")
+      const rows = await env.DB.prepare(
+        "SELECT id, os, capabilities FROM devices WHERE tenant_id = ? ORDER BY name COLLATE NOCASE",
+      )
         .bind(ctx.tenant.id)
-        .all<{ id: string }>();
-      deviceIds = (rows.results ?? []).map((row) => row.id);
-      if (deviceIds.length === 0) throw new Error("No devices are enrolled yet.");
+        .all<{ id: string; os: string; capabilities: string | null }>();
+      deviceIds = (rows.results ?? [])
+        .filter((row) => {
+          try {
+            assertDeviceCapability(row, "softwareManagement", "Software deployment");
+            return true;
+          } catch {
+            return false;
+          }
+        })
+        .map((row) => row.id);
+      if ((rows.results ?? []).length === 0) throw new Error("No devices are enrolled yet.");
+      if (deviceIds.length === 0) throw new Error("No enrolled devices support software deployment yet.");
     } else {
       const requested = [...new Set(data.deviceIds ?? [])];
       if (requested.length === 0) throw new Error("Choose at least one device.");
       deviceIds = [];
       for (const deviceId of requested) {
-        const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
+        const device = await env.DB.prepare("SELECT id, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
           .bind(deviceId, ctx.tenant.id)
-          .first<{ id: string }>();
+          .first<{ id: string; os: string; capabilities: string | null }>();
         if (!device) throw new Error("One of the selected devices was not found in this workspace.");
+        assertDeviceCapability(device, "softwareManagement", "Software deployment");
         deviceIds.push(deviceId);
       }
     }

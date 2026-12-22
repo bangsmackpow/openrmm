@@ -27,11 +27,15 @@ Usage:
   rmm-agent status [--state-dir <dir>]
   rmm-agent version
 
-"update" checks the server for a newer agent build, verifies and stages it, and
-restarts the installed OpenRMMAgent service after a short delay.
+"update" checks the server for a newer agent build for this OS/architecture,
+verifies and stages it, and restarts the installed OpenRMMAgent service after a
+short delay.
 
 On Windows, "run" starts as a console process when launched from a terminal and
 as the OpenRMMAgent Windows service when launched by the Service Control Manager.
+On Linux, "run" detects systemd services (INVOCATION_ID); on macOS the packaged
+LaunchDaemon sets RMM_SERVICE_MODE=1. In service mode the agent logs to
+<state-dir>/agent.log and enables signed automatic updates.
 On a fresh machine, "run" will enroll automatically from bootstrap.json if the
 installer wrote one (server + one-time token).
 `
@@ -98,7 +102,7 @@ func runEnroll(args []string) error {
 		return fmt.Errorf("this agent is already enrolled (%s); pass --force to replace the identity", state.IdentityPath(stateDir))
 	}
 
-	fmt.Fprintln(os.Stderr, "Enrolling and probing PowerShell engines…")
+	fmt.Fprintln(os.Stderr, "Enrolling and probing agent capabilities…")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	result, err := agent.Enroll(ctx, server, *token, *name)
@@ -114,12 +118,16 @@ func runEnroll(args []string) error {
 	fmt.Printf("Identity: %s\n", state.IdentityPath(stateDir))
 	if result.Capabilities.PwshVersion != "" {
 		fmt.Printf("pwsh:     %s\n", result.Capabilities.PwshVersion)
-	} else {
+	} else if runtime.GOOS == "windows" {
 		fmt.Println("pwsh:     not detected (auto engine will use Windows PowerShell 5.1)")
 	}
 	if result.Capabilities.PowershellVersion != "" {
 		fmt.Printf("Windows PowerShell: %s\n", result.Capabilities.PowershellVersion)
 	}
+	if result.Capabilities.BashVersion != "" {
+		fmt.Printf("bash:     %s\n", result.Capabilities.BashVersion)
+	}
+	fmt.Printf("OS:       %s/%s (%s)\n", runtime.GOOS, runtime.GOARCH, result.Capabilities.ServiceManager)
 	fmt.Println("Next: rmm-agent run")
 	return nil
 }
@@ -145,7 +153,7 @@ func runAgent(args []string) error {
 	defer stop()
 
 	logger.Info("starting agent in console mode", "agentVersion", agent.AgentVersion, "os", runtime.GOOS, "arch", runtime.GOARCH)
-	// Auto-update applies only to the installed Windows service; console runs
+	// Auto-update applies only to installed service runs; console runs
 	// (development, E2E) should not replace the local test binary.
 	return runDaemon(ctx, stateDir, *serverFlag, logger, false)
 }

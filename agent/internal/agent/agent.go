@@ -29,7 +29,7 @@ import (
 	"builtnetworks.com/rmm/agent/internal/terminal"
 )
 
-const AgentVersion = "0.15.0"
+const AgentVersion = "0.16.0"
 
 const (
 	writeTimeout     = 10 * time.Second
@@ -77,7 +77,7 @@ func NewClient(identity state.Identity, stateDir string, serviceMode bool, logge
 	}
 	client := &Client{
 		identity:     identity,
-		capabilities: executor.DetectCapabilities(),
+		capabilities: executor.DetectCapabilitiesForMode(serviceMode),
 		executor:     executor.New(),
 		logger:       logger.With("deviceId", identity.DeviceID),
 		seen:         make(map[string]time.Time),

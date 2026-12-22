@@ -1,11 +1,15 @@
 import { Link } from "@tanstack/react-router";
+import type { AgentCapabilities } from "@rmm/protocol";
 import { FileText, LoaderCircle, Monitor, Package, Terminal } from "lucide-react";
 import { useAppAccess } from "#/lib/access-client";
+import { resolveDeviceCapabilities } from "#/lib/device-capabilities";
 
 export interface QuickActionDevice {
   id: string;
   name: string;
   online: boolean;
+  os?: string;
+  capabilities?: AgentCapabilities;
 }
 
 export function DeviceQuickActions({
@@ -19,6 +23,7 @@ export function DeviceQuickActions({
 }) {
   const access = useAppAccess();
   const canRemote = access.permissions.remoteAccess;
+  const supportsRemote = device.os ? resolveDeviceCapabilities({ os: device.os, capabilities: device.capabilities }).remoteDesktop : true;
   return (
     <div className="flex items-center gap-1.5" role="group" aria-label={`Quick actions for ${device.name}`}>
       <Link
@@ -55,21 +60,25 @@ export function DeviceQuickActions({
       <button
         type="button"
         className="btn btn-sm btn-icon"
-        disabled={!canRemote || !device.online || remoteStartingId !== null}
+        disabled={!canRemote || !supportsRemote || !device.online || remoteStartingId !== null}
         onClick={() => onRemote(device)}
         aria-label={
           !canRemote
             ? `Remote access unavailable on ${device.name} (not permitted)`
-            : device.online
-              ? `Remote access on ${device.name}`
-              : `Remote access unavailable on ${device.name} (device offline)`
+            : !supportsRemote
+              ? `Remote access unavailable on ${device.name} (unsupported platform)`
+              : device.online
+                ? `Remote access on ${device.name}`
+                : `Remote access unavailable on ${device.name} (device offline)`
         }
         title={
           !canRemote
             ? "Remote access is disabled for your role or workspace policy"
-            : device.online
-              ? `Start an on-demand remote VNC session on ${device.name}`
-              : "Remote access requires an online device"
+            : !supportsRemote
+              ? "Remote access is not supported on this platform yet"
+              : device.online
+                ? `Start an on-demand remote VNC session on ${device.name}`
+                : "Remote access requires an online device"
         }
         data-testid={`device-remote-${device.id}`}
       >

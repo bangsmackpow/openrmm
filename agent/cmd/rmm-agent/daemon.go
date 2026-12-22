@@ -28,7 +28,7 @@ func runDaemon(ctx context.Context, stateDir, serverOverride string, logger *slo
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	client := agent.NewClient(identity, stateDir, autoUpdate, logger)
-	if autoUpdate && runtime.GOOS == "windows" {
+	if autoUpdate {
 		client.SetUpdateStatus(protocol.UpdateStatusMessage{
 			Type:           "agent_update_status",
 			Status:         "pending",
@@ -52,7 +52,7 @@ func runDaemon(ctx context.Context, stateDir, serverOverride string, logger *slo
 			Type:           "agent_update_status",
 			Status:         "disabled",
 			CurrentVersion: agent.AgentVersion,
-			Message:        "Automatic updates are only enabled when the agent runs as the Windows service.",
+			Message:        "Automatic updates are only enabled when the agent runs as a service.",
 		})
 	}
 	logger.Info("starting agent",

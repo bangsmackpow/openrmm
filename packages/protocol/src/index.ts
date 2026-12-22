@@ -485,8 +485,14 @@ export type ServerToAgentMessage = z.infer<typeof serverToAgentMessageSchema>;
 export const agentCapabilitiesSchema = z.object({
   pwshVersion: z.string().nullable().optional(),
   powershellVersion: z.string().nullable().optional(),
+  bashVersion: z.string().nullable().optional(),
   osVersion: z.string().optional(),
   lanIp: z.string().max(64).optional(),
+  serviceManager: z.string().max(32).optional(),
+  remoteDesktop: z.boolean().optional(),
+  patchManagement: z.boolean().optional(),
+  softwareManagement: z.boolean().optional(),
+  terminal: z.boolean().optional(),
 });
 export type AgentCapabilities = z.infer<typeof agentCapabilitiesSchema>;
 

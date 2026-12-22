@@ -6,17 +6,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
 )
 
-const (
-	serviceName       = "OpenRMMAgent"
-	serviceLogMaxSize = 5 * 1024 * 1024
-)
+const serviceName = "OpenRMMAgent"
 
 // runAsServiceIfNeeded detects whether this process was started by the Windows
 // Service Control Manager. If so, it owns the process lifecycle and returns
@@ -39,25 +34,6 @@ func runAsServiceIfNeeded(stateDir, serverOverride string) (bool, error) {
 
 	handler := &rmmService{stateDir: stateDir, serverOverride: serverOverride, logger: logger}
 	return true, svc.Run(serviceName, handler)
-}
-
-func newServiceLogger(stateDir string) (*slog.Logger, func(), error) {
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return nil, nil, fmt.Errorf("create state directory: %w", err)
-	}
-	logPath := filepath.Join(stateDir, "agent.log")
-	if info, err := os.Stat(logPath); err == nil && info.Size() > serviceLogMaxSize {
-		// Single-generation rotation at startup keeps disk usage bounded without
-		// adding a logging dependency. Failure to rotate must not block startup.
-		_ = os.Remove(logPath + ".1")
-		_ = os.Rename(logPath, logPath+".1")
-	}
-	file, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open service log %s: %w", logPath, err)
-	}
-	logger := slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	return logger, func() { _ = file.Close() }, nil
 }
 
 type rmmService struct {

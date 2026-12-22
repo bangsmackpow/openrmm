@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -28,20 +29,41 @@ import (
 const (
 	defaultCheckInterval = 6 * time.Hour
 	defaultRetryInterval = 15 * time.Minute
-	maxManifestBytes     = 16 * 1024
+	maxManifestBytes     = 32 * 1024
 	maxBinaryBytes       = 64 * 1024 * 1024
 	manifestPath         = "/download/rmm-agent.json"
-	binaryPath           = "/download/rmm-agent.exe"
+	manifestV2Path       = "/download/rmm-agent-manifest-v2.json"
+	legacyBinaryFile     = "rmm-agent.exe"
 	stagedFilename       = "rmm-agent.update.exe"
 )
 
-var sha256Pattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+var (
+	sha256Pattern     = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	platformKeyRegexp = regexp.MustCompile(`^[a-z0-9]+-[a-z0-9_]+$`)
+	artifactFileRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+)
+
+var errManifestV2Unavailable = errors.New("platform agent manifest unavailable")
 
 type Manifest struct {
 	Version   string `json:"version"`
 	SHA256    string `json:"sha256"`
 	Size      int64  `json:"size,omitempty"`
 	Signature string `json:"signature"`
+	File      string `json:"-"`
+}
+
+type manifestV2Artifact struct {
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size,omitempty"`
+}
+
+type manifestV2 struct {
+	Schema    int                           `json:"schema"`
+	Version   string                        `json:"version"`
+	Platforms map[string]manifestV2Artifact `json:"platforms"`
+	Signature string                        `json:"signature"`
 }
 
 type Updater struct {
@@ -51,6 +73,7 @@ type Updater struct {
 	logger            *slog.Logger
 	client            *http.Client
 	manifestPublicKey ed25519.PublicKey
+	platform          string
 
 	checkInterval time.Duration
 	retryInterval time.Duration
@@ -116,10 +139,18 @@ func New(server, currentVersion, stateDir string, logger *slog.Logger) *Updater 
 		manifestPublicKey: signing.DefaultPublicKey(),
 		checkInterval:     defaultCheckInterval,
 		retryInterval:     defaultRetryInterval,
+		platform:          runtime.GOOS + "-" + runtime.GOARCH,
 		// Spread fleet restarts and avoid competing with startup/enrollment.
 		initialDelay:   60*time.Second + time.Duration(time.Now().UnixNano()%int64(5*time.Minute)),
 		executablePath: exe,
 	}
+}
+
+func (u *Updater) platformKey() string {
+	if strings.TrimSpace(u.platform) != "" {
+		return strings.TrimSpace(u.platform)
+	}
+	return runtime.GOOS + "-" + runtime.GOARCH
 }
 
 // Run checks for updates until ctx is canceled. If an update is staged, it
@@ -307,31 +338,64 @@ func (u *Updater) CheckAndStageUpdate(ctx context.Context, delaySeconds int) (Up
 }
 
 func (u *Updater) fetchManifest(ctx context.Context) (Manifest, error) {
-	url := fmt.Sprintf("%s%s?ts=%d", u.server, manifestPath, time.Now().UnixNano())
+	publicKey := u.manifestPublicKey
+	if len(publicKey) != ed25519.PublicKeySize {
+		publicKey = signing.DefaultPublicKey()
+	}
+	manifest, err := u.fetchManifestV2(ctx, publicKey)
+	if err == nil {
+		return manifest, nil
+	}
+	// Legacy Windows agents and older staged assets only have the v1 manifest.
+	// Other platforms require the signed platform-aware manifest so a Windows
+	// binary can never be selected on Linux/macOS.
+	if errors.Is(err, errManifestV2Unavailable) && u.platformKey() == "windows-amd64" {
+		return u.fetchLegacyManifest(ctx, publicKey)
+	}
+	return Manifest{}, err
+}
+
+func (u *Updater) getManifestBytes(ctx context.Context, path string) ([]byte, int, error) {
+	url := fmt.Sprintf("%s%s?ts=%d", u.server, path, time.Now().UnixNano())
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return Manifest{}, err
+		return nil, 0, err
 	}
 	request.Header.Set("User-Agent", "rmm-agent/"+u.currentVersion)
 	request.Header.Set("Cache-Control", "no-cache")
 	response, err := u.client.Do(request)
 	if err != nil {
-		return Manifest{}, fmt.Errorf("fetch update manifest: %w", err)
+		return nil, 0, fmt.Errorf("fetch update manifest: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return Manifest{}, fmt.Errorf("fetch update manifest: HTTP %d", response.StatusCode)
+		return nil, response.StatusCode, fmt.Errorf("fetch update manifest: HTTP %d", response.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxManifestBytes+1))
 	if err != nil {
-		return Manifest{}, fmt.Errorf("read update manifest: %w", err)
+		return nil, response.StatusCode, fmt.Errorf("read update manifest: %w", err)
 	}
 	if len(body) > maxManifestBytes {
-		return Manifest{}, errors.New("update manifest is too large")
+		return nil, response.StatusCode, errors.New("update manifest is too large")
 	}
-	publicKey := u.manifestPublicKey
-	if len(publicKey) != ed25519.PublicKeySize {
-		publicKey = signing.DefaultPublicKey()
+	return body, response.StatusCode, nil
+}
+
+func (u *Updater) fetchManifestV2(ctx context.Context, publicKey ed25519.PublicKey) (Manifest, error) {
+	body, status, err := u.getManifestBytes(ctx, manifestV2Path)
+	if err != nil {
+		if status == http.StatusNotFound {
+			return Manifest{}, fmt.Errorf("%w for %s", errManifestV2Unavailable, u.platformKey())
+		}
+		return Manifest{}, err
+	}
+	return parseManifestV2WithKey(body, publicKey, u.platformKey())
+}
+
+func (u *Updater) fetchLegacyManifest(ctx context.Context, publicKey ed25519.PublicKey) (Manifest, error) {
+	body, _, err := u.getManifestBytes(ctx, manifestPath)
+	if err != nil {
+		return Manifest{}, err
 	}
 	return parseManifestWithKey(body, publicKey)
 }
@@ -360,11 +424,66 @@ func parseManifestWithKey(body []byte, publicKey ed25519.PublicKey) (Manifest, e
 	if err := signing.VerifyWithKey(publicKey, payload, manifest.Signature); err != nil {
 		return Manifest{}, fmt.Errorf("update manifest signature: %w", err)
 	}
+	manifest.File = legacyBinaryFile
 	return manifest, nil
 }
 
+func parseManifestV2WithKey(body []byte, publicKey ed25519.PublicKey, platform string) (Manifest, error) {
+	var raw manifestV2
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return Manifest{}, fmt.Errorf("parse platform update manifest: %w", err)
+	}
+	if raw.Schema != 2 {
+		return Manifest{}, fmt.Errorf("unsupported platform update manifest schema %d", raw.Schema)
+	}
+	raw.Version = strings.TrimSpace(raw.Version)
+	if raw.Version == "" || len(raw.Version) > 64 {
+		return Manifest{}, errors.New("update manifest has an invalid version")
+	}
+	if len(raw.Platforms) == 0 || len(raw.Platforms) > 32 {
+		return Manifest{}, errors.New("platform update manifest has no platforms")
+	}
+	artifacts := make(map[string]signing.AgentArtifact, len(raw.Platforms))
+	for key, entry := range raw.Platforms {
+		if !platformKeyRegexp.MatchString(key) {
+			return Manifest{}, fmt.Errorf("update manifest has an invalid platform key %q", key)
+		}
+		file := strings.TrimSpace(entry.File)
+		if !artifactFileRegex.MatchString(file) {
+			return Manifest{}, fmt.Errorf("update manifest has an invalid artifact file %q", file)
+		}
+		digest := strings.ToLower(strings.TrimSpace(entry.SHA256))
+		if !sha256Pattern.MatchString(digest) {
+			return Manifest{}, fmt.Errorf("update manifest has an invalid sha256 for %s", key)
+		}
+		if entry.Size < 0 || entry.Size > maxBinaryBytes {
+			return Manifest{}, fmt.Errorf("update manifest has an invalid size for %s", key)
+		}
+		artifacts[key] = signing.AgentArtifact{File: file, SHA256: digest, Size: entry.Size}
+	}
+	selected, ok := artifacts[platform]
+	if !ok {
+		return Manifest{}, fmt.Errorf("update manifest has no artifact for platform %s", platform)
+	}
+	payload := signing.AgentManifestV2Payload(raw.Version, artifacts)
+	if err := signing.VerifyWithKey(publicKey, payload, raw.Signature); err != nil {
+		return Manifest{}, fmt.Errorf("update manifest signature: %w", err)
+	}
+	return Manifest{
+		Version:   raw.Version,
+		SHA256:    selected.SHA256,
+		Size:      selected.Size,
+		Signature: raw.Signature,
+		File:      selected.File,
+	}, nil
+}
+
 func (u *Updater) downloadBinary(ctx context.Context, manifest Manifest, stagedPath string) error {
-	url := fmt.Sprintf("%s%s?sha256=%s", u.server, binaryPath, manifest.SHA256)
+	artifactFile := manifest.File
+	if !artifactFileRegex.MatchString(artifactFile) {
+		return fmt.Errorf("update manifest has an invalid artifact file %q", artifactFile)
+	}
+	url := fmt.Sprintf("%s/download/%s?sha256=%s", u.server, artifactFile, manifest.SHA256)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err

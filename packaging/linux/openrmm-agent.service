@@ -1,0 +1,20 @@
+[Unit]
+Description=OpenRMM Agent
+Documentation=https://rmm.builtnetworks.com
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/rmm-agent run
+Environment=RMM_STATE_DIR=/var/lib/openrmm
+StateDirectory=openrmm
+StateDirectoryMode=0700
+Restart=always
+RestartSec=2
+# The agent runs as root for system administration (scripts, terminal, package monitoring).
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

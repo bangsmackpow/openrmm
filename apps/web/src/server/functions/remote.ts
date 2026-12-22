@@ -10,6 +10,7 @@ import {
   restoreApprovalGrant,
 } from "#/server/approvals/shared";
 import { requirePermission, writeAudit, type MemberContext } from "#/server/authz";
+import { parseStoredCapabilities, resolveDeviceCapabilities } from "#/lib/device-capabilities";
 import { GOVNC_DOWNLOAD_URL, GOVNC_VERSION } from "#/lib/govnc";
 import { viewerTicketTtlSeconds } from "#/lib/remote";
 import { mintRemoteTicket, randomToken, sha256Hex } from "#/server/gateway/crypto";
@@ -179,10 +180,15 @@ export const startRemoteSessionFn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const ctx = await requirePermission("remoteAccess");
-    const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
+    const device = await env.DB.prepare("SELECT id, name, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
-      .first<{ id: string; name: string }>();
+      .first<{ id: string; name: string; os: string; capabilities: string | null }>();
     if (!device) throw new Error("Device not found in this workspace.");
+    if (!resolveDeviceCapabilities({ os: device.os, capabilities: parseStoredCapabilities(device.capabilities) }).remoteDesktop) {
+      throw new Error(
+        "Remote access is not supported on this device yet. Windows endpoints are supported; Linux/macOS remote desktop agent integration is planned for a later milestone.",
+      );
+    }
 
     const onlineIds = await gatewayStub(env).getOnlineDeviceIds();
     if (!onlineIds.includes(device.id)) {

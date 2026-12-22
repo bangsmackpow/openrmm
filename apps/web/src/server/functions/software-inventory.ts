@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { assertDeviceCapability } from "#/lib/device-capabilities";
 import { requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -31,10 +32,11 @@ export const requestSoftwareInventoryScanFn = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ deviceId: z.string().min(1) }).parse(data))
   .handler(async ({ data }) => {
     const ctx = await requirePermission("software");
-    const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
+    const device = await env.DB.prepare("SELECT id, name, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
-      .first<{ id: string; name: string }>();
+      .first<{ id: string; name: string; os: string; capabilities: string | null }>();
     if (!device) throw new Error("Device not found in this workspace.");
+    assertDeviceCapability(device, "softwareManagement", "Software inventory");
     const result = await gatewayStub(env).requestSoftwareInventoryScan(ctx.tenant.id, device.id);
     if (!result.delivered) {
       throw new Error(result.reason ?? "Device is offline; software inventory scan requires a live agent connection.");
@@ -62,10 +64,11 @@ export const requestSoftwareUninstallFn = createServerFn({ method: "POST" })
 
     // Approval path: validate the target now so an admin is not asked to approve
     // an impossible uninstall, then queue a pending request for a second admin.
-    const device = await env.DB.prepare("SELECT id, name FROM devices WHERE id = ? AND tenant_id = ?")
+    const device = await env.DB.prepare("SELECT id, name, os, capabilities FROM devices WHERE id = ? AND tenant_id = ?")
       .bind(data.deviceId, ctx.tenant.id)
-      .first<{ id: string; name: string }>();
+      .first<{ id: string; name: string; os: string; capabilities: string | null }>();
     if (!device) throw new Error("Device not found in this workspace.");
+    assertDeviceCapability(device, "softwareManagement", "Software uninstall");
     if (data.confirmDeviceName.trim() !== device.name) {
       throw new Error(`Type the exact computer name "${device.name}" to confirm this uninstall.`);
     }

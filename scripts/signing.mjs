@@ -50,6 +50,16 @@ export function agentManifestPayload(version, sha256, size) {
   return `rmm-agent-manifest-v1\n${version}\n${sha256}\n${size}`;
 }
 
+/** Platform-aware agent manifest; keys are sorted so signer/verifier match. */
+export function agentManifestV2Payload(version, platforms) {
+  const lines = ["rmm-agent-manifest-v2", version];
+  for (const key of Object.keys(platforms).sort()) {
+    const entry = platforms[key];
+    lines.push(key, entry.file, entry.sha256, String(entry.size));
+  }
+  return lines.join("\n");
+}
+
 export function govncManifestPayload(version, serverFile, serverSha256, serverSize) {
   return `rmm-govnc-manifest-v1\n${version}\n${serverFile}\n${serverSha256}\n${serverSize}`;
 }

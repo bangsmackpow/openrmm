@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.builtnetwork.openrmm.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/rmm-agent</string>
+    <string>run</string>
+    <string>--state-dir</string>
+    <string>/Library/Application Support/OpenRMM</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>RMM_SERVICE_MODE</key>
+    <string>1</string>
+    <key>RMM_STATE_DIR</key>
+    <string>/Library/Application Support/OpenRMM</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>/Library/Logs/OpenRMM/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Library/Logs/OpenRMM/launchd.err.log</string>
+</dict>
+</plist>

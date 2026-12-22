@@ -65,6 +65,29 @@ func AgentManifestPayload(version, sha256 string, size int64) []byte {
 	return []byte("rmm-agent-manifest-v1\n" + version + "\n" + sha256 + "\n" + strconv.FormatInt(size, 10))
 }
 
+// AgentArtifact describes one platform's staged agent binary.
+type AgentArtifact struct {
+	File   string
+	SHA256 string
+	Size   int64
+}
+
+// AgentManifestV2Payload signs every platform's agent artifact. Platform keys
+// are sorted so the control plane and agents construct identical bytes.
+func AgentManifestV2Payload(version string, platforms map[string]AgentArtifact) []byte {
+	keys := make([]string, 0, len(platforms))
+	for key := range platforms {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	lines := []string{"rmm-agent-manifest-v2", version}
+	for _, key := range keys {
+		artifact := platforms[key]
+		lines = append(lines, key, artifact.File, artifact.SHA256, strconv.FormatInt(artifact.Size, 10))
+	}
+	return []byte(strings.Join(lines, "\n"))
+}
+
 func GovncManifestPayload(version, serverFile, serverSHA256 string, serverSize int64) []byte {
 	return []byte("rmm-govnc-manifest-v1\n" + version + "\n" + serverFile + "\n" + serverSHA256 + "\n" + strconv.FormatInt(serverSize, 10))
 }

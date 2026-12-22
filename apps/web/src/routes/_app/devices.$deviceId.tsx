@@ -34,6 +34,7 @@ import { InteractiveTerminal } from "#/components/InteractiveTerminal";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
 import { PatchRebootCountdown } from "#/components/PatchRebootBanner";
 import { useAppAccess } from "#/lib/access-client";
+import { resolveDeviceCapabilities } from "#/lib/device-capabilities";
 import {
   firstLine,
   formatDateTime,
@@ -186,6 +187,13 @@ function DeviceDetailPage() {
   const remote = useRemoteAccess();
 
   const isWindows = device.os.toLowerCase().includes("windows");
+  const capabilities = resolveDeviceCapabilities({ os: device.os, capabilities: device.capabilities });
+  const capabilityLabels = [
+    capabilities.remoteDesktop ? "Remote desktop" : null,
+    capabilities.terminal ? "Terminal" : null,
+    capabilities.softwareManagement ? "Software" : null,
+    capabilities.patchManagement ? "Patch management" : null,
+  ].filter((label): label is string => Boolean(label));
 
   useEffect(() => {
     selectedJobIdRef.current = selectedJobId;
@@ -1071,6 +1079,14 @@ function DeviceDetailPage() {
               <dd className="truncate text-right text-mist-100" suppressHydrationWarning>
                 {device.agentUpdateCheckedAt ? formatRelativeTime(device.agentUpdateCheckedAt) : "-"}
               </dd>
+              <dt className="text-mist-500">Service manager</dt>
+              <dd className="truncate text-right font-mono text-xs text-mist-100">
+                {device.capabilities.serviceManager ?? (isWindows ? "windows-service" : "console")}
+              </dd>
+              <dt className="text-mist-500">Capabilities</dt>
+              <dd className="truncate text-right text-mist-200">
+                {capabilityLabels.length > 0 ? capabilityLabels.join(", ") : "None reported"}
+              </dd>
               <dt className="text-mist-500">PowerShell 7</dt>
               <dd className="truncate text-right font-mono text-xs text-mist-100">
                 {device.capabilities.pwshVersion ?? "Not detected"}
@@ -1079,6 +1095,14 @@ function DeviceDetailPage() {
               <dd className="truncate text-right font-mono text-xs text-mist-100">
                 {device.capabilities.powershellVersion ?? "Not detected"}
               </dd>
+              {!isWindows && (
+                <>
+                  <dt className="text-mist-500">Bash</dt>
+                  <dd className="truncate text-right font-mono text-xs text-mist-100">
+                    {device.capabilities.bashVersion ?? "Not detected"}
+                  </dd>
+                </>
+              )}
               <dt className="text-mist-500">Last seen</dt>
               <dd className="truncate text-right text-mist-100" suppressHydrationWarning>
                 {formatRelativeTime(device.lastSeenAt)}
@@ -1089,8 +1113,8 @@ function DeviceDetailPage() {
             <div className="flex items-start gap-2.5 border-t border-line px-4 py-3">
               <Cpu className="mt-0.5 h-3.5 w-3.5 flex-none text-mist-500" />
               <p className="text-[11px] leading-relaxed text-mist-500">
-                Scripts execute with the agent&apos;s Windows service identity (LocalSystem). Keep commands scoped and
-                review the output before chaining follow-up actions.
+                Scripts execute with the agent&apos;s service identity (LocalSystem on Windows, root/LaunchDaemon on
+                Unix). Keep commands scoped and review the output before chaining follow-up actions.
               </p>
             </div>
           </section>

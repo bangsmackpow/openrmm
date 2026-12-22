@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+
+STATE_DIR="/Library/Application Support/OpenRMM"
+LOG_DIR="/Library/Logs/OpenRMM"
+PLIST="/Library/LaunchDaemons/com.builtnetwork.openrmm.agent.plist"
+
+mkdir -p "$STATE_DIR" "$LOG_DIR"
+chown root:wheel "$STATE_DIR" "$LOG_DIR" 2>/dev/null || true
+chmod 700 "$STATE_DIR"
+chmod 755 "$LOG_DIR"
+chmod 644 "$PLIST"
+chown root:wheel "$PLIST" 2>/dev/null || true
+
+if command -v launchctl >/dev/null 2>&1; then
+  launchctl bootout system/com.builtnetwork.openrmm.agent >/dev/null 2>&1 || true
+  if [ -f "$STATE_DIR/identity.json" ] || [ -f "$STATE_DIR/bootstrap.json" ]; then
+    launchctl bootstrap system "$PLIST" >/dev/null 2>&1 || true
+  else
+    echo "OpenRMM Agent installed. Enroll or place bootstrap.json in '$STATE_DIR', then run:"
+    echo "  sudo launchctl bootstrap system $PLIST"
+  fi
+fi
+
+exit 0

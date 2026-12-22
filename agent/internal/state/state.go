@@ -35,16 +35,24 @@ type Identity struct {
 }
 
 func DefaultStateDir() string {
-	if runtime.GOOS == "windows" {
-		if programData := os.Getenv("ProgramData"); programData != "" {
-			return filepath.Join(programData, "OpenRMM")
-		}
+	if dir := defaultStateDir(); dir != "" {
+		return dir
 	}
 	configDir, err := os.UserConfigDir()
 	if err != nil || configDir == "" {
 		return filepath.Join(".", ".rmm-agent")
 	}
 	return filepath.Join(configDir, "builtnetwork-rmm")
+}
+
+func secureStateDir(dir string) error {
+	if err := os.MkdirAll(dir, dirPermissions); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(dir, dirPermissions)
+	}
+	return nil
 }
 
 func ResolveStateDir(flagValue string) string {
@@ -68,7 +76,7 @@ func Save(dir string, identity Identity) error {
 	if identity.DeviceSecret == "" && identity.ProtectedSecret == "" {
 		return errors.New("refusing to save incomplete identity")
 	}
-	if err := os.MkdirAll(dir, dirPermissions); err != nil {
+	if err := secureStateDir(dir); err != nil {
 		return fmt.Errorf("create state directory: %w", err)
 	}
 	stored := identity
@@ -94,7 +102,16 @@ func Save(dir string, identity Identity) error {
 	if err := os.WriteFile(tmp, data, filePermission); err != nil {
 		return fmt.Errorf("write identity: %w", err)
 	}
-	return os.Rename(tmp, path)
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(tmp, filePermission)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(path, filePermission)
+	}
+	return nil
 }
 
 func Load(dir string) (Identity, error) {
