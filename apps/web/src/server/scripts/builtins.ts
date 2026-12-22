@@ -411,7 +411,7 @@ if ($code -ne 0) {
 }
 "The update check finished. If a newer agent build was staged, $serviceName restarts in about 8 seconds and reconnects with the new version."`,
     unixScript: String.raw`set -eu
-exe="\${RMM_AGENT_PATH:-}"
+exe="$RMM_AGENT_PATH"
 if [ -z "$exe" ]; then
   exe="$(command -v rmm-agent || true)"
 fi
@@ -420,7 +420,7 @@ if [ -z "$exe" ] || [ ! -x "$exe" ]; then
   exit 1
 fi
 echo "Installed agent: $("$exe" version)"
-if [ -n "\${RMM_STATE_DIR:-}" ]; then
+if [ -n "$RMM_STATE_DIR" ]; then
   "$exe" update --state-dir "$RMM_STATE_DIR" --delay-seconds 8
 else
   "$exe" update --delay-seconds 8
