@@ -6,6 +6,7 @@ describe("device capabilities", () => {
     expect(resolveDeviceCapabilities({ os: "windows", capabilities: {} })).toEqual({
       remoteDesktop: true,
       patchManagement: true,
+      readOnlyPatchMonitoring: false,
       softwareManagement: true,
       terminal: true,
     });
@@ -15,24 +16,37 @@ describe("device capabilities", () => {
     expect(resolveDeviceCapabilities({ os: "linux", capabilities: { bashVersion: "GNU bash 5.2" } })).toEqual({
       remoteDesktop: false,
       patchManagement: false,
+      readOnlyPatchMonitoring: false,
       softwareManagement: false,
       terminal: false,
     });
     expect(
       resolveDeviceCapabilities({
         os: "linux",
-        capabilities: { terminal: true, remoteDesktop: false },
+        capabilities: { terminal: true, remoteDesktop: false, readOnlyPatchMonitoring: true },
       }),
-    ).toMatchObject({ terminal: true, remoteDesktop: false });
+    ).toMatchObject({ terminal: true, remoteDesktop: false, readOnlyPatchMonitoring: true });
   });
 
   it("uses explicit capability flags when supplied by newer agents", () => {
     expect(
       resolveDeviceCapabilities({
         os: "windows",
-        capabilities: { remoteDesktop: false, terminal: false, patchManagement: false, softwareManagement: false },
+        capabilities: {
+          remoteDesktop: false,
+          terminal: false,
+          patchManagement: false,
+          readOnlyPatchMonitoring: true,
+          softwareManagement: false,
+        },
       }),
-    ).toEqual({ remoteDesktop: false, terminal: false, patchManagement: false, softwareManagement: false });
+    ).toEqual({
+      remoteDesktop: false,
+      terminal: false,
+      patchManagement: false,
+      readOnlyPatchMonitoring: true,
+      softwareManagement: false,
+    });
   });
 
   it("parses stored capability JSON safely", () => {

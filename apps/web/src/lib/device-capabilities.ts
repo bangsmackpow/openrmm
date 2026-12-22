@@ -8,6 +8,7 @@ export interface DeviceCapabilityInput {
 export interface ResolvedDeviceCapabilities {
   remoteDesktop: boolean;
   patchManagement: boolean;
+  readOnlyPatchMonitoring: boolean;
   softwareManagement: boolean;
   terminal: boolean;
 }
@@ -23,6 +24,7 @@ export function resolveDeviceCapabilities(device: DeviceCapabilityInput): Resolv
   return {
     remoteDesktop: caps.remoteDesktop ?? legacyWindows,
     patchManagement: caps.patchManagement ?? legacyWindows,
+    readOnlyPatchMonitoring: caps.readOnlyPatchMonitoring ?? false,
     softwareManagement: caps.softwareManagement ?? legacyWindows,
     terminal: caps.terminal ?? legacyWindows,
   };

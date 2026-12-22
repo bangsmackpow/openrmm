@@ -193,6 +193,7 @@ function DeviceDetailPage() {
     capabilities.terminal ? "Terminal" : null,
     capabilities.softwareManagement ? "Software" : null,
     capabilities.patchManagement ? "Patch management" : null,
+    capabilities.readOnlyPatchMonitoring ? "Read-only patch monitoring" : null,
   ].filter((label): label is string => Boolean(label));
 
   useEffect(() => {

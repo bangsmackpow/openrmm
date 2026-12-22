@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !linux && !darwin
 
 package telemetry
 
@@ -12,7 +12,7 @@ import (
 type cpuSampler struct{}
 
 func collectMetricSample(*cpuSampler) (protocol.MetricSample, error) {
-	return protocol.MetricSample{}, errors.New("telemetry collection is only supported on Windows agents")
+	return protocol.MetricSample{}, errors.New("telemetry collection is only supported on Windows, Linux and macOS agents")
 }
 
 func collectEvents(context.Context, protocol.MonitoringPolicy) ([]protocol.EventRecord, error) {

@@ -89,6 +89,7 @@ func DetectCapabilitiesForMode(serviceMode bool) protocol.Capabilities {
 			caps.BashVersion = engine.Version
 			terminalReady = true
 		}
+		caps.ReadOnlyPatchMonitoring = true
 	}
 	caps.Terminal = terminalReady
 	return caps

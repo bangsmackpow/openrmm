@@ -491,6 +491,7 @@ export const agentCapabilitiesSchema = z.object({
   serviceManager: z.string().max(32).optional(),
   remoteDesktop: z.boolean().optional(),
   patchManagement: z.boolean().optional(),
+  readOnlyPatchMonitoring: z.boolean().optional(),
   softwareManagement: z.boolean().optional(),
   terminal: z.boolean().optional(),
 });

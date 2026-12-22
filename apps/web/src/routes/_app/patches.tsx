@@ -313,6 +313,7 @@ function PatchesPage() {
     ? data.devices.find((device) => device.id === selectedDeviceId) ?? null
     : null;
   const selectedPatch = selectedDevice?.patch ?? null;
+  const selectedIsWindows = selectedDevice ? selectedDevice.os.trim().toLowerCase().includes("windows") : true;
 
   const onlineCount = data.devices.filter((device) => device.online).length;
   const reportingCount = data.devices.filter((device) => device.patch?.scannedAt).length;
@@ -778,11 +779,12 @@ function PatchesPage() {
             <span className="grid h-8 w-8 place-items-center rounded-lg border border-brand-400/25 bg-brand-400/10 text-brand-300">
               <Shield className="h-4 w-4" />
             </span>
-            <h1 className="text-[28px] font-semibold leading-tight tracking-tight text-mist-100">Windows patches</h1>
+            <h1 className="text-[28px] font-semibold leading-tight tracking-tight text-mist-100">Patch management</h1>
           </div>
           <p className="mt-1.5 max-w-3xl text-sm leading-relaxed text-mist-500">
-            Inventory missing Windows updates through the Windows Update Agent, install selected updates or schedule
-            them during the day, and control restarts. WSUS/Windows Update policies on each endpoint are respected.
+            Windows endpoints inventory missing updates through the Windows Update Agent, can install selected updates or
+            schedule them, and support restart control (WSUS/Windows Update policies are respected). Linux and macOS
+            endpoints report read-only OS update inventory through apt, dnf or softwareupdate.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -887,6 +889,7 @@ function PatchesPage() {
                 <span className={patchStatusInfo(selectedDevice).className}>
                   {patchStatusInfo(selectedDevice).label}
                 </span>
+                {!selectedIsWindows && <span className="badge badge-muted">Read-only monitoring</span>}
                 {selectedDevice.policy && (
                   <span
                     className="badge badge-muted"
@@ -920,9 +923,11 @@ function PatchesPage() {
                 title={
                   !canOperatePatches
                     ? "Patch operations are disabled for your role or workspace policy"
-                    : selectedDevice.online
-                      ? "Ask the agent to scan Windows Update now"
-                      : "Scan requires an online device"
+                    : !selectedIsWindows
+                      ? "Ask the agent to inventory available OS updates (read-only)"
+                      : selectedDevice.online
+                        ? "Ask the agent to scan Windows Update now"
+                        : "Scan requires an online device"
                 }
                 data-testid="patch-scan-now"
               >
@@ -944,13 +949,15 @@ function PatchesPage() {
                     error: null,
                   })
                 }
-                disabled={!canOperatePatches || !selectedDevice.online}
+                disabled={!canOperatePatches || !selectedDevice.online || !selectedIsWindows}
                 title={
-                  !canOperatePatches
-                    ? "Patch operations are disabled for your role or workspace policy"
-                    : selectedDevice.online
-                      ? "Restart the endpoint with a 60-second countdown"
-                      : "Restart requires an online device"
+                  !selectedIsWindows
+                    ? "Restart control is only supported on Windows endpoints"
+                    : !canOperatePatches
+                      ? "Patch operations are disabled for your role or workspace policy"
+                      : selectedDevice.online
+                        ? "Restart the endpoint with a 60-second countdown"
+                        : "Restart requires an online device"
                 }
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -996,7 +1003,7 @@ function PatchesPage() {
                 <div>
                   <p className="font-medium">Last scan failed</p>
                   <p className="mt-0.5 text-xs text-red-200/85">
-                    {selectedPatch.error ?? "Windows Update scan returned an error."}
+                    {selectedPatch.error ?? "OS update scan returned an error."}
                   </p>
                 </div>
               </div>
@@ -1007,7 +1014,7 @@ function PatchesPage() {
                 <Shield className="h-5 w-5 text-mist-500" />
                 <p className="mt-2 text-sm font-medium text-mist-300">No patch scan yet</p>
                 <p className="mt-1 max-w-md text-xs leading-relaxed text-mist-500">
-                  Start a Windows Update scan to inventory missing updates. Newer agents scan automatically after
+                  Start an OS update scan to inventory available updates. Newer agents scan automatically after
                   connecting and every 12 hours; use Scan now to refresh immediately.
                 </p>
               </div>
@@ -1040,48 +1047,58 @@ function PatchesPage() {
                   <div>
                     <h3 className="text-sm font-semibold text-mist-100">Missing updates</h3>
                     <p className="mt-0.5 text-xs text-mist-500">
-                      Grouped by Microsoft update category. Driver updates are kept separate and never selected by the
-                      security/critical preset.
+                      {selectedIsWindows
+                        ? "Grouped by Microsoft update category. Driver updates are kept separate and never selected by the security/critical preset."
+                        : "Read-only OS update inventory for this endpoint. Installing and restarting from RMM is available on Windows endpoints."}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      data-testid="patch-select-security"
-                      disabled={
-                        selectedPatch.updates.length === 0 ||
-                        selectedPatch.updates.every((update) => update.isDriver || (!isSecurityPatchUpdate(update) && !isCriticalPatchUpdate(update)))
-                      }
-                      onClick={() =>
-                        setSelectedIds(
-                          selectedPatch.updates
-                            .filter(
+                    {selectedIsWindows && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          data-testid="patch-select-security"
+                          disabled={
+                            selectedPatch.updates.length === 0 ||
+                            selectedPatch.updates.every(
                               (update) =>
-                                !update.isDriver && (isSecurityPatchUpdate(update) || isCriticalPatchUpdate(update)),
+                                update.isDriver || (!isSecurityPatchUpdate(update) && !isCriticalPatchUpdate(update)),
                             )
-                            .map((update) => update.updateId),
-                        )
-                      }
-                    >
-                      Select security &amp; critical
-                    </button>
-                    {selectedIds.length > 0 && (
-                      <button type="button" className="btn btn-sm" onClick={() => setSelectedIds([])}>
-                        Clear selection
-                      </button>
+                          }
+                          onClick={() =>
+                            setSelectedIds(
+                              selectedPatch.updates
+                                .filter(
+                                  (update) =>
+                                    !update.isDriver && (isSecurityPatchUpdate(update) || isCriticalPatchUpdate(update)),
+                                )
+                                .map((update) => update.updateId),
+                            )
+                          }
+                        >
+                          Select security &amp; critical
+                        </button>
+                        {selectedIds.length > 0 && (
+                          <button type="button" className="btn btn-sm" onClick={() => setSelectedIds([])}>
+                            Clear selection
+                          </button>
+                        )}
+                      </>
                     )}
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={!canOperatePatches || selectedIds.length === 0 || !selectedDevice.online}
+                      disabled={!canOperatePatches || !selectedIsWindows || selectedIds.length === 0 || !selectedDevice.online}
                       onClick={() => openInstallDialog("now")}
                       title={
-                        !canOperatePatches
-                          ? "Patch operations are disabled for your role or workspace policy"
-                          : selectedDevice.online
-                            ? "Install selected updates now"
-                            : "Device is offline - schedule the install for when it is online"
+                        !selectedIsWindows
+                          ? "Patch installation is only supported on Windows endpoints"
+                          : !canOperatePatches
+                            ? "Patch operations are disabled for your role or workspace policy"
+                            : selectedDevice.online
+                              ? "Install selected updates now"
+                              : "Device is offline - schedule the install for when it is online"
                       }
                       data-testid="patch-install-selected"
                     >
@@ -1091,8 +1108,15 @@ function PatchesPage() {
                     <button
                       type="button"
                       className="btn btn-sm"
-                      disabled={!canOperatePatches || selectedIds.length === 0}
+                      disabled={!canOperatePatches || !selectedIsWindows || selectedIds.length === 0}
                       onClick={() => openInstallDialog("schedule")}
+                      title={
+                        !selectedIsWindows
+                          ? "Scheduled patch installation is only supported on Windows endpoints"
+                          : !canOperatePatches
+                            ? "Patch operations are disabled for your role or workspace policy"
+                            : "Schedule selected updates for a local date/time"
+                      }
                       data-testid="patch-schedule-selected"
                     >
                       <Calendar className="h-3.5 w-3.5" />
@@ -1103,8 +1127,9 @@ function PatchesPage() {
 
                 {selectedPatch.updates.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-line-strong bg-sunken px-5 py-8 text-center text-xs leading-relaxed text-mist-500">
-                    No applicable updates reported by Windows Update. If a scan is in progress or failed, run Scan now;
-                    WSUS-managed devices only report updates approved for the device.
+                    {selectedIsWindows
+                      ? "No applicable updates reported by Windows Update. If a scan is in progress or failed, run Scan now; WSUS-managed devices only report updates approved for the device."
+                      : "No available OS updates reported by this endpoint. Run Scan now to refresh the read-only patch inventory."}
                   </div>
                 ) : (
                   <div className="space-y-4">
@@ -1134,21 +1159,25 @@ function PatchesPage() {
                             return (
                               <label
                                 key={update.updateId}
-                                className="flex cursor-pointer items-start gap-3 px-4 py-3 hover:bg-surface-hover"
+                                className={`flex items-start gap-3 px-4 py-3 ${
+                                  selectedIsWindows ? "cursor-pointer hover:bg-surface-hover" : ""
+                                }`}
                               >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() =>
-                                    setSelectedIds((previous) =>
-                                      previous.includes(update.updateId)
-                                        ? previous.filter((id) => id !== update.updateId)
-                                        : [...previous, update.updateId],
-                                    )
-                                  }
-                                  className="mt-0.5 h-3.5 w-3.5 rounded border-line-strong bg-sunken"
-                                  data-testid={`patch-update-checkbox-${update.updateId}`}
-                                />
+                                {selectedIsWindows && (
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setSelectedIds((previous) =>
+                                        previous.includes(update.updateId)
+                                          ? previous.filter((id) => id !== update.updateId)
+                                          : [...previous, update.updateId],
+                                      )
+                                    }
+                                    className="mt-0.5 h-3.5 w-3.5 rounded border-line-strong bg-sunken"
+                                    data-testid={`patch-update-checkbox-${update.updateId}`}
+                                  />
+                                )}
                                 <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     {update.kbIds.length > 0 ? (
@@ -1161,9 +1190,11 @@ function PatchesPage() {
                                         </span>
                                       ))
                                     ) : (
-                                      <span className="rounded border border-line-strong bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] text-mist-500">
-                                        no KB
-                                      </span>
+                                      selectedIsWindows && (
+                                        <span className="rounded border border-line-strong bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] text-mist-500">
+                                          no KB
+                                        </span>
+                                      )
                                     )}
                                     {update.severity && (
                                       <span
@@ -1244,7 +1275,7 @@ function PatchesPage() {
           <div>
             <h2 className="text-sm font-semibold text-mist-100">Devices</h2>
             <p className="mt-0.5 text-xs text-mist-500">
-              Patch inventory is reported by the endpoint agent (0.9.0+). Click a device to inspect and install updates.
+              Patch inventory is reported by the endpoint agent (0.9.0+). Windows devices can install updates; Linux and macOS devices report read-only OS update inventory.
             </p>
           </div>
           <span className="text-[11px] text-mist-500">{data.devices.length} device(s)</span>

@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { createServerFn } from "@tanstack/react-start";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { assertDeviceCapability } from "#/lib/device-capabilities";
+import { assertDeviceCapability, parseStoredCapabilities, resolveDeviceCapabilities } from "#/lib/device-capabilities";
 import { isAdminRole, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -101,7 +101,13 @@ export const requestPatchScanFn = createServerFn({ method: "POST" })
       .bind(data.deviceId, ctx.tenant.id)
       .first<{ id: string; os: string; capabilities: string | null }>();
     if (!device) throw new Error("Device not found in this workspace.");
-    assertDeviceCapability(device, "patchManagement", "Patch management");
+    const capabilities = resolveDeviceCapabilities({
+      os: device.os,
+      capabilities: parseStoredCapabilities(device.capabilities),
+    });
+    if (!capabilities.patchManagement && !capabilities.readOnlyPatchMonitoring) {
+      throw new Error(`Patch monitoring is not supported on this device (${device.os}).`);
+    }
 
     const result = await gatewayStub(env).requestPatchScan(ctx.tenant.id, device.id);
     if (!result.delivered) {

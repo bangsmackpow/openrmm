@@ -134,6 +134,16 @@ func (m *Manager) RequestScan(source string) {
 
 // Install runs one update installation operation at a time.
 func (m *Manager) Install(msg protocol.PatchInstallMessage) {
+	if runtime.GOOS != "windows" && !m.testMode {
+		m.emitStatus(protocol.PatchOperationStatusMessage{
+			Type:        "patch_operation_status",
+			OperationID: msg.OperationID,
+			Status:      "failed",
+			Stage:       "failed",
+			Error:       "Patch installation is only supported on Windows endpoints.",
+		})
+		return
+	}
 	m.installMu.Lock()
 	if m.activeOperation != "" {
 		busy := m.activeOperation
@@ -222,6 +232,8 @@ func (m *Manager) scanOnce(ctx context.Context, source string) bool {
 	var payload protocol.PatchScanUpload
 	if m.testMode {
 		payload = m.testScan(scannedAt, source)
+	} else if runtime.GOOS != "windows" {
+		payload = readOnlyPlatformScan(ctx, scannedAt, source)
 	} else {
 		payload = m.realScan(ctx, scannedAt, source)
 	}
