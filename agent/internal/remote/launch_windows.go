@@ -24,24 +24,7 @@ const (
 	rmSwHide                   = 0
 )
 
-type processHandle struct {
-	pidValue int
-	doneCh   chan struct{}
-	waitErr  error
-	killFn   func() error
-}
-
-func (p *processHandle) pid() int              { return p.pidValue }
-func (p *processHandle) done() <-chan struct{} { return p.doneCh }
-func (p *processHandle) wait() error           { <-p.doneCh; return p.waitErr }
-func (p *processHandle) kill() error {
-	if p.killFn != nil {
-		return p.killFn()
-	}
-	return nil
-}
-
-func launchProcess(exePath string, extraEnv []string, workDir string, serviceMode bool) (*processHandle, error) {
+func launchProcess(exePath string, extraEnv []string, workDir string, serviceMode bool, _ string) (*processHandle, error) {
 	var currentSession uint32
 	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &currentSession); err != nil {
 		currentSession = 0

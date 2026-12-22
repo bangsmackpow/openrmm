@@ -36,7 +36,7 @@ const (
 	manifestTimeout    = 20 * time.Second
 	binaryTimeout      = 60 * time.Second
 	fingerprintTimeout = 15 * time.Second
-	maxServerBytes     = 4 * 1024 * 1024
+	maxServerBytes     = 64 * 1024 * 1024
 	maxSessionSecond   = 3600
 	statusStarted      = "started"
 	statusFailed       = "failed"
@@ -165,17 +165,37 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 	if maxSeconds < 5 {
 		maxSeconds = 5
 	}
-	// Give GoVNCServer an explicit log path the agent can read even when the
-	// server runs in another session (SYSTEM in the user's session), so an early
-	// exit can be explained to the operator. Keep the last few session logs for
-	// diagnostics instead of deleting them after every session.
-	logDir := filepath.Join(m.stateDir, "remote", "logs")
-	logPath := filepath.Join(logDir, sessionLogName(session.ID))
-	_ = os.MkdirAll(logDir, 0o700)
-	_ = os.Remove(logPath)
-	fingerprintPath := logPath + ".fingerprint"
-	_ = os.Remove(fingerprintPath)
-	m.pruneLogs(logDir, 30)
+	// Give GoVNC an explicit log path the agent can read even when the server
+	// runs in another user session, so an early exit can be explained to the
+	// operator. On Unix the session user writes into a private runtime
+	// directory which is archived into <state-dir>/remote/logs afterwards.
+	var logPath, fingerprintPath, runtimeDir string
+	if runtime.GOOS == "windows" {
+		logDir := filepath.Join(m.stateDir, "remote", "logs")
+		logPath = filepath.Join(logDir, sessionLogName(session.ID))
+		fingerprintPath = logPath + ".fingerprint"
+		_ = os.MkdirAll(logDir, 0o700)
+		_ = os.Remove(logPath)
+		_ = os.Remove(fingerprintPath)
+		m.pruneLogs(logDir, 30)
+	} else {
+		runtimeDir, err = createRemoteRuntimeDir(session.ID)
+		if err != nil {
+			logger.Warn("remote session runtime directory setup failed", "error", err)
+			if m.onStatus != nil {
+				m.onStatus(statusFailed, session.ID, truncate(err.Error(), 300), "")
+			}
+			return
+		}
+		logPath = filepath.Join(runtimeDir, sessionLogName(session.ID))
+		fingerprintPath = logPath + ".fingerprint"
+		_ = os.Remove(logPath)
+		_ = os.Remove(fingerprintPath)
+		defer func() {
+			m.archiveSessionLog(logPath, session.ID)
+			_ = os.RemoveAll(runtimeDir)
+		}()
+	}
 
 	env := []string{
 		"GOVNC_RELAY_URL=" + session.RelayURL,
@@ -191,7 +211,7 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 	releaseSAS := AcquireSASListener(logger)
 	defer releaseSAS()
 	workDir := m.launchWorkDir()
-	handle, err := launchProcess(serverPath, env, workDir, m.serviceMode)
+	handle, err := launchProcess(serverPath, env, workDir, m.serviceMode, runtimeDir)
 	if err != nil {
 		logger.Warn("failed to launch remote VNC server", "error", err)
 		if m.onStatus != nil {
@@ -348,21 +368,27 @@ func (m *Manager) ensureServerBinary(ctx context.Context) (string, error) {
 	if manifest.Server.Size <= 0 || manifest.Server.Size > maxServerBytes {
 		return "", errors.New("remote manifest has an invalid server size")
 	}
+	if path, handled, platformErr := platformEnsureServer(ctx, m, manifest, sha); handled {
+		return path, platformErr
+	}
 	remoteFile := safeServerArtifactName(manifest.Server.File)
 	localName := serverBinaryName()
 
-	dirs := make([]string, 0, 2)
-	if m.serviceMode {
+	dirs := make([]string, 0, 3)
+	if runtime.GOOS == "windows" && m.serviceMode {
 		if exe, err := os.Executable(); err == nil {
 			dirs = append(dirs, filepath.Dir(exe))
 		}
 	}
-	dirs = append(dirs, filepath.Join(m.stateDir, "remote"))
+	dirs = append(dirs, platformServerDirs(m.stateDir)...)
 
 	var lastErr error
 	for _, dir := range dirs {
 		target := filepath.Join(dir, localName)
 		if matchesHash(target, sha) {
+			if runtime.GOOS != "windows" {
+				_ = os.Chmod(target, 0o755)
+			}
 			return target, nil
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -372,6 +398,12 @@ func (m *Manager) ensureServerBinary(ctx context.Context) (string, error) {
 		if err := m.downloadBinary(ctx, remoteFile, sha, manifest.Server.Size, target); err != nil {
 			lastErr = err
 			continue
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(target, 0o755); err != nil {
+				lastErr = err
+				continue
+			}
 		}
 		return target, nil
 	}
@@ -419,6 +451,9 @@ func (m *Manager) fetchManifest(ctx context.Context) (govncManifest, error) {
 	}
 	if status != http.StatusNotFound {
 		return govncManifest{}, fmt.Errorf("fetch govnc manifest-v2: HTTP %d", status)
+	}
+	if runtime.GOOS != "windows" {
+		return govncManifest{}, errors.New("govnc platform manifest-v2 is not published yet for this server")
 	}
 
 	// Legacy fallback for Workers that only serve the v1 Windows manifest.
@@ -564,6 +599,26 @@ func (m *Manager) downloadBinary(ctx context.Context, remoteFile, sha string, si
 		return err
 	}
 	return nil
+}
+
+func (m *Manager) archiveSessionLog(logPath, sessionID string) {
+	if strings.TrimSpace(logPath) == "" {
+		return
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	logDir := filepath.Join(m.stateDir, "remote", "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		return
+	}
+	destination := filepath.Join(logDir, sessionLogName(sessionID))
+	if err := os.WriteFile(destination, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Chmod(destination, 0o600)
+	m.pruneLogs(logDir, 30)
 }
 
 func truncate(value string, max int) string {

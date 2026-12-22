@@ -16,6 +16,10 @@
  *   - /govnc/manifest.json      legacy v1 Windows manifest for agents <= 0.15
  *   - /govnc/manifest-v2.json   signed per-platform manifest for newer agents
  *   - client/server/package files referenced by those manifests
+ *
+ * For macOS, the release's `serverApp` zip (OpenRMMRemote.app with the server
+ * and Swift helper) is used as the signed `server` artifact so the agent can
+ * verify and extract the complete helper bundle to a stable app path.
  */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -24,7 +28,9 @@ import { fileURLToPath } from "node:url";
 import { govncManifestPayload, govncManifestV2Payload, signPayload } from "./signing.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DEST = path.join(ROOT, "apps", "web", "public", "govnc");
+const DEST = process.env.GOVNC_STAGE_DIR
+  ? path.resolve(process.env.GOVNC_STAGE_DIR)
+  : path.join(ROOT, "apps", "web", "public", "govnc");
 const PIN = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts", "govnc-release.json"), "utf8"));
 const version = process.env.GOVNC_RELEASE_VERSION?.trim() || PIN.version;
 
@@ -92,7 +98,8 @@ function loadPlatformArtifacts() {
         throw new Error(`Invalid GoVNC platform key: ${platform}`);
       }
       const client = normalizeArtifact(raw.client, `${platform} client`);
-      const server = normalizeArtifact(raw.server, `${platform} server`);
+      const useServerApp = platform.startsWith("darwin-") && Boolean(raw.serverApp);
+      const server = normalizeArtifact(useServerApp ? raw.serverApp : raw.server, `${platform} server`);
       for (const artifact of [client, server]) {
         const staged = path.join(sourceDir(), artifact.file);
         if (!fs.existsSync(staged)) throw new Error(`Missing GoVNC artifact ${staged}`);
@@ -103,8 +110,8 @@ function loadPlatformArtifacts() {
         writeStaged(artifact.file, bytes);
       }
       platforms[platform] = { client, server };
-      for (const field of ["package", "rpm", "viewerApp"]) {
-        if (raw[field]) {
+      for (const field of ["package", "rpm", "viewerApp", "serverApp", "serverPackage"]) {
+        if (raw[field] && !(field === "serverApp" && useServerApp)) {
           const extra = normalizeArtifact(raw[field], `${platform} ${field}`);
           const staged = path.join(sourceDir(), extra.file);
           if (!fs.existsSync(staged)) throw new Error(`Missing GoVNC artifact ${staged}`);

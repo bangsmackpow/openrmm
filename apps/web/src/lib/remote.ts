@@ -31,3 +31,25 @@ export function remoteSessionSweepReason(
   }
   return null;
 }
+
+/** Actionable portal hint for platform-specific remote desktop failures. */
+export function remoteFailureHint(reason: string | null | undefined): string | null {
+  const lower = (reason ?? "").toLowerCase();
+  if (!lower) return null;
+  if (lower.includes("wayland")) {
+    return "Wayland is not supported yet. Sign in to an X11/Xorg session on the endpoint and retry.";
+  }
+  if (lower.includes("screen recording") || lower.includes("accessibility")) {
+    return "On the Mac, open System Settings -> Privacy & Security and grant both Screen Recording and Accessibility to OpenRMM Remote, then retry.";
+  }
+  if (lower.includes("xclip") || lower.includes("xsel")) {
+    return "Install xclip or xsel on the endpoint for X11 clipboard support, then retry.";
+  }
+  if (lower.includes("macos console user")) {
+    return "Sign in to the Mac desktop (not just the login window) and retry.";
+  }
+  if (lower.includes("x11") || lower.includes("display")) {
+    return "Make sure a user is logged in to an X11/Xorg session on the endpoint, then retry.";
+  }
+  return null;
+}

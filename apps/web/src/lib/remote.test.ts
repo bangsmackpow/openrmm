@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   REMOTE_STARTUP_TIMEOUT_MS,
+  remoteFailureHint,
   remoteSessionSweepReason,
   viewerTicketTtlSeconds,
   VIEWER_TICKET_MAX_SECONDS,
@@ -36,6 +37,16 @@ describe("remoteSessionSweepReason", () => {
       "startup_timeout",
     );
     expect(remoteSessionSweepReason({ status: "requested", created_at: fresh, expires_at: future }, now)).toBeNull();
+  });
+
+  it("returns actionable hints for Linux and macOS remote failures", () => {
+    expect(remoteFailureHint("Wayland sessions are not supported yet by GoVNC")).toContain("X11/Xorg");
+    expect(remoteFailureHint("Screen Recording permission is not granted")).toContain("Accessibility");
+    expect(remoteFailureHint("install xclip or xsel")).toContain("xclip or xsel");
+    expect(remoteFailureHint("no logged-in macOS console user")).toContain("Mac desktop");
+    expect(remoteFailureHint("no active X11 graphical session")).toContain("X11/Xorg");
+    expect(remoteFailureHint("Some unrelated failure")).toBeNull();
+    expect(remoteFailureHint(null)).toBeNull();
   });
 
   it("ignores terminal rows and active running/connected sessions", () => {

@@ -11,6 +11,15 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatDateTime, friendlyError } from "#/lib/format";
+import {
+  detectOperatorPlatform,
+  parseGovncManifestV2,
+  viewerCommandName,
+  viewerDownloadsFromManifest,
+  type GovncManifestV2,
+  type GovncViewerDownload,
+} from "#/lib/govnc";
+import { remoteFailureHint } from "#/lib/remote";
 import { DeviceFilesDialog } from "#/components/DeviceFilesPanel";
 import {
   endRemoteSessionFn,
@@ -23,6 +32,7 @@ interface RemoteSessionInfo {
   sessionId: string;
   deviceId: string;
   deviceName: string;
+  deviceOs?: string;
   expiresAt: string;
   viewerRelayUrl: string;
   downloadUrl: string;
@@ -177,12 +187,16 @@ export function useRemoteAccess() {
           endedReason: current.endedReason,
           tlsFingerprint: current.tlsFingerprint ?? null,
         });
-        if (current.viewerRelayUrl) {
+        if (current.viewerRelayUrl || current.deviceOs) {
           setRemoteSession((previous) =>
             previous &&
             previous.sessionId === pollSessionId &&
-            previous.viewerRelayUrl !== current.viewerRelayUrl
-              ? { ...previous, viewerRelayUrl: current.viewerRelayUrl! }
+            (previous.viewerRelayUrl !== current.viewerRelayUrl || (!previous.deviceOs && Boolean(current.deviceOs)))
+              ? {
+                  ...previous,
+                  viewerRelayUrl: current.viewerRelayUrl ?? previous.viewerRelayUrl,
+                  deviceOs: current.deviceOs || previous.deviceOs,
+                }
               : previous,
           );
         }
@@ -262,11 +276,29 @@ export function RemoteAccessDialog({
   const [waitSeconds, setWaitSeconds] = useState(0);
   const [nowMs, setNowMs] = useState<number | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [viewerManifest, setViewerManifest] = useState<GovncManifestV2 | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const waitSessionId = remoteSession?.sessionId ?? null;
   const waitServerReady = Boolean(remoteStatus?.serverConnected && remoteStatus?.tlsFingerprint);
   const waitViewerConnected = Boolean(remoteStatus?.viewerConnected);
   const waitEnded = !remoteStatus || ["ended", "expired", "failed"].includes(remoteStatus.status);
+
+  useEffect(() => {
+    if (!waitSessionId) return;
+    let active = true;
+    setViewerManifest(null);
+    void fetch(`/govnc/manifest-v2.json?ts=${Date.now()}`, { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => {
+        if (active) setViewerManifest(parseGovncManifestV2(payload));
+      })
+      .catch(() => {
+        if (active) setViewerManifest(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [waitSessionId]);
 
   useEffect(() => {
     if (!waitSessionId) {
@@ -329,7 +361,26 @@ export function RemoteAccessDialog({
     status?.tlsFingerprint ? `&fingerprint=${encodeURIComponent(status.tlsFingerprint)}` : ""
   }`;
   const govncUri = `govnc://connect#relay=${encodeURIComponent(finalRelayUrl)}`;
-  const command = `GoVNC.exe --relay "${finalRelayUrl}"`;
+  const operatorPlatform = detectOperatorPlatform();
+  const viewerDownloads: GovncViewerDownload[] =
+    viewerDownloadsFromManifest(viewerManifest).length > 0
+      ? viewerDownloadsFromManifest(viewerManifest)
+      : [
+          {
+            key: "windows-fallback",
+            platform: "windows",
+            label: "Windows (x64)",
+            url: remoteSession.downloadUrl,
+            filename: "GoVNC.exe",
+          },
+        ];
+  const preferredDownload =
+    viewerDownloads.find((download) => download.platform === operatorPlatform) ?? viewerDownloads[0];
+  const viewerVersion = viewerManifest?.version ?? remoteSession.viewerVersion;
+  const command = `${viewerCommandName(operatorPlatform)} --relay "${finalRelayUrl}"`;
+  const endpointOs = (remoteSession.deviceOs ?? "").toLowerCase();
+  const endpointIsWindows = !endpointOs || endpointOs.includes("windows");
+  const failureHint = ended && status?.endedReason ? remoteFailureHint(status.endedReason) : null;
   const remainingMinutes =
     nowMs !== null ? Math.max(0, Math.ceil((Date.parse(remoteSession.expiresAt) - nowMs) / 60_000)) : null;
 
@@ -374,6 +425,16 @@ export function RemoteAccessDialog({
           session running; use the floating session control to reopen details or end it.
         </p>
 
+        {!endpointIsWindows && (
+          <p className="mt-2 text-[11px] leading-relaxed text-mist-500" data-testid="remote-platform-note">
+            {endpointOs.includes("linux")
+              ? "Linux endpoint: requires a logged-in X11/Xorg session (Wayland is not supported yet) and xclip or xsel installed."
+              : endpointOs.includes("darwin")
+                ? "macOS endpoint: requires a logged-in console user and Screen Recording + Accessibility permission for OpenRMM Remote (OpenRMMRemote.app)."
+                : `Endpoint platform: ${remoteSession.deviceOs}.`}
+          </p>
+        )}
+
         {ended && status?.endedReason && (
           <div
             role="alert"
@@ -390,6 +451,7 @@ export function RemoteAccessDialog({
                 {status.status === "failed" ? "Remote session failed" : "Remote session ended"}
               </p>
               <p className="mt-0.5 break-words">{status.endedReason}</p>
+              {failureHint && <p className="mt-1.5 text-amber-100">{failureHint}</p>}
             </div>
           </div>
         )}
@@ -422,19 +484,20 @@ export function RemoteAccessDialog({
             </button>
           )}
           <a
-            href={remoteSession.downloadUrl}
-            download="GoVNC.exe"
+            href={preferredDownload.url}
+            download={preferredDownload.filename}
             className="btn btn-sm no-underline"
             data-testid="remote-download-viewer"
+            title={`Download GoVNC ${viewerVersion} for ${preferredDownload.label}`}
           >
-            Download GoVNC {remoteSession.viewerVersion}
+            Download GoVNC {viewerVersion} ({preferredDownload.label})
           </a>
           <button
             type="button"
             className="btn btn-sm"
             onClick={() => setFilesOpen(true)}
             data-testid="remote-open-files"
-            title="Upload, download, or delete files in the endpoint's C:\rmm folder"
+            title={`Upload, download, or delete files in the endpoint's ${endpointIsWindows ? "C:\\rmm" : "/tmp/rmm"} folder`}
           >
             <FolderOpen className="h-3.5 w-3.5" /> Files
           </button>
@@ -492,6 +555,28 @@ export function RemoteAccessDialog({
           )}
         </div>
 
+        {viewerDownloads.length > 1 && (
+          <div
+            className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-mist-500"
+            data-testid="remote-other-viewers"
+          >
+            <span>Other viewer downloads:</span>
+            {viewerDownloads
+              .filter((download) => download.key !== preferredDownload.key)
+              .map((download) => (
+                <a
+                  key={download.key}
+                  href={download.url}
+                  download={download.filename}
+                  className="text-brand-300 no-underline hover:text-brand-200"
+                  data-testid={`remote-download-viewer-${download.key}`}
+                >
+                  {download.label}
+                </a>
+              ))}
+          </div>
+        )}
+
         {!status?.viewerConnected && !ended && serverReady && waitSeconds >= 6 && (
           <div
             data-testid="remote-viewer-help"
@@ -502,7 +587,7 @@ export function RemoteAccessDialog({
               Browsers block automatic launch of the <span className="font-mono">govnc://</span> handler until you
               click <strong className="font-semibold">Open in GoVNC</strong>. If an older GoVNC window opened but stayed
               disconnected, it cannot open hardened session links. Download{" "}
-              <strong className="font-semibold">GoVNC {remoteSession.viewerVersion}</strong> below and run it once - no
+              <strong className="font-semibold">GoVNC {viewerVersion}</strong> below and run it once - no
               admin rights are needed; it updates the installed copy and the{" "}
               <span className="font-mono">govnc://</span> handler automatically. Then click{" "}
               <strong className="font-semibold">Open in GoVNC</strong> again.
@@ -519,8 +604,8 @@ export function RemoteAccessDialog({
             <p className="mt-1.5 text-xs leading-relaxed text-mist-300">
               {serverReady
                 ? "The endpoint is connected and its TLS fingerprint is pinned. Click Open in GoVNC. If the link handler is not installed yet, run the downloaded GoVNC "
-                  + remoteSession.viewerVersion +
-                  " once on this operator PC (no admin required). You can also copy and run the command manually."
+                  + viewerVersion +
+                  " once on this operator workstation (no admin required). You can also copy and run the command manually."
                 : "Waiting for the on-demand GoVNC server on the endpoint to connect to the relay and report its TLS certificate."}
             </p>
             <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-sunken px-3 py-2 font-mono text-[11px] text-mist-400">
@@ -555,6 +640,7 @@ export function RemoteAccessDialog({
           deviceId={remoteSession.deviceId}
           deviceName={remoteSession.deviceName}
           online={!ended || Boolean(status?.serverConnected)}
+          isWindows={endpointIsWindows}
           onClose={() => setFilesOpen(false)}
         />
       )}

@@ -26,6 +26,7 @@ interface RemoteSessionRow {
   tenant_id: string;
   device_id: string;
   device_name?: string | null;
+  device_os?: string | null;
   requested_by: string;
   status: string;
   expires_at: string;
@@ -62,7 +63,7 @@ async function mintViewerRelayUrl(input: {
 
 async function createRemoteSession(
   ctx: MemberContext,
-  device: { id: string; name: string },
+  device: { id: string; name: string; os?: string },
   durationMinutes: number,
   approvalRequestId?: string,
 ) {
@@ -162,6 +163,7 @@ async function createRemoteSession(
     sessionId,
     deviceId: device.id,
     deviceName: device.name,
+    deviceOs: device.os ?? "",
     expiresAt,
     viewerRelayUrl,
     downloadUrl: GOVNC_DOWNLOAD_URL,
@@ -186,7 +188,7 @@ export const startRemoteSessionFn = createServerFn({ method: "POST" })
     if (!device) throw new Error("Device not found in this workspace.");
     if (!resolveDeviceCapabilities({ os: device.os, capabilities: parseStoredCapabilities(device.capabilities) }).remoteDesktop) {
       throw new Error(
-        "Remote access is not supported on this device yet. Windows endpoints are supported; Linux/macOS remote desktop agent integration is planned for a later milestone.",
+        "Remote access is not supported on this device. Update the endpoint agent or use a supported platform.",
       );
     }
 
@@ -309,8 +311,8 @@ export const getRemoteSessionFn = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const ctx = await requirePermission("remoteAccess");
     const row = await env.DB.prepare(
-      `SELECT r.id, r.tenant_id, r.device_id, r.requested_by, d.name AS device_name, r.status, r.expires_at,
-              r.created_at, r.started_at, r.ended_at, r.ended_reason, r.tls_fingerprint
+      `SELECT r.id, r.tenant_id, r.device_id, r.requested_by, d.name AS device_name, d.os AS device_os,
+              r.status, r.expires_at, r.created_at, r.started_at, r.ended_at, r.ended_reason, r.tls_fingerprint
          FROM remote_sessions r
          LEFT JOIN devices d ON d.id = r.device_id AND d.tenant_id = r.tenant_id
         WHERE r.id = ? AND r.tenant_id = ?`,
@@ -351,6 +353,7 @@ export const getRemoteSessionFn = createServerFn({ method: "GET" })
       sessionId: row.id,
       deviceId: row.device_id,
       deviceName: row.device_name ?? "Unknown device",
+      deviceOs: row.device_os ?? "",
       status: row.status,
       expiresAt: row.expires_at,
       createdAt: row.created_at,

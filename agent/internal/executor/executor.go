@@ -90,6 +90,9 @@ func DetectCapabilitiesForMode(serviceMode bool) protocol.Capabilities {
 			terminalReady = true
 		}
 		caps.ReadOnlyPatchMonitoring = true
+		if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+			caps.RemoteDesktop = true
+		}
 	}
 	caps.Terminal = terminalReady
 	return caps
