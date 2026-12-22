@@ -36,6 +36,10 @@ func launchProcess(exePath string, extraEnv []string, _ string, _ bool, runtimeD
 	if info, statErr := os.Stat(helperPath); statErr != nil || info.IsDir() {
 		return nil, fmt.Errorf("OpenRMM Remote helper is missing from the app bundle (%s); reinstall OpenRMMRemote.app", helperPath)
 	}
+	appBundle, err := darwinAppBundleFor(exePath)
+	if err != nil {
+		return nil, err
+	}
 	root := os.Geteuid() == 0
 	if root {
 		if err := os.Chown(runtimeDir, session.UID, session.GID); err != nil {
@@ -48,6 +52,8 @@ func launchProcess(exePath string, extraEnv []string, _ string, _ bool, runtimeD
 		return nil, fmt.Errorf("secure remote runtime directory: %w", err)
 	}
 
+	pidPath := filepath.Join(runtimeDir, "server.pid")
+	envPath := filepath.Join(runtimeDir, "session.env")
 	baseEnv := []string{
 		"HOME=" + session.Home,
 		"USER=" + session.Username,
@@ -56,30 +62,51 @@ func launchProcess(exePath string, extraEnv []string, _ string, _ bool, runtimeD
 		"TMPDIR=/tmp",
 		"LANG=en_US.UTF-8",
 		"GOVNC_DARWIN_HELPER=" + helperPath,
+		"GOVNC_PID_FILE=" + pidPath,
 	}
 	env := mergeUnixEnv(baseEnv, extraEnv)
+	if err := writeDarwinSessionEnv(envPath, env); err != nil {
+		return nil, fmt.Errorf("write macOS remote session env: %w", err)
+	}
+	if root {
+		if err := os.Chown(envPath, session.UID, session.GID); err != nil {
+			return nil, fmt.Errorf("chown macOS remote session env: %w", err)
+		}
+	}
+	if err := os.Chmod(envPath, 0o600); err != nil {
+		return nil, fmt.Errorf("secure macOS remote session env: %w", err)
+	}
+
+	// Launch the app bundle through LaunchServices rather than exec'ing the
+	// nested server binary directly. macOS TCC then assigns Screen Recording
+	// and Accessibility responsibility to OpenRMMRemote.app instead of
+	// inheriting the root OpenRMM agent LaunchDaemon's identity.
+	openPath := "/usr/bin/open"
+	if _, statErr := os.Stat(openPath); statErr != nil {
+		openPath = "open"
+	}
 	if !root {
-		cmd := exec.Command(exePath)
+		cmd := exec.Command(openPath, "-W", "-n", "-a", appBundle, "--args", "--session-env", envPath)
 		cmd.Dir = runtimeDir
 		cmd.Env = env
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		return startUnixProcess(cmd)
+		handle, err := startUnixProcess(cmd)
+		if err != nil {
+			return nil, fmt.Errorf("launch OpenRMM Remote app bundle: %w", err)
+		}
+		handle.killFn = func() error {
+			terminateDarwinServer(handle, pidPath)
+			return nil
+		}
+		return handle, nil
 	}
 
-	pidPath := filepath.Join(runtimeDir, "server.pid")
 	scriptPath := filepath.Join(runtimeDir, "launch.sh")
-	var script strings.Builder
-	script.WriteString("#!/bin/sh\n")
-	script.WriteString("echo $$ > " + shellSingleQuote(pidPath) + "\n")
-	for _, entry := range env {
-		key, value, ok := strings.Cut(entry, "=")
-		if !ok || key == "" {
-			continue
-		}
-		script.WriteString("export " + key + "=" + shellSingleQuote(value) + "\n")
-	}
-	script.WriteString("exec " + shellSingleQuote(exePath) + "\n")
-	if err := os.WriteFile(scriptPath, []byte(script.String()), 0o700); err != nil {
+	script := "#!/bin/sh\n" +
+		"exec " + shellSingleQuote(openPath) +
+		" -W -n -a " + shellSingleQuote(appBundle) +
+		" --args --session-env " + shellSingleQuote(envPath) + "\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		return nil, fmt.Errorf("write macOS remote launcher: %w", err)
 	}
 	if err := os.Chown(scriptPath, session.UID, session.GID); err != nil {
@@ -103,23 +130,62 @@ func launchProcess(exePath string, extraEnv []string, _ string, _ bool, runtimeD
 		return nil, fmt.Errorf("launch OpenRMM Remote in the macOS console session: %w", err)
 	}
 	handle.killFn = func() error {
-		_ = terminateUnixProcess(handle.pidValue, handle.done())
-		if data, readErr := os.ReadFile(pidPath); readErr == nil {
-			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil && pid > 0 {
-				_ = syscall.Kill(pid, syscall.SIGTERM)
-				go func() {
-					select {
-					case <-handle.done():
-					case <-time.After(2 * time.Second):
-					}
-					_ = syscall.Kill(pid, syscall.SIGKILL)
-					_ = syscall.Kill(-pid, syscall.SIGKILL)
-				}()
-			}
-		}
+		terminateDarwinServer(handle, pidPath)
 		return nil
 	}
 	return handle, nil
+}
+
+func darwinAppBundleFor(exePath string) (string, error) {
+	for current := filepath.Dir(filepath.Clean(exePath)); ; {
+		if strings.HasSuffix(current, ".app") {
+			if info, err := os.Stat(current); err == nil && info.IsDir() {
+				return current, nil
+			}
+			break
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			break
+		}
+		current = parent
+	}
+	return "", fmt.Errorf("OpenRMMRemote.app bundle could not be resolved from %s", exePath)
+}
+
+func writeDarwinSessionEnv(path string, env []string) error {
+	var content strings.Builder
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || key == "" || strings.ContainsAny(key, " \t\r\n") || strings.ContainsAny(value, "\r\n\x00") {
+			return fmt.Errorf("invalid session env entry for %q", key)
+		}
+		content.WriteString(key)
+		content.WriteByte('=')
+		content.WriteString(value)
+		content.WriteByte('\n')
+	}
+	return os.WriteFile(path, []byte(content.String()), 0o600)
+}
+
+func terminateDarwinServer(handle *processHandle, pidPath string) {
+	_ = terminateUnixProcess(handle.pidValue, handle.done())
+	data, err := os.ReadFile(pidPath)
+	if err != nil {
+		return
+	}
+	pid, convErr := strconv.Atoi(strings.TrimSpace(string(data)))
+	if convErr != nil || pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(pid, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-handle.done():
+		case <-time.After(2 * time.Second):
+		}
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}()
 }
 
 func resolveDarwinConsoleSession() (darwinConsoleSession, error) {

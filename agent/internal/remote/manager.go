@@ -221,6 +221,7 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 	}
 	logger.Info("remote VNC server process launched", "pid", handle.pid())
 	fingerprint, ok := waitForFingerprint(ctx, fingerprintPath, handle.done(), fingerprintTimeout)
+	started := false
 	select {
 	case <-handle.done():
 		// The process exited early; the main select below records its reason.
@@ -234,8 +235,11 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 			}
 		}
 	}
-	if ok && ctx.Err() == nil && m.onStatus != nil {
-		m.onStatus(statusStarted, session.ID, "", fingerprint)
+	if ok && ctx.Err() == nil {
+		started = true
+		if m.onStatus != nil {
+			m.onStatus(statusStarted, session.ID, "", fingerprint)
+		}
 	}
 
 	timeout := time.NewTimer(lifetime)
@@ -251,7 +255,10 @@ func (m *Manager) run(ctx context.Context, session protocol.RemoteSessionStart, 
 		_ = handle.wait()
 	case <-handle.done():
 		logger.Info("remote VNC server exited", "error", handle.waitErr)
-		if handle.waitErr != nil && ctx.Err() == nil && m.onStatus != nil {
+		// With the macOS LaunchServices launcher, `open -W` may return a zero
+		// status even when the app exited before generating a fingerprint.
+		// Report early exits using the fatal line from the server log too.
+		if ctx.Err() == nil && m.onStatus != nil && (!started || handle.waitErr != nil) {
 			reason := remoteFailureReason(logPath, handle.waitErr)
 			logger.Warn("remote VNC server failed", "reason", reason)
 			m.onStatus(statusFailed, session.ID, truncate(reason, 300), "")
