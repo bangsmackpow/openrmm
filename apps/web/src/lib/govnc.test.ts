@@ -69,6 +69,105 @@ describe("GoVNC viewer downloads", () => {
     expect(viewerDownloadsFromManifest(null)).toEqual([]);
   });
 
+  it("prefers packaged viewer downloads when the manifest provides them", () => {
+    const manifest = parseGovncManifestV2({
+      ...manifestFixture,
+      viewers: [
+        {
+          key: "windows-amd64",
+          platform: "windows",
+          label: "Windows (x64)",
+          file: "GoVNC.exe",
+          sha256: "aa",
+          size: 10,
+        },
+        {
+          key: "linux-amd64-deb",
+          platform: "linux",
+          label: "Linux amd64 (Debian/Ubuntu .deb)",
+          file: "govnc-2.0.0-amd64.deb",
+          sha256: "bb",
+          size: 20,
+        },
+        {
+          key: "linux-amd64-rpm",
+          platform: "linux",
+          label: "Linux amd64 (RHEL/Fedora .rpm)",
+          file: "govnc-2.0.0-amd64.rpm",
+          sha256: "cc",
+          size: 30,
+        },
+        {
+          key: "macos-universal",
+          platform: "macos",
+          label: "macOS (Intel + Apple Silicon) app",
+          file: "GoVNC-2.0.0-universal.zip",
+          sha256: "dd",
+          size: 40,
+        },
+      ],
+    });
+    expect(manifest?.viewers).toHaveLength(4);
+    const downloads = viewerDownloadsFromManifest(manifest);
+    expect(downloads.map((download) => download.key)).toEqual([
+      "windows-amd64",
+      "linux-amd64-deb",
+      "linux-amd64-rpm",
+      "macos-universal",
+    ]);
+    expect(downloads[1]).toMatchObject({
+      platform: "linux",
+      filename: "govnc-2.0.0-amd64.deb",
+      url: "/govnc/govnc-2.0.0-amd64.deb?v=2.0.0",
+    });
+    expect(downloads[3]).toMatchObject({
+      platform: "macos",
+      filename: "GoVNC-2.0.0-universal.zip",
+    });
+  });
+
+  it("rejects malformed viewer metadata and duplicate keys", () => {
+    expect(
+      parseGovncManifestV2({
+        ...manifestFixture,
+        viewers: [
+          {
+            key: "windows-amd64",
+            platform: "windows",
+            label: "Windows",
+            file: "../GoVNC.exe",
+            sha256: "aa",
+            size: 10,
+          },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      parseGovncManifestV2({
+        ...manifestFixture,
+        viewers: [
+          {
+            key: "windows-amd64",
+            platform: "windows",
+            label: "Windows",
+            file: "GoVNC.exe",
+            sha256: "aa",
+            size: 10,
+          },
+          {
+            key: "windows-amd64",
+            platform: "windows",
+            label: "Windows again",
+            file: "GoVNC.exe",
+            sha256: "aa",
+            size: 10,
+          },
+        ],
+      }),
+    ).toBeNull();
+    expect(parseGovncManifestV2({ ...manifestFixture, viewers: "bad" })).toBeNull();
+  });
+
   it("returns only platforms present in the pinned legacy manifest", () => {
     const downloads = viewerDownloadsFromManifest(
       parseGovncManifestV2({

@@ -362,9 +362,10 @@ export function RemoteAccessDialog({
   }`;
   const govncUri = `govnc://connect#relay=${encodeURIComponent(finalRelayUrl)}`;
   const operatorPlatform = detectOperatorPlatform();
+  const manifestDownloads = viewerDownloadsFromManifest(viewerManifest);
   const viewerDownloads: GovncViewerDownload[] =
-    viewerDownloadsFromManifest(viewerManifest).length > 0
-      ? viewerDownloadsFromManifest(viewerManifest)
+    manifestDownloads.length > 0
+      ? manifestDownloads
       : [
           {
             key: "windows-fallback",

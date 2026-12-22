@@ -21,10 +21,19 @@ export interface GovncPlatformArtifacts {
   server: GovncArtifact;
 }
 
+export type GovncViewerPlatform = "windows" | "macos" | "linux";
+
+export interface GovncViewerEntry extends GovncArtifact {
+  key: string;
+  platform: GovncViewerPlatform;
+  label: string;
+}
+
 export interface GovncManifestV2 {
   schema: 2;
   version: string;
   platforms: Record<string, GovncPlatformArtifacts>;
+  viewers: GovncViewerEntry[];
 }
 
 export interface GovncViewerDownload {
@@ -51,6 +60,22 @@ function isArtifact(value: unknown): value is GovncArtifact {
   );
 }
 
+function isViewerPlatform(value: unknown): value is GovncViewerPlatform {
+  return value === "windows" || value === "macos" || value === "linux";
+}
+
+function isViewerEntry(value: unknown): value is GovncViewerEntry {
+  if (!value || typeof value !== "object" || !isArtifact(value)) return false;
+  const entry = value as unknown as Record<string, unknown>;
+  return (
+    typeof entry.key === "string" &&
+    /^[a-z0-9][a-z0-9._-]*$/.test(entry.key) &&
+    isViewerPlatform(entry.platform) &&
+    typeof entry.label === "string" &&
+    entry.label.trim().length > 0
+  );
+}
+
 /** Parses the public signed GoVNC manifest-v2 for viewer download links. */
 export function parseGovncManifestV2(raw: unknown): GovncManifestV2 | null {
   if (!raw || typeof raw !== "object") return null;
@@ -65,7 +90,24 @@ export function parseGovncManifestV2(raw: unknown): GovncManifestV2 | null {
     platforms[key] = { client: artifacts.client, server: artifacts.server };
   }
   if (Object.keys(platforms).length === 0) return null;
-  return { schema: 2, version: candidate.version.trim(), platforms };
+  const viewers: GovncViewerEntry[] = [];
+  if (candidate.viewers !== undefined) {
+    if (!Array.isArray(candidate.viewers)) return null;
+    const seen = new Set<string>();
+    for (const rawViewer of candidate.viewers) {
+      if (!isViewerEntry(rawViewer) || seen.has(rawViewer.key)) return null;
+      seen.add(rawViewer.key);
+      viewers.push({
+        key: rawViewer.key,
+        platform: rawViewer.platform,
+        label: rawViewer.label.trim(),
+        file: rawViewer.file,
+        sha256: rawViewer.sha256,
+        size: rawViewer.size,
+      });
+    }
+  }
+  return { schema: 2, version: candidate.version.trim(), platforms, viewers };
 }
 
 const VIEWER_DOWNLOAD_GROUPS: ReadonlyArray<{
@@ -89,6 +131,15 @@ const VIEWER_DOWNLOAD_GROUPS: ReadonlyArray<{
 export function viewerDownloadsFromManifest(manifest: GovncManifestV2 | null | undefined): GovncViewerDownload[] {
   if (!manifest) return [];
   const version = encodeURIComponent(manifest.version);
+  if (manifest.viewers.length > 0) {
+    return manifest.viewers.map((viewer) => ({
+      key: viewer.key,
+      platform: viewer.platform,
+      label: viewer.label,
+      url: `/govnc/${encodeURIComponent(viewer.file)}?v=${version}`,
+      filename: viewer.file,
+    }));
+  }
   const downloads: GovncViewerDownload[] = [];
   for (const group of VIEWER_DOWNLOAD_GROUPS) {
     for (const manifestKey of group.manifestKeys) {

@@ -7,14 +7,17 @@
  *   /download/rmm-agent-manifest-v2.json (signed per-platform manifest for new updaters)
  *
  * Generated files under apps/web/public/download are gitignored and rebuilt on
- * every dev/deploy run. Authenticode signing is not applied yet; when a signing
- * certificate is available, sign the staged binaries here before deploy.
+ * every dev/deploy run. Authenticode / platform signing is applied through an
+ * optional RMM_ARTIFACT_SIGN_COMMAND hook before hashes and manifests are
+ * written; see docs/milestone-5-rollout.md. Without the hook the artifacts are
+ * unsigned and clearly treated as a pre-signing build.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runArtifactHook } from "./artifact-hooks.mjs";
 import { agentManifestPayload, agentManifestV2Payload, signPayload } from "./signing.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -34,6 +37,13 @@ const TARGETS = [
 
 const goBin = process.env.GO_BIN ?? "go";
 fs.mkdirSync(STAGE_DIR, { recursive: true });
+
+const agentSource = fs.readFileSync(AGENT_SOURCE, "utf8");
+const versionMatch = agentSource.match(/const AgentVersion = "([^"]+)"/);
+if (!versionMatch) {
+  throw new Error(`Could not find AgentVersion in ${AGENT_SOURCE}`);
+}
+const version = versionMatch[1];
 
 const platforms = {};
 const digests = {};
@@ -56,19 +66,20 @@ for (const target of TARGETS) {
   if (result.status !== 0) {
     process.exit(result.status ?? 1);
   }
+  runArtifactHook("RMM_ARTIFACT_SIGN_COMMAND", {
+    kind: "agent",
+    version,
+    platform: target.platform,
+    goos: target.goos,
+    goarch: target.goarch,
+    file: outPath,
+  });
   const bytes = fs.readFileSync(outPath);
   const digest = createHash("sha256").update(bytes).digest("hex");
   fs.writeFileSync(`${outPath}.sha256`, `${digest}  ${target.file}\n`, "utf8");
   platforms[target.platform] = { file: target.file, sha256: digest, size: bytes.length };
   digests[target.platform] = digest;
 }
-
-const agentSource = fs.readFileSync(AGENT_SOURCE, "utf8");
-const versionMatch = agentSource.match(/const AgentVersion = "([^"]+)"/);
-if (!versionMatch) {
-  throw new Error(`Could not find AgentVersion in ${AGENT_SOURCE}`);
-}
-const version = versionMatch[1];
 
 // Legacy Windows manifest for existing deployed agents (keeps exact v1 payload/path).
 const windows = platforms["windows-amd64"];

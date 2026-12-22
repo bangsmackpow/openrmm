@@ -1,0 +1,120 @@
+# Milestone 5 - signing, hardening, and rollout runbook
+
+Status: **Milestone 5 scaffolding and promotion plumbing are in place**; code signing, GoVNC 2.0 platform promotion, and real-host acceptance still require certificates and manual validation.
+
+This runbook covers promoting GoVNC 2.0 and agent 0.18.0, optionally signing artifacts during staging, and rolling back safely. Production currently remains on agent 0.15.0 and GoVNC 1.3.8.
+
+## Release gates
+
+Do not stage or deploy GoVNC 2.0 platform artifacts until:
+
+- [ ] `govnc/ROADMAP.md` Milestone 1 Windows agent and macOS hardware exit checks pass.
+- [ ] Linux real X11 desktop capture/input/clipboard and Wayland refusal are validated through the agent.
+- [ ] GoVNC `v2.x` tag/release exists with `govnc-release-manifest.json` for `windows-amd64`, `linux-amd64`, `linux-arm64`, `darwin-amd64`, and `darwin-arm64`.
+- [ ] Agent package/service/self-update/TCC checks for Linux and macOS are recorded on real hosts.
+- [ ] Signing identity/TCC decision is made (see below).
+
+## Signing hooks
+
+OpenRMM staging supports optional external signing/verification commands so certificate tooling stays outside the repository.
+
+### Agent binaries
+
+`pnpm stage:agent` runs `RMM_ARTIFACT_SIGN_COMMAND` for each built binary before computing its SHA-256 and writing both manifests. Available env vars:
+
+- `RMM_ARTIFACT_KIND=agent`
+- `RMM_ARTIFACT_VERSION`
+- `RMM_ARTIFACT_PLATFORM` (`windows-amd64`, `linux-arm64`, etc.)
+- `RMM_ARTIFACT_GOOS`, `RMM_ARTIFACT_GOARCH`
+- `RMM_ARTIFACT_FILE` (absolute path to the built binary)
+
+Example Windows Authenticode hook (PowerShell wrapper):
+
+```powershell
+$env:RMM_ARTIFACT_SIGN_COMMAND = 'powershell -NoProfile -Command "& { signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f C:\certs\openrmm.pfx /p $env:PFX_PASSWORD $env:RMM_ARTIFACT_FILE }"'
+pnpm stage:agent
+```
+
+For macOS/Linux agent artifacts, the same hook can invoke your signing helper based on `RMM_ARTIFACT_GOOS` (for example a detached GPG signature or future Developer ID support). Signing the macOS agent `.pkg` is a packaging step outside `stage-agent.mjs` today.
+
+### GoVNC release artifacts
+
+GoVNC artifacts are signed in the canonical `bangsmackpow/govnc` release workflow before release-manifest hashes are generated. OpenRMM `pnpm stage:govnc` verifies every referenced source artifact's size/SHA-256 and runs `RMM_ARTIFACT_VERIFY_COMMAND` before staging. Available env vars:
+
+- `RMM_ARTIFACT_KIND=govnc`
+- `RMM_ARTIFACT_VERSION`
+- `RMM_ARTIFACT_PLATFORM`
+- `RMM_ARTIFACT_FILE` (absolute path to the source release artifact)
+
+Examples:
+
+```bash
+# Windows release directory on a Windows machine
+export RMM_ARTIFACT_VERIFY_COMMAND='powershell -NoProfile -Command "if ($env:RMM_ARTIFACT_FILE -like \"*.exe\" -or $env:RMM_ARTIFACT_FILE -like \"*.msi\") { & { signtool verify /pa /all $env:RMM_ARTIFACT_FILE; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } } }"'
+
+# Linux release directory
+export RMM_ARTIFACT_VERIFY_COMMAND='bash scripts/verify-govnc-signature.sh "$RMM_ARTIFACT_FILE"'
+```
+
+When `RMM_ARTIFACT_VERIFY_COMMAND` is unset, staging still verifies manifest hashes/sizes but does not verify code signatures (pre-signing mode).
+
+The canonical GoVNC release workflow has matching optional signing secrets:
+
+- Windows: `WINDOWS_CERTIFICATE_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD` (signs EXEs + MSI with `scripts/sign-windows.ps1`).
+- macOS: `APPLE_DEVELOPER_ID_P12_BASE64`, `APPLE_DEVELOPER_ID_P12_PASSWORD`, optional `APPLE_DEVELOPER_ID_APPLICATION_IDENTITY` / `APPLE_DEVELOPER_ID_INSTALLER_IDENTITY`, `APPLE_TEAM_ID`, `APPLE_NOTARY_APPLE_ID`, `APPLE_NOTARY_PASSWORD` (signs binaries/apps, rebuilds signed packages/zips, notarizes and staples via `scripts/sign-darwin.sh`).
+- Linux: `LINUX_GPG_PRIVATE_KEY_BASE64`, optional `LINUX_GPG_KEY_ID`, `LINUX_GPG_PASSPHRASE` (detached `.asc` signatures via `scripts/sign-linux.sh`).
+
+## Portal viewer packages
+
+`stage-govnc.mjs` writes the unchanged agent-signature payload (`rmm-govnc-manifest-v2`) and adds an optional, unsigned `viewers` list for portal download links when the release provides packages:
+
+- Windows: `GoVNC.exe` plus `GoVNC-<version>-x64.msi`
+- Linux amd64/arm64: `.deb` and `.rpm` package downloads
+- macOS: `GoVNC-<version>-universal.zip` (`GoVNC.app`) instead of the raw binary
+
+Older manifests without `viewers` still fall back to the per-platform client binaries, so existing staged 1.3.8 assets remain compatible. The modal maps these viewer entries to the operator's platform and keeps the remaining platforms under **Other viewer downloads**.
+
+The portal fallback version in `apps/web/src/lib/govnc.ts` must match `scripts/govnc-release.json`. `stage-govnc.mjs` fails if the pin is bumped without updating `GOVNC_VERSION`.
+
+## Promotion sequence
+
+1. Validate the GoVNC release locally/CI and download its release directory.
+2. Place the release files in `.local/govnc-release/<version>/` (or set `GOVNC_RELEASE_DIR`).
+3. Bump `scripts/govnc-release.json` (`version` and `tag`).
+4. Update `GOVNC_VERSION` in `apps/web/src/lib/govnc.ts` to the same version.
+5. Run `pnpm stage:govnc` (with `RMM_ARTIFACT_VERIFY_COMMAND` when signatures are available). This stages platform binaries/app bundles, viewer packages, legacy and v2 manifests.
+6. Run `pnpm stage:agent` (with `RMM_ARTIFACT_SIGN_COMMAND` when signing). This builds/signs agent 0.18.0 binaries and writes legacy/v2 manifests.
+7. Run `pnpm verify:release`. It verifies both legacy and v2 manifest signatures with the embedded Ed25519 key, version pins, and every referenced artifact's size and SHA-256.
+8. Commit any intended GoVNC staged asset/version changes in `apps/web/public/govnc` and the pin/portal changes.
+9. Deploy the Worker with `pnpm deploy` (`stage:agent` and `verify:release` run automatically). Verify the deployed endpoints:
+   - `/govnc/manifest.json`
+   - `/govnc/manifest-v2.json`
+   - `/download/rmm-agent.json`
+   - `/download/rmm-agent-manifest-v2.json`
+   - one artifact download per platform.
+10. Only after the GoVNC platform manifest is live, allow agent 0.18.0 to roll out to Linux/macOS. Unix agents advertise `remoteDesktop=true`, so a manifest without their platform entry fails sessions with “manifest-v2 has no server for …”.
+11. Optionally raise `MIN_AGENT_VERSION` in `apps/web/src/server.ts` from `0.15.0` to nudge older online agents through the minute cron; restart the Worker deploy first.
+12. Monitor remote-session failures/logs and agent update errors before deprecating legacy GoVNC 1.3.8 paths.
+
+## Rollback
+
+- **GoVNC manifest/assets:** restore the previous `scripts/govnc-release.json`, `apps/web/src/lib/govnc.ts` `GOVNC_VERSION`, and `apps/web/public/govnc` from the last known-good commit or release snapshot, then run `pnpm stage:agent && pnpm verify:release && pnpm deploy`. Restoring 1.3.8 keeps legacy `/govnc/manifest.json` and `GoVNC.exe`/`GoVNCServer.exe` working for Windows agents. Linux/macOS remote sessions fail closed with “no server” until 2.0 is re-promoted.
+- **Agent rollout:** keep the previous staged agent binaries and manifests (`.local`/release snapshot). Agent self-update only downloads the active manifest, so pinning/re-deploying the previous staged manifests stops further upgrades; the updater already verifies signatures/version and rolls back failed swaps on Unix/Windows. Agents already upgraded to 0.18.0 remain protocol-compatible with the older GoVNC 1.3.8 manifest (Unix remote fails closed; telemetry/enrollment/scripts/terminal continue).
+- **Do not point legacy `/govnc/manifest.json` at a Linux/macOS-only release.** `stage-govnc.mjs` requires `windows-amd64` while legacy Windows agents exist.
+
+## Compatibility matrix
+
+| Platform | Agent | GoVNC server | Portal viewer | Notes |
+| --- | --- | --- | --- | --- |
+| Windows 10 22H2+/11/Server 2019-2025 | 0.15.0 legacy / 0.18.0 | 1.3.8 (C#) or 2.x Go | 1.3.8 EXE until 2.x promoted | 2.x Windows requires manual UAC/lock-screen/SAS validation |
+| Ubuntu 22.04/24.04, Debian 12/13 | 0.18.0 | 2.x Linux X11 | `.deb` (or standalone binary) | X11/Xorg only; require `xclip` or `xsel`; Wayland refused |
+| Rocky/Alma/RHEL 9+ | 0.18.0 | 2.x Linux X11 | `.rpm` (or standalone binary) | X11/Xorg only; `dnf` patch inventory is read-only |
+| macOS 14+ Intel + Apple Silicon | 0.18.0 | 2.x `OpenRMMRemote.app` | `GoVNC.app` zip (or standalone binary) | Console user + Screen Recording/Accessibility grants; unsigned bundles may need re-grant after signing |
+
+## Known gaps to finish in Milestone 5
+
+- Configure real certificate secrets for the implemented Authenticode/macOS signing/notarization/Linux GPG workflow steps and invoke the agent staging sign hook in release automation.
+- Validate signed `GoVNC.app`, `OpenRMMRemote.app`, and their packages on real hardware and settle the TCC identity decision before broad rollout.
+- Linux package/repository signing and staging of native agent `.deb`/`.rpm`/`.pkg` packages.
+- Real-host validation of macOS collectors/`softwareupdate`/LaunchDaemon/TCC and Linux systemd/package/self-update paths.
+- GoVNC viewer parity items listed in the canonical roadmap (Linux/macOS cursor pseudo-encoding, OS-layout input mapping, screenshot/Send keys/telemetry/preferences) and any Wayland scope decision.
