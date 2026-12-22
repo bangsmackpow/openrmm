@@ -862,10 +862,13 @@ export class Gateway extends DurableObject<Env> {
           }
           continue;
         }
-        // Delivery failures get a short cooldown so a freshly reconnected agent
-        // can update promptly; attempts that actually ran keep the longer
-        // cooldown to avoid churn while the updater restarts the service.
-        const cooldownMs = recentUpdate.status === "delivery_failed" ? 2 * 60 * 1000 : 30 * 60 * 1000;
+        // Delivery/script failures get a short cooldown so a reconnected or
+        // fixed agent can update promptly; successful update attempts keep the
+        // longer cooldown to avoid churn while the updater restarts the service.
+        const cooldownMs =
+          recentUpdate.status === "delivery_failed" || recentUpdate.status === "failed"
+            ? 2 * 60 * 1000
+            : 30 * 60 * 1000;
         const createdAtMs = Date.parse(recentUpdate.created_at);
         if (Number.isFinite(createdAtMs) && nowMs - createdAtMs < cooldownMs) continue;
       }
