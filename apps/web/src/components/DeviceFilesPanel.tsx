@@ -116,13 +116,17 @@ export function DeviceFilesPanel({
   deviceId,
   deviceName,
   online,
+  isWindows = true,
 }: {
   deviceId: string;
   deviceName: string;
   online: boolean;
+  isWindows?: boolean;
 }) {
   const access = useAppAccess();
   const canTransfer = access.permissions.fileTransfer;
+  const dropFolder = isWindows ? "C:\\rmm" : "/tmp/rmm";
+  const pathSeparator = isWindows ? "\\" : "/";
   const [files, setFiles] = useState<DeviceFileEntryView[]>([]);
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -354,7 +358,7 @@ export function DeviceFilesPanel({
       if (finished.status !== "succeeded") {
         throw new Error(finished.message || "The endpoint did not confirm deletion.");
       }
-      setNotice({ tone: "ok", text: `Deleted ${fileName} from ${deviceName}'s C:\\rmm folder.` });
+      setNotice({ tone: "ok", text: `Deleted ${fileName} from ${deviceName}'s ${dropFolder} folder.` });
       setFiles((previous) => previous.filter((file) => file.name !== fileName));
       await refreshFiles();
     } catch (cause) {
@@ -371,11 +375,11 @@ export function DeviceFilesPanel({
           <div className="flex flex-wrap items-center gap-2">
             <FolderOpen className="h-4 w-4 text-brand-300" />
             <h2 className="text-sm font-semibold text-mist-100">Endpoint files</h2>
-            <span className="badge badge-muted font-mono">C:\rmm</span>
+            <span className="badge badge-muted font-mono">{dropFolder}</span>
             <span className="text-[11px] text-mist-500">max 100 MiB per file</span>
           </div>
           <p className="mt-1 max-w-2xl text-xs leading-relaxed text-mist-500">
-            Upload files for {deviceName} or download and delete existing files in the fixed C:\rmm drop folder.
+            Upload files for {deviceName} or download and delete existing files in the fixed {dropFolder} drop folder.
             No other endpoint folders are accessible. Transfers are audited and SHA-256 verified.
           </p>
         </div>
@@ -385,7 +389,7 @@ export function DeviceFilesPanel({
             className="btn btn-sm"
             onClick={() => void refreshFiles()}
             disabled={!canTransfer || !online || loading || busy}
-            title={!online ? "Listing files requires an online device" : "Refresh C:\\rmm"}
+            title={!online ? "Listing files requires an online device" : `Refresh ${dropFolder}`}
             data-testid="device-file-refresh"
           >
             {loading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
@@ -440,7 +444,7 @@ export function DeviceFilesPanel({
               >
                 choose a file
               </label>
-              <span className="text-mist-500"> to save it to C:\rmm.</span>
+              <span className="text-mist-500"> to save it to {dropFolder}.</span>
             </p>
             <p className="mt-0.5 text-[11px] text-mist-500">
               Existing files with the same name are overwritten atomically after verification.
@@ -518,7 +522,7 @@ export function DeviceFilesPanel({
 
         {canTransfer && loaded && !loadError && files.length === 0 && (
           <div className="rounded-lg border border-line bg-sunken px-4 py-6 text-center text-xs text-mist-500">
-            No files in C:\rmm yet. Upload a file to make it available on {deviceName}.
+            No files in {dropFolder} yet. Upload a file to make it available on {deviceName}.
           </div>
         )}
 
@@ -527,7 +531,7 @@ export function DeviceFilesPanel({
             <table className="w-full min-w-[560px] border-collapse text-left">
               <thead>
                 <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
-                  <th className="px-3 py-2 font-bold">File in C:\rmm</th>
+                  <th className="px-3 py-2 font-bold">File in {dropFolder}</th>
                   <th className="px-3 py-2 text-right font-bold">Size</th>
                   <th className="px-3 py-2 font-bold">Modified</th>
                   <th className="px-3 py-2 text-right font-bold">Actions</th>
@@ -595,7 +599,7 @@ export function DeviceFilesPanel({
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-red-300">Delete endpoint file</p>
                 <h2 className="mt-1 break-all text-base font-semibold text-mist-100">
-                  Delete C:\rmm\{deleteConfirm}?
+                  Delete {dropFolder}{pathSeparator}{deleteConfirm}?
                 </h2>
               </div>
               <button
@@ -609,7 +613,7 @@ export function DeviceFilesPanel({
             </div>
             <p className="mt-3 text-xs leading-relaxed text-mist-400">
               This permanently removes <strong className="text-mist-100">{deleteConfirm}</strong> from{" "}
-              {deviceName}&apos;s C:\rmm folder. This action is audited.
+              {deviceName}&apos;s {dropFolder} folder. This action is audited.
             </p>
             <div className="mt-5 flex items-center justify-end gap-2">
               <button type="button" className="btn btn-sm" onClick={() => setDeleteConfirm(null)}>
@@ -635,11 +639,13 @@ export function DeviceFilesDialog({
   deviceId,
   deviceName,
   online,
+  isWindows = true,
   onClose,
 }: {
   deviceId: string;
   deviceName: string;
   online: boolean;
+  isWindows?: boolean;
   onClose: () => void;
 }) {
   return (
@@ -659,7 +665,7 @@ export function DeviceFilesDialog({
         >
           <X className="h-4 w-4" />
         </button>
-        <DeviceFilesPanel deviceId={deviceId} deviceName={deviceName} online={online} />
+        <DeviceFilesPanel deviceId={deviceId} deviceName={deviceName} online={online} isWindows={isWindows} />
       </div>
     </div>
   );

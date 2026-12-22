@@ -514,7 +514,7 @@ function GroupsPage() {
                   </div>
                   <p className="text-[11px] leading-relaxed text-mist-500">
                     Membership updates automatically when device OS/build data changes. Classification uses the OS
-                    version plus the latest Windows Update scan caption when available.
+                    version plus the latest OS update scan caption when available.
                   </p>
                 </div>
               ) : readOnly ? (

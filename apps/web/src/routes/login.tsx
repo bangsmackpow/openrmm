@@ -152,13 +152,13 @@ function LoginPage() {
           <h1 className="text-4xl font-bold leading-[1.08] tracking-tight text-mist-100 xl:text-5xl">
             Press Run.
             <br />
-            PowerShell is already
+            The agent is already
             <br />
             <span className="text-brand-300">on the endpoint.</span>
           </h1>
           <p className="mt-5 max-w-lg text-[15px] leading-relaxed text-mist-500">
-            One Windows agent, a persistent realtime channel, and a PowerShell&nbsp;7 runtime with one job: make
-            support actions happen immediately.
+            One lightweight agent for Windows, Linux, and macOS, a persistent realtime channel, and native scripting
+            runtimes (PowerShell&nbsp;7 and Bash) with one job: make support actions happen immediately.
           </p>
           <ul className="mt-9 space-y-4 text-sm text-mist-300">
             <li className="flex gap-3">
@@ -175,8 +175,8 @@ function LoginPage() {
                 <PackageCheck className="h-4 w-4" />
               </span>
               <span>
-                <strong className="block font-semibold text-mist-100">Software install and update together</strong>
-                Everything is installed by policy and kept current by the same pipeline.
+                <strong className="block font-semibold text-mist-100">Software lifecycle on Windows</strong>
+                Catalog apps and MSI/EXE packages are installed by policy and kept current by the same pipeline.
               </span>
             </li>
             <li className="flex gap-3">

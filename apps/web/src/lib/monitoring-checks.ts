@@ -10,7 +10,7 @@ export const MONITORING_CHECK_KINDS: readonly MonitoringCheckKind[] = [
 
 export const MONITORING_CHECK_KIND_LABELS: Record<MonitoringCheckKind, string> = {
   service: "Windows service",
-  process: "Running process",
+  process: "Windows process",
   port: "Local TCP port",
   http: "HTTP endpoint",
   tcp: "TCP endpoint",
@@ -18,7 +18,7 @@ export const MONITORING_CHECK_KIND_LABELS: Record<MonitoringCheckKind, string> =
 
 export const MONITORING_CHECK_KIND_HELP: Record<MonitoringCheckKind, string> = {
   service: "Checks a Windows service state (expected running or stopped).",
-  process: "Checks that a process name is running on the endpoint (for example sqlservr).",
+  process: "Checks that a Windows process name is running on the endpoint (for example sqlservr). Service and process checks apply to Windows agents; port, TCP, and HTTP checks work on Windows, Linux, and macOS.",
   port: "Checks that a local TCP port accepts connections (for example 3389).",
   http: "Performs an HTTP GET from the endpoint; expected status is 2xx or 3xx.",
   tcp: "Opens a TCP connection from the endpoint to host:port.",

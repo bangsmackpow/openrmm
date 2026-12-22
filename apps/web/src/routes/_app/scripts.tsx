@@ -100,6 +100,12 @@ function ScriptsPage() {
 
   const selectedCustom = customScripts.find((entry) => entry.id === selectedScriptId) ?? null;
   const selectedBuiltIn = builtIns.find((entry) => entry.id === selectedScriptId) ?? null;
+  const selectedIsWindows = selectedDevice ? selectedDevice.os.trim().toLowerCase().includes("windows") : true;
+  const selectedBuiltInUnsupported = Boolean(selectedBuiltIn && !selectedIsWindows);
+
+  useEffect(() => {
+    if (!selectedIsWindows && engine === "powershell") setEngine("bash");
+  }, [selectedIsWindows, engine]);
 
   useEffect(() => {
     setHydrated(true);
@@ -201,6 +207,12 @@ function ScriptsPage() {
     setSaveError(null);
     setRunError(null);
     setRunNotice(null);
+    if (scriptId === "") {
+      setScript("");
+      setEngine(selectedIsWindows ? "auto" : "bash");
+      setTimeoutSeconds(120);
+      return;
+    }
     const builtIn = builtIns.find((entry) => entry.id === scriptId);
     if (builtIn) {
       setScript(builtIn.script);
@@ -269,7 +281,7 @@ function ScriptsPage() {
   }
 
   function handleRunClick() {
-    if (!canManageScripts || !script.trim() || !selectedDevice?.online) return;
+    if (!canManageScripts || !script.trim() || !selectedDevice?.online || selectedBuiltInUnsupported) return;
     if (selectedBuiltIn?.mutates) {
       setConfirmOpen(true);
       return;
@@ -362,13 +374,13 @@ function ScriptsPage() {
           <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-300">Runbook</p>
           <h1 className="mt-1.5 text-[28px] font-semibold leading-tight tracking-tight text-mist-100">Scripts</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-mist-500">
-            Run curated diagnostics and maintenance scripts, or write and save your own PowerShell for a selected
-            computer.
+            Run curated Windows PowerShell diagnostics and maintenance scripts, or write and save your own PowerShell
+            for Windows or Bash for Linux/macOS on a selected device.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="text-xs text-mist-500" htmlFor="scripts-device-select">
-            Computer
+            Device
           </label>
           <select
             id="scripts-device-select"
@@ -410,7 +422,7 @@ function ScriptsPage() {
           <SquareTerminal className="mx-auto h-6 w-6 text-mist-500" />
           <h2 className="mt-3 text-base font-semibold text-mist-100">No devices enrolled</h2>
           <p className="mx-auto mt-1.5 max-w-sm text-sm text-mist-500">
-            Enroll a Windows endpoint on the Devices page first, then come back to run scripts on it.
+            Enroll a Windows, Linux, or macOS endpoint on the Devices page first, then come back to run scripts on it.
           </p>
           <Link to="/devices" className="btn btn-primary mt-5 no-underline">
             Go to Devices
@@ -440,7 +452,7 @@ function ScriptsPage() {
                     onChange={(event) => handleSelectScript(event.target.value)}
                   >
                     <option value="">Custom script (blank)</option>
-                    <optgroup label="Diagnostics">
+                    <optgroup label="Diagnostics (Windows PowerShell)">
                       {builtIns
                         .filter((entry) => entry.category === "diagnostics")
                         .map((entry) => (
@@ -449,7 +461,7 @@ function ScriptsPage() {
                           </option>
                         ))}
                     </optgroup>
-                    <optgroup label="Maintenance">
+                    <optgroup label="Maintenance (Windows PowerShell)">
                       {builtIns
                         .filter((entry) => entry.category === "maintenance")
                         .map((entry) => (
@@ -491,6 +503,24 @@ function ScriptsPage() {
                     This script changes the endpoint. Running it will ask for confirmation.
                   </div>
                 )}
+                {selectedBuiltInUnsupported && (
+                  <div
+                    className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.07] px-3.5 py-2.5 text-xs leading-relaxed text-amber-100"
+                    data-testid="scripts-built-in-unsupported"
+                  >
+                    <span className="flex min-w-0 flex-1 items-start gap-2.5">
+                      <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none text-amber-300" />
+                      <span>
+                        Built-in scripts are Windows PowerShell scripts. For{" "}
+                        {selectedDevice?.name ?? "this endpoint"} ({selectedDevice?.os ?? "Linux/macOS"}), choose
+                        &quot;Custom script (blank)&quot; and write a Bash script.
+                      </span>
+                    </span>
+                    <button type="button" className="btn btn-sm flex-none" onClick={() => handleSelectScript("")}>
+                      Use blank Bash script
+                    </button>
+                  </div>
+                )}
 
                 <div>
                   <label htmlFor="script-editor" className="label">
@@ -503,7 +533,11 @@ function ScriptsPage() {
                     spellCheck={false}
                     rows={14}
                     className="input input-mono resize-y"
-                    placeholder="Write a PowerShell script…"
+                    placeholder={
+                      selectedIsWindows
+                        ? "Write a PowerShell script…"
+                        : "Write a Bash script for this Linux/macOS endpoint…"
+                    }
                   />
                 </div>
 
@@ -519,8 +553,12 @@ function ScriptsPage() {
                         value={engine}
                         onChange={(event) => setEngine(event.target.value as ScriptEngine)}
                       >
-                        <option value="auto">PowerShell 7 · auto fallback 5.1</option>
-                        <option value="powershell">Windows PowerShell 5.1</option>
+                        <option value="auto">
+                          {selectedIsWindows
+                            ? "Auto · PowerShell 7/5.1 (Windows) or Bash (Linux/macOS)"
+                            : "Auto · Bash (Linux/macOS)"}
+                        </option>
+                        {selectedIsWindows && <option value="powershell">Windows PowerShell 5.1</option>}
                         <option value="bash">Bash</option>
                       </select>
                     </div>
@@ -559,13 +597,21 @@ function ScriptsPage() {
                       type="button"
                       className="btn btn-primary"
                       onClick={handleRunClick}
-                      disabled={!canManageScripts || submitting || !script.trim() || !selectedDevice?.online}
+                      disabled={
+                        !canManageScripts ||
+                        submitting ||
+                        !script.trim() ||
+                        !selectedDevice?.online ||
+                        selectedBuiltInUnsupported
+                      }
                       title={
                         !canManageScripts
                           ? "Workspace policy disables technician script execution"
-                          : !selectedDevice?.online
-                            ? "The selected computer is offline"
-                            : "Run on selected computer"
+                          : selectedBuiltInUnsupported
+                            ? "Built-in scripts are Windows PowerShell only; choose a custom Bash script for this endpoint"
+                            : !selectedDevice?.online
+                              ? "The selected device is offline"
+                              : "Run on selected device"
                       }
                     >
                       {submitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
@@ -576,7 +622,7 @@ function ScriptsPage() {
 
                 {!selectedDevice?.online && (
                   <p className="text-xs text-amber-200">
-                    {selectedDevice?.name ?? "This computer"} is offline. Interactive scripts cannot be queued until the
+                    {selectedDevice?.name ?? "This device"} is offline. Interactive scripts cannot be queued until the
                     agent reconnects.
                   </p>
                 )}
@@ -717,7 +763,7 @@ function ScriptsPage() {
                     <SquareTerminal className="h-5 w-5 text-mist-500" />
                     <p className="mt-2.5 text-sm font-medium text-mist-300">No run selected</p>
                     <p className="mt-1 max-w-xs text-xs leading-relaxed text-mist-500">
-                      Run a script on {selectedDevice?.name ?? "the selected computer"}, or pick a previous run from the
+                      Run a script on {selectedDevice?.name ?? "the selected device"}, or pick a previous run from the
                       history.
                     </p>
                   </div>
@@ -771,7 +817,7 @@ function ScriptsPage() {
               <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
                 <div>
                   <h2 className="text-sm font-semibold text-mist-100">Recent runs</h2>
-                  <p className="mt-0.5 text-xs text-mist-500">{selectedDevice?.name ?? "Selected computer"}</p>
+                  <p className="mt-0.5 text-xs text-mist-500">{selectedDevice?.name ?? "Selected device"}</p>
                 </div>
                 <button
                   type="button"
@@ -790,7 +836,7 @@ function ScriptsPage() {
               )}
               {jobs.length === 0 ? (
                 <p className="px-5 py-10 text-center text-xs text-mist-500">
-                  {jobsLoading ? "Loading runs…" : "No script runs yet on this computer."}
+                  {jobsLoading ? "Loading runs…" : "No script runs yet on this device."}
                 </p>
               ) : (
                 <ul className="max-h-[640px] divide-y divide-line overflow-y-auto">

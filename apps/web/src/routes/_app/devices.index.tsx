@@ -838,10 +838,10 @@ function DevicesPage() {
                         type="button"
                         className="inline-flex items-center gap-1 uppercase tracking-[0.12em] text-inherit hover:text-mist-200"
                         onClick={() => toggleSort("name")}
-                        title="Sort by computer name"
+                        title="Sort by device name"
                         data-testid="device-sort-name"
                       >
-                        Computer
+                        Device
                         <SortIcon active={sortKey === "name"} dir={sortDir} />
                       </button>
                     </th>

@@ -89,7 +89,7 @@ export function classifyDevicePosture(input: DevicePostureInput): DevicePostureR
       level = "at_risk";
     } else {
       if (input.patchError) reasons.push("Latest patch scan failed");
-      else if (!input.patchScanned) reasons.push("No Windows Update scan yet");
+      else if (!input.patchScanned) reasons.push("No OS update scan yet");
       if (!input.vulnAssessed) reasons.push("No vulnerability assessment yet");
       if (input.acceptedRiskOpen > 0) {
         reasons.push(`${input.acceptedRiskOpen} accepted-risk finding${input.acceptedRiskOpen === 1 ? "" : "s"}`);

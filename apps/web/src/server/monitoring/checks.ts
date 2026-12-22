@@ -67,13 +67,16 @@ export async function loadAgentMonitoringChecks(
   deviceId: string,
 ): Promise<MonitoringAgentCheck[]> {
   const result = await env.DB.prepare(
-    `SELECT id, name, kind, target, expected
-       FROM monitoring_checks
-      WHERE tenant_id = ? AND enabled = 1 AND (device_id IS NULL OR device_id = ?)
-      ORDER BY name COLLATE NOCASE
+    `SELECT c.id, c.name, c.kind, c.target, c.expected
+       FROM monitoring_checks c
+       JOIN devices d ON d.id = ? AND d.tenant_id = c.tenant_id
+      WHERE c.tenant_id = ? AND c.enabled = 1
+        AND (c.device_id IS NULL OR c.device_id = ?)
+        AND (c.kind NOT IN ('service', 'process') OR lower(d.os) LIKE '%windows%')
+      ORDER BY c.name COLLATE NOCASE
       LIMIT 50`,
   )
-    .bind(tenantId, deviceId)
+    .bind(deviceId, tenantId, deviceId)
     .all<{ id: string; name: string; kind: string; target: string; expected: string }>();
   return (result.results ?? []).map((row) => ({
     id: row.id,

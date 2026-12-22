@@ -202,6 +202,7 @@ function SoftwarePage() {
 
   const selectedDeviceId = search.device && data.devices.some((device) => device.id === search.device) ? search.device : null;
   const selectedDevice = selectedDeviceId ? data.devices.find((device) => device.id === selectedDeviceId) ?? null : null;
+  const selectedDeviceIsWindows = selectedDevice ? selectedDevice.os.trim().toLowerCase().includes("windows") : true;
 
   async function refreshPage(showError = false) {
     try {
@@ -688,13 +689,15 @@ function SoftwarePage() {
           </h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-mist-500">
             {selectedDevice
-              ? `Review what is already installed on ${selectedDevice.name} and install additional catalog software.`
-              : "Catalog applications across the workspace. Open a computer's software view to install what is missing."}
+              ? selectedDeviceIsWindows
+                ? `Review what is already installed on ${selectedDevice.name} and install additional catalog software.`
+                : `${selectedDevice.name} runs ${selectedDevice.os}. Software deployment, custom packages, and inventory are currently available on Windows endpoints only.`
+              : "Catalog apps and custom MSI/EXE packages for Windows endpoints. Open a device's software view to install what is missing."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="sr-only" htmlFor="software-device-select">
-            Computer
+            Device
           </label>
           <select
             id="software-device-select"
@@ -749,17 +752,33 @@ function SoftwarePage() {
       )}
 
       {selectedDevice ? (
-        <DeviceSoftwareView
-          device={selectedDevice}
-          apps={data.apps}
-          query={query}
-          onQueryChange={setQuery}
-          matchesQuery={matchesQuery}
-          deploying={deploying}
-          deployErrors={deployErrors}
-          deploy={deploy}
-          onBack={() => selectDevice("")}
-        />
+        selectedDeviceIsWindows ? (
+          <DeviceSoftwareView
+            device={selectedDevice}
+            apps={data.apps}
+            query={query}
+            onQueryChange={setQuery}
+            matchesQuery={matchesQuery}
+            deploying={deploying}
+            deployErrors={deployErrors}
+            deploy={deploy}
+            onBack={() => selectDevice("")}
+          />
+        ) : (
+          <section className="panel px-5 py-10 text-center" data-testid="software-unsupported-platform">
+            <Package className="mx-auto h-5 w-5 text-mist-500" />
+            <h2 className="mt-2.5 text-sm font-semibold text-mist-100">
+              Software management is not available on this platform yet
+            </h2>
+            <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-mist-500">
+              {selectedDevice.name} runs {selectedDevice.os}. Catalog apps, custom MSI/EXE packages, software
+              policies, and uninstall-registry inventory are currently supported on Windows endpoints only.
+            </p>
+            <button type="button" onClick={() => selectDevice("")} className="btn btn-sm mt-4">
+              All applications
+            </button>
+          </section>
+        )
       ) : (
         <>
           <CatalogSoftwareView
@@ -801,8 +820,9 @@ function SoftwarePage() {
       <p className="text-[11px] leading-relaxed text-mist-500">
         The catalog refreshes from vendor release feeds automatically every six hours. Vendors can publish a new release
         at any time; click <strong className="font-semibold text-mist-300">Refresh versions</strong> to check now.
-        Installation and updates run only on endpoints where the app is deployed here. Installed counts cover the managed
-        catalog and custom packages; full endpoint software inventory is available on each device page.
+        Installation and updates run only on Windows endpoints where the app is deployed here; Linux and macOS agents
+        are skipped by all-device deployments until native software management lands. Installed counts cover the managed
+        catalog and custom packages; full endpoint software inventory is available on each Windows device page.
       </p>
 
       {packageForm && (
@@ -2086,7 +2106,7 @@ function DeviceSoftwareView({
       </div>
 
       <SoftwareGroup
-        title="Installed on this computer"
+        title="Installed on this device"
         subtitle="Managed catalog apps with a detected installation"
         emptyText={`No catalog software is installed on ${device.name} yet.`}
       >
@@ -2124,9 +2144,9 @@ function DeviceSoftwareView({
       )}
 
       <SoftwareGroup
-        title="Installable on this computer"
+        title="Installable on this device"
         subtitle="Catalog apps that are not installed or requested yet"
-        emptyText={query.trim() ? `No installable software matches “${query}”.` : "Everything in the catalog is already installed on this computer."}
+        emptyText={query.trim() ? `No installable software matches "${query}".` : "Everything in the catalog is already installed on this device."}
         counts={installableRows.length}
       >
         {installableRows.map(({ app }) => (

@@ -42,6 +42,7 @@ import {
   formatRelativeTime,
   friendlyError,
   osLabel,
+  osVersionLabel,
   stageMs,
 } from "#/lib/format";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
@@ -188,6 +189,8 @@ function DeviceDetailPage() {
 
   const isWindows = device.os.toLowerCase().includes("windows");
   const capabilities = resolveDeviceCapabilities({ os: device.os, capabilities: device.capabilities });
+  const supportsSoftware = capabilities.softwareManagement;
+  const supportsPatchMonitoring = capabilities.patchManagement || capabilities.readOnlyPatchMonitoring;
   const capabilityLabels = [
     capabilities.remoteDesktop ? "Remote desktop" : null,
     capabilities.terminal ? "Terminal" : null,
@@ -539,7 +542,7 @@ function DeviceDetailPage() {
     if (!uninstallDialog) return;
     if (uninstallDialog.confirmName.trim() !== device.name) {
       setUninstallDialog((previous) =>
-        previous ? { ...previous, error: `Type the exact computer name "${device.name}" to confirm.` } : previous,
+        previous ? { ...previous, error: `Type the exact device name "${device.name}" to confirm.` } : previous,
       );
       return;
     }
@@ -676,7 +679,7 @@ function DeviceDetailPage() {
               </span>
             </div>
             <p className="mt-1.5 truncate text-sm text-mist-500">
-              {device.hostname} · {device.osVersion ? `Windows ${device.osVersion}` : device.os} · {device.arch} ·{" "}
+              {device.hostname} · {osVersionLabel(device.os, device.osVersion)} · {device.arch} ·{" "}
               <span className="font-mono text-xs">{device.id}</span>
             </p>
           </div>
@@ -740,7 +743,7 @@ function DeviceDetailPage() {
             autoStart={search.terminal === 1}
           />
 
-          <DeviceFilesPanel deviceId={deviceId} deviceName={device.name} online={device.online} />
+          <DeviceFilesPanel deviceId={deviceId} deviceName={device.name} online={device.online} isWindows={isWindows} />
 
           <DeviceMetricHistory deviceId={deviceId} />
 
@@ -753,7 +756,8 @@ function DeviceDetailPage() {
                 <div>
                   <h2 className="text-sm font-semibold text-mist-100">Quick command</h2>
                   <p className="mt-0.5 text-xs text-mist-500">
-                    Runs as LocalSystem on the endpoint. <span className="font-mono">Ctrl+Enter</span> to run.
+                    Runs as {isWindows ? "LocalSystem" : "root via the agent service"} on the endpoint.{" "}
+                    <span className="font-mono">Ctrl+Enter</span> to run.
                   </p>
                 </div>
               </div>
@@ -1088,15 +1092,18 @@ function DeviceDetailPage() {
               <dd className="truncate text-right text-mist-200">
                 {capabilityLabels.length > 0 ? capabilityLabels.join(", ") : "None reported"}
               </dd>
-              <dt className="text-mist-500">PowerShell 7</dt>
-              <dd className="truncate text-right font-mono text-xs text-mist-100">
-                {device.capabilities.pwshVersion ?? "Not detected"}
-              </dd>
-              <dt className="text-mist-500">Windows PowerShell</dt>
-              <dd className="truncate text-right font-mono text-xs text-mist-100">
-                {device.capabilities.powershellVersion ?? "Not detected"}
-              </dd>
-              {!isWindows && (
+              {isWindows ? (
+                <>
+                  <dt className="text-mist-500">PowerShell 7</dt>
+                  <dd className="truncate text-right font-mono text-xs text-mist-100">
+                    {device.capabilities.pwshVersion ?? "Not detected"}
+                  </dd>
+                  <dt className="text-mist-500">Windows PowerShell</dt>
+                  <dd className="truncate text-right font-mono text-xs text-mist-100">
+                    {device.capabilities.powershellVersion ?? "Not detected"}
+                  </dd>
+                </>
+              ) : (
                 <>
                   <dt className="text-mist-500">Bash</dt>
                   <dd className="truncate text-right font-mono text-xs text-mist-100">
@@ -1223,7 +1230,8 @@ function DeviceDetailPage() {
             <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <Shield className="h-4 w-4 text-mist-500" />
-                <h2 className="text-sm font-semibold text-mist-100">Windows updates</h2>
+                <h2 className="text-sm font-semibold text-mist-100">{isWindows ? "Windows updates" : "OS updates"}</h2>
+                {!isWindows && <span className="badge badge-muted">Read-only</span>}
               </div>
               <Link
                 to="/patches"
@@ -1241,7 +1249,9 @@ function DeviceDetailPage() {
               )}
               {!patchCard ? (
                 <p className="text-[11.5px] leading-relaxed text-mist-500">
-                  No Windows Update scan has been reported yet. Use Scan now to inventory missing updates.
+                  {isWindows
+                    ? "No Windows Update scan has been reported yet. Use Scan now to inventory missing updates."
+                    : "No OS update scan has been reported yet. Use Scan now to inventory available updates (read-only)."}
                 </p>
               ) : (
                 <>
@@ -1272,26 +1282,32 @@ function DeviceDetailPage() {
                       <span className="text-amber-200">{patchCard.securityCount}</span> /{" "}
                       <span className="text-red-200">{patchCard.criticalCount}</span>
                     </dd>
-                    <dt className="text-mist-500">Drivers / other</dt>
-                    <dd className="text-right tabular-nums text-mist-200">
-                      {patchCard.driverCount} / {patchCard.otherCount}
-                    </dd>
-                    <dt className="text-mist-500">Reboot required</dt>
-                    <dd className="text-right">
-                      {patchCard.rebootRequired ? (
-                        <span className="badge badge-warn">
-                          <RotateCcw className="h-3 w-3" /> Yes
-                        </span>
-                      ) : (
-                        <span className="text-emerald-300">No</span>
-                      )}
-                    </dd>
+                    {isWindows && (
+                      <>
+                        <dt className="text-mist-500">Drivers / other</dt>
+                        <dd className="text-right tabular-nums text-mist-200">
+                          {patchCard.driverCount} / {patchCard.otherCount}
+                        </dd>
+                        <dt className="text-mist-500">Reboot required</dt>
+                        <dd className="text-right">
+                          {patchCard.rebootRequired ? (
+                            <span className="badge badge-warn">
+                              <RotateCcw className="h-3 w-3" /> Yes
+                            </span>
+                          ) : (
+                            <span className="text-emerald-300">No</span>
+                          )}
+                        </dd>
+                      </>
+                    )}
                   </dl>
-                  <PatchRebootCountdown
-                    rebootScheduledAt={patchCard.rebootScheduledAt}
-                    canceling={patchCancelingReboot}
-                    onCancel={() => void handleCancelPatchReboot()}
-                  />
+                  {isWindows && (
+                    <PatchRebootCountdown
+                      rebootScheduledAt={patchCard.rebootScheduledAt}
+                      canceling={patchCancelingReboot}
+                      onCancel={() => void handleCancelPatchReboot()}
+                    />
+                  )}
                   {activePatchOperation && (
                     <p className="rounded-lg border border-line bg-sunken px-3 py-2 text-[11.5px] leading-relaxed text-mist-400">
                       Patch operation {activePatchOperation.status.replace(/_/g, " ")}
@@ -1313,13 +1329,17 @@ function DeviceDetailPage() {
                   type="button"
                   className="btn btn-sm"
                   onClick={() => void handlePatchScan()}
-                  disabled={!canManagePatches || !device.online || patchScanning}
+                  disabled={!canManagePatches || !supportsPatchMonitoring || !device.online || patchScanning}
                   title={
-                    !canManagePatches
-                      ? "Patch operations are disabled for your role or workspace policy"
-                      : device.online
-                        ? "Ask the agent to scan Windows Update now"
-                        : "Scan requires an online device"
+                    !supportsPatchMonitoring
+                      ? "Patch monitoring is not supported on this device"
+                      : !canManagePatches
+                        ? "Patch operations are disabled for your role or workspace policy"
+                        : device.online
+                          ? isWindows
+                            ? "Ask the agent to scan Windows Update now"
+                            : "Ask the agent to inventory available OS updates (read-only)"
+                          : "Scan requires an online device"
                   }
                   data-testid="device-patch-scan"
                 >
@@ -1334,13 +1354,17 @@ function DeviceDetailPage() {
                   type="button"
                   className="btn btn-sm"
                   onClick={() => setPatchRebootConfirm(true)}
-                  disabled={!canManagePatches || !device.online}
+                  disabled={!canManagePatches || !isWindows || !capabilities.patchManagement || !device.online}
                   title={
-                    !canManagePatches
-                      ? "Patch operations are disabled for your role or workspace policy"
-                      : device.online
-                        ? "Restart the endpoint with a 60-second countdown"
-                        : "Restart requires an online device"
+                    !isWindows
+                      ? "Restart control is only supported on Windows endpoints"
+                      : !capabilities.patchManagement
+                        ? "Restart control is not supported by this agent"
+                        : !canManagePatches
+                          ? "Patch operations are disabled for your role or workspace policy"
+                          : device.online
+                            ? "Restart the endpoint with a 60-second countdown"
+                            : "Restart requires an online device"
                   }
                   data-testid="device-patch-reboot"
                 >
@@ -1351,6 +1375,7 @@ function DeviceDetailPage() {
             </div>
           </section>
 
+          {supportsSoftware ? (
           <section className="panel overflow-hidden">
             <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
               <div className="flex items-center gap-2">
@@ -1402,9 +1427,25 @@ function DeviceDetailPage() {
               </div>
             </div>
           </section>
+          ) : (
+            <section className="panel overflow-hidden">
+              <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3.5">
+                <div className="flex items-center gap-2">
+                  <Package className="h-4 w-4 text-mist-500" />
+                  <h2 className="text-sm font-semibold text-mist-100">Software</h2>
+                </div>
+                <span className="badge badge-muted">Windows only</span>
+              </div>
+              <div className="px-4 py-3.5 text-[11.5px] leading-relaxed text-mist-500">
+                Catalog deployment, custom MSI/EXE packages, software policies, uninstall, and installed-software
+                inventory are currently available on Windows endpoints only.
+              </div>
+            </section>
+          )}
         </aside>
       </div>
 
+      {supportsSoftware && (
       <section className="panel overflow-hidden" data-testid="device-software-inventory">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5">
           <div className="min-w-0">
@@ -1632,7 +1673,7 @@ function DeviceDetailPage() {
                                 : item.managedSource === "auto"
                                   ? "Installed automatically on every endpoint and cannot be uninstalled"
                                   : device.online
-                                    ? "Uninstall with typed computer-name confirmation"
+                                    ? "Uninstall with typed device-name confirmation"
                                     : "Uninstall requires an online device"
                             }
                           >
@@ -1648,8 +1689,9 @@ function DeviceDetailPage() {
           )}
         </div>
       </section>
+      )}
 
-      {uninstallDialog && (
+      {supportsSoftware && uninstallDialog && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true">
           <div className="panel w-full max-w-md p-5" data-testid="uninstall-dialog">
             <div className="flex items-start justify-between gap-3">

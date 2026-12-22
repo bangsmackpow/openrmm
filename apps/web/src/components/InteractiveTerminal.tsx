@@ -372,8 +372,8 @@ export function InteractiveTerminal({
               )}
             </div>
             <p className="mt-0.5 text-xs text-mist-500">
-              Persistent shell on {deviceName} running as LocalSystem. Variables and the working folder stay between
-              commands.
+              Persistent shell on {deviceName} running as {isWindows ? "LocalSystem" : "root via the agent service"}.
+              Variables and the working folder stay between commands.
             </p>
           </div>
         </div>
@@ -471,7 +471,7 @@ export function InteractiveTerminal({
               ? "Interactive terminal access is disabled for your role or workspace policy."
               : online
                 ? "Type one line at a time, inspect live output, then run the next command in the same shell. Nothing is opened until you start the terminal."
-                : "Interactive PowerShell requires a live agent connection. Wait for the agent to reconnect, then refresh this page."}
+                : `${isWindows ? "Interactive PowerShell" : "Interactive terminal"} requires a live agent connection. Wait for the agent to reconnect, then refresh this page.`}
           </p>
         </div>
       ) : (

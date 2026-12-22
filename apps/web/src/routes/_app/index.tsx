@@ -14,7 +14,7 @@ import {
 import { useEffect, useState } from "react";
 import { JobStatusBadge } from "#/components/JobStatusBadge";
 import { roleLabel } from "#/lib/access";
-import { firstLine, formatDuration, formatRelativeTime, stageMs } from "#/lib/format";
+import { firstLine, formatDuration, formatRelativeTime, osVersionLabel, stageMs } from "#/lib/format";
 import { getDashboardFn } from "#/server/functions/devices";
 
 export const Route = createFileRoute("/_app/")({
@@ -50,7 +50,7 @@ function DashboardPage() {
           <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-300">{data.workspace.name}</p>
           <h1 className="mt-1.5 text-[28px] font-semibold leading-tight tracking-tight text-mist-100">Overview</h1>
           <p className="mt-1.5 text-sm text-mist-500">
-            Presence, commands, and the state of your Windows fleet at a glance.
+            Presence, commands, and the state of your fleet at a glance.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -108,7 +108,7 @@ function DashboardPage() {
           <p className="mt-3 text-[30px] font-semibold leading-none tracking-tight text-mist-100">
             Deploy<span className="ml-2 text-base font-normal text-mist-500">+ update</span>
           </p>
-          <p className="mt-2.5 text-xs text-mist-500">Chrome, Firefox ESR, and PowerShell 7 are ready to manage</p>
+          <p className="mt-2.5 text-xs text-mist-500">Chrome, Firefox ESR, and PowerShell 7 are ready to deploy on Windows</p>
         </Link>
       </section>
 
@@ -117,7 +117,7 @@ function DashboardPage() {
           <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Recent commands</h2>
-              <p className="mt-0.5 text-xs text-mist-500">Latest PowerShell jobs across the workspace</p>
+              <p className="mt-0.5 text-xs text-mist-500">Latest script and command runs across the workspace</p>
             </div>
             <Terminal className="h-4 w-4 text-mist-500" />
           </div>
@@ -129,7 +129,7 @@ function DashboardPage() {
               </div>
               <p className="mt-3 text-sm font-medium text-mist-300">No commands yet</p>
               <p className="mx-auto mt-1 max-w-xs text-xs leading-relaxed text-mist-500">
-                Open a device, type a PowerShell command, and hit Run. Output streams here in real time.
+                Open a device, run a PowerShell or Bash command, and hit Run. Output streams here in real time.
               </p>
               <Link to="/devices" className="btn btn-sm mt-4">
                 Go to devices <ArrowRight className="h-3.5 w-3.5" />
@@ -201,7 +201,7 @@ function DashboardPage() {
                 <KeyRound className="mx-auto h-5 w-5 text-mist-500" />
                 <p className="mt-2.5 text-sm font-medium text-mist-300">No endpoints yet</p>
                 <p className="mx-auto mt-1 max-w-[260px] text-xs leading-relaxed text-mist-500">
-                  Generate an enrollment token and install the Windows agent on your first machine.
+                  Generate an enrollment token and install the agent on your first Windows, Linux, or macOS endpoint.
                 </p>
                 <Link to="/devices" className="btn btn-primary btn-sm mt-4">
                   <Plus className="h-3.5 w-3.5" /> Generate token
@@ -220,7 +220,7 @@ function DashboardPage() {
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium text-mist-100">{device.name}</span>
                         <span className="mt-0.5 block truncate text-xs text-mist-500">
-                          {device.hostname} · {device.osVersion ?? device.os}
+                          {device.hostname} · {osVersionLabel(device.os, device.osVersion)}
                         </span>
                       </span>
                       <ChevronRight className="h-4 w-4 flex-none text-mist-500" />

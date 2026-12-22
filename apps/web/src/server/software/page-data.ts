@@ -115,7 +115,7 @@ export interface SoftwarePolicyView {
 export interface SoftwarePageData {
   apps: SoftwareAppView[];
   customPackages: SoftwarePackageView[];
-  devices: Array<{ id: string; name: string; online: boolean; siteId: string | null }>;
+  devices: Array<{ id: string; name: string; online: boolean; os: string; siteId: string | null }>;
   sites: Array<{ id: string; name: string }>;
   groups: Array<{ id: string; name: string; kind: string; memberIds: string[] }>;
   policies: SoftwarePolicyView[];
@@ -152,6 +152,7 @@ export async function loadSoftwarePageData(tenantId: string, canAdmin: boolean):
     id: device.id,
     name: device.name,
     online: onlineIds.includes(device.id),
+    os: device.os,
     siteId: device.siteId,
   }));
   const deployments = deploymentsResult.results ?? [];

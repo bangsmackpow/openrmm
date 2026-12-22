@@ -1287,7 +1287,7 @@ function PatchesPage() {
             <table className="w-full min-w-[1260px] border-collapse text-left">
               <thead>
                 <tr className="text-[10px] font-bold uppercase tracking-[0.12em] text-mist-500">
-                  <th className="px-5 py-2.5 font-bold">Computer</th>
+                  <th className="px-5 py-2.5 font-bold">Device</th>
                   <th className="px-3 py-2.5 font-bold">OS build</th>
                   <th className="px-3 py-2.5 font-bold">Last scan</th>
                   <th className="px-3 py-2.5 font-bold">Policy</th>
@@ -1301,6 +1301,7 @@ function PatchesPage() {
                   const patch = device.patch;
                   const status = patchStatusInfo(device);
                   const selected = selectedDeviceId === device.id;
+                  const deviceIsWindows = device.os.trim().toLowerCase().includes("windows");
                   return (
                     <tr
                       key={device.id}
@@ -1392,7 +1393,9 @@ function PatchesPage() {
                               !canOperatePatches
                                 ? "Patch operations are disabled for your role or workspace policy"
                                 : device.online
-                                  ? `Scan Windows Update on ${device.name} now`
+                                  ? deviceIsWindows
+                                    ? `Scan Windows Update on ${device.name} now`
+                                    : `Inventory available OS updates on ${device.name} now (read-only)`
                                   : "Scan requires an online device"
                             }
                             data-testid={`patch-scan-${device.id}`}
@@ -2265,7 +2268,7 @@ function PatchPoliciesPanel({
       )}
       {policies.length === 0 ? (
         <p className="px-4 py-7 text-center text-xs text-mist-500">
-          No patch policies yet.{canAdmin ? " Create one to automatically install eligible Windows updates after a deferral period." : ""}
+          No patch policies yet.{canAdmin ? " Create one to automatically install eligible updates on Windows endpoints after a deferral period." : ""}
         </p>
       ) : (
         <div className="overflow-x-auto">

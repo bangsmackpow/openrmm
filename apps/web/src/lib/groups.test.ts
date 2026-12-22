@@ -46,6 +46,9 @@ describe("predefined and smart group matching", () => {
     expect(deviceMatchesPredefined(base, "windows")).toBe(true);
     expect(deviceMatchesPredefined(base, "windows-11")).toBe(true);
     expect(deviceMatchesPredefined(base, "windows-10")).toBe(false);
+    expect(deviceMatchesPredefined({ ...base, os: "linux", osVersion: "24.04" }, "linux")).toBe(true);
+    expect(deviceMatchesPredefined({ ...base, os: "linux", osVersion: "24.04" }, "windows")).toBe(false);
+    expect(deviceMatchesPredefined({ ...base, os: "darwin", osVersion: "darwin" }, "darwin")).toBe(true);
   });
 
   it("evaluates all/any smart rules with equals/contains/starts_with", () => {

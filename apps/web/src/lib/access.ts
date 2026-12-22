@@ -32,7 +32,7 @@ export const PERMISSION_LABELS: Record<OperationalPermission, string> = {
   remoteAccess: "start remote access sessions",
   fileTransfer: "upload, download, or delete endpoint files",
   software: "deploy, update, or uninstall software",
-  patches: "install or cancel Windows patches and restarts",
+  patches: "scan patches; install or cancel Windows patches and restarts",
   vulnerabilities: "acknowledge or remediate vulnerability findings",
   devices: "edit device sites/notes or resolve alerts",
 };

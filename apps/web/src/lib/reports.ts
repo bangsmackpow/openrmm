@@ -10,7 +10,7 @@ export type ReportType = (typeof REPORT_TYPES)[number];
 
 export const REPORT_LABELS: Record<ReportType, string> = {
   "posture-summary": "Device security posture",
-  "patch-compliance": "Windows patch compliance",
+  "patch-compliance": "Patch compliance",
   vulnerabilities: "Vulnerability findings",
   "software-inventory": "Installed software inventory",
 };

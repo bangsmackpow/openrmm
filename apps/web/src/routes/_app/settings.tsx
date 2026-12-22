@@ -330,7 +330,7 @@ function SettingsPage() {
               <span>
                 <span className="block font-semibold text-mist-200">Require a second admin approval for endpoint file transfers</span>
                 <span className="mt-0.5 block text-[11px] leading-relaxed text-mist-500">
-                  Uploads, downloads, and deletes in C:\\rmm ask for approval first. Approving issues a 15-minute grant for the requester; retrying the transfer consumes the grant. Applies to every role including owners/admins.
+                  Uploads, downloads, and deletes in the fixed endpoint drop folder (C:\\rmm on Windows, /tmp/rmm on Linux/macOS) ask for approval first. Approving issues a 15-minute grant for the requester; retrying the transfer consumes the grant. Applies to every role including owners/admins.
                 </span>
               </span>
             </label>
@@ -356,7 +356,7 @@ function SettingsPage() {
                 {
                   key: "allowTechnicianTerminal",
                   label: "Open interactive terminals",
-                  detail: "Persistent PowerShell terminal sessions on devices.",
+                  detail: "Persistent terminal sessions (PowerShell on Windows, Bash on Linux/macOS).",
                   checked: allowTechnicianTerminal,
                   set: setAllowTechnicianTerminal,
                 },
@@ -370,21 +370,21 @@ function SettingsPage() {
                 {
                   key: "allowTechnicianFileTransfer",
                   label: "Transfer endpoint files",
-                  detail: "Browse, upload to, download from, and delete files in the fixed C:\\rmm folder (100 MiB cap).",
+                  detail: "Browse, upload to, download from, and delete files in the fixed drop folder (C:\\rmm on Windows, /tmp/rmm on Linux/macOS; 100 MiB cap).",
                   checked: allowTechnicianFileTransfer,
                   set: setAllowTechnicianFileTransfer,
                 },
                 {
                   key: "allowTechnicianSoftware",
                   label: "Manage software",
-                  detail: "Deploy/update catalog apps, request inventory scans, and uninstall software.",
+                  detail: "On Windows: deploy/update catalog apps and MSI/EXE packages, request inventory scans, and uninstall software.",
                   checked: allowTechnicianSoftware,
                   set: setAllowTechnicianSoftware,
                 },
                 {
                   key: "allowTechnicianPatches",
-                  label: "Manage Windows patches",
-                  detail: "Scan, install, schedule, reschedule, cancel patches, and request restarts.",
+                  label: "Manage patches",
+                  detail: "Scan patch inventories on all platforms; on Windows, install, schedule, reschedule, cancel patches, and request restarts.",
                   checked: allowTechnicianPatches,
                   set: setAllowTechnicianPatches,
                 },

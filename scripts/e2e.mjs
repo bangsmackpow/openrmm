@@ -651,18 +651,18 @@ async function main() {
 
     const enrollButton = page.getByRole("button", { name: "Enroll device" }).first();
     if (await enrollButton.isVisible().catch(() => false)) await enrollButton.click();
-    await page.getByRole("heading", { name: "Enroll a Windows endpoint" }).waitFor({ timeout: 10_000 });
+    await page.getByRole("heading", { name: "Enroll an endpoint" }).waitFor({ timeout: 10_000 });
     await page.getByLabel(/Label/).fill("E2E workstation");
     await page.getByRole("button", { name: "Generate enrollment token" }).click();
     const tokenLocator = page
       .locator("section")
-      .filter({ hasText: "Enroll a Windows endpoint" })
+      .filter({ hasText: "Enroll an endpoint" })
       .locator("code")
       .first();
     await tokenLocator.waitFor({ timeout: 15_000 });
     const token = (await tokenLocator.innerText()).trim();
     assert.match(token, /^rmm_enr_[A-Za-z0-9_-]+$/, "expected an enrollment token");
-    const panelText = await page.locator("section").filter({ hasText: "Enroll a Windows endpoint" }).innerText();
+    const panelText = await page.locator("section").filter({ hasText: "Enroll an endpoint" }).innerText();
     assert.ok(panelText.includes(`${BASE}/install.ps1`), "enroll panel should use the configured agent origin for install.ps1");
     assert.ok(panelText.includes(`${BASE}/download/rmm-agent.exe`), "enroll panel should reference the hosted agent download");
     console.log("   Token issued:", `${token.slice(0, 14)}…`);
@@ -911,7 +911,7 @@ async function main() {
     console.log("13. Checking Windows patch inventory, install, schedule, reboot, and device card");
     await page.getByRole("link", { name: "Patches", exact: true }).first().click();
     await waitForPath(page, (url) => url.pathname === "/patches", { label: "patches page" });
-    await page.getByRole("heading", { name: "Windows patches", exact: true }).waitFor({ timeout: 20_000 });
+    await page.getByRole("heading", { name: "Patch management", exact: true }).waitFor({ timeout: 20_000 });
     const patchRow = page.locator("tbody tr").filter({ hasText: deviceName }).first();
     await patchRow.waitFor({ timeout: 15_000 });
     await page.getByTestId(`patch-view-${deviceId}`).click();

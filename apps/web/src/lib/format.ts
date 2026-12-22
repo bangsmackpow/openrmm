@@ -125,6 +125,25 @@ export function osLabel(os: string, arch: string): string {
   return `${os} · ${arch}`;
 }
 
+/** Human-readable OS family + version for device headers and lists. */
+export function osVersionLabel(os: string, osVersion: string | null | undefined): string {
+  const raw = (os ?? "").trim();
+  const lower = raw.toLowerCase();
+  const family = lower.includes("windows")
+    ? "Windows"
+    : lower.includes("darwin") || lower.includes("mac")
+      ? "macOS"
+      : lower.includes("linux")
+        ? "Linux"
+        : raw;
+  const version = (osVersion ?? "").trim();
+  if (!version) return family;
+  const versionLower = version.toLowerCase();
+  if (versionLower === lower || versionLower === family.toLowerCase()) return family;
+  if (versionLower.startsWith(family.toLowerCase())) return version;
+  return `${family} ${version}`;
+}
+
 export function truncateMiddle(value: string, head = 18, tail = 6): string {
   if (value.length <= head + tail + 1) return value;
   return `${value.slice(0, head)}…${value.slice(-tail)}`;

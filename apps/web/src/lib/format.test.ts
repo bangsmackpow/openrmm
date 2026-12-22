@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstLine, formatDuration, jobStatusLabel, stageMs } from "./format";
+import { firstLine, formatDuration, jobStatusLabel, osVersionLabel, stageMs } from "./format";
 
 describe("format helpers", () => {
   it("computes non-negative stage timings", () => {
@@ -20,6 +20,15 @@ describe("format helpers", () => {
     expect(firstLine("\n  hello world  \nsecond", 8)).toBe("hello w…");
     expect(firstLine("Get-Process", 80)).toBe("Get-Process");
     expect(firstLine("   \n  ", 80)).toBe("");
+  });
+
+  it("formats cross-platform OS version labels", () => {
+    expect(osVersionLabel("windows", "10.0.26100.1")).toBe("Windows 10.0.26100.1");
+    expect(osVersionLabel("linux", "6.8.0")).toBe("Linux 6.8.0");
+    expect(osVersionLabel("linux", "linux")).toBe("Linux");
+    expect(osVersionLabel("darwin", "darwin")).toBe("macOS");
+    expect(osVersionLabel("darwin", "macOS 15.6")).toBe("macOS 15.6");
+    expect(osVersionLabel("freebsd", null)).toBe("freebsd");
   });
 
   it("labels every job status", () => {

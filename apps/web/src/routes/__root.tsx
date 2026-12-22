@@ -11,7 +11,7 @@ export const Route = createRootRoute({
       { title: "BuiltNetwork RMM" },
       {
         name: "description",
-        content: "BuiltNetwork RMM — realtime Windows PowerShell and software lifecycle management.",
+        content: "BuiltNetwork RMM - cross-platform realtime endpoint management for Windows, Linux, and macOS.",
       },
     ],
     links: [

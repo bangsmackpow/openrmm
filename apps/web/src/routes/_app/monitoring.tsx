@@ -142,7 +142,7 @@ function checkTargetPlaceholder(kind: MonitoringCheckKind): string {
     case "service":
       return "Windows service name, e.g. Spooler";
     case "process":
-      return "Process name, e.g. sqlservr";
+      return "Windows process name, e.g. sqlservr";
     case "port":
       return "Local TCP port, e.g. 3389";
     case "http":
@@ -440,8 +440,8 @@ function MonitoringPage() {
           <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-brand-300">Health + alerts</p>
           <h1 className="mt-1.5 text-[28px] font-semibold leading-tight tracking-tight text-mist-100">Monitoring</h1>
           <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-mist-500">
-            Endpoint health every {data.policy.collectionIntervalSeconds} seconds, curated major Windows events, and
-            alerting to your support inbox.
+            CPU, memory, and disk health on Windows, Linux, and macOS every {data.policy.collectionIntervalSeconds}{" "}
+            seconds, curated Windows event logs, and alerting to your support inbox.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -567,7 +567,7 @@ function MonitoringPage() {
             </dd>
           </div>
           <div>
-            <dt className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Event logs</dt>
+            <dt className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">Windows event logs</dt>
             <dd className="mt-1 flex flex-wrap gap-1">
               {enabledEventLogNames(data.policy).length === 0 ? (
                 <span className="text-xs text-mist-500">All disabled</span>
@@ -590,8 +590,9 @@ function MonitoringPage() {
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Endpoint checks</h2>
               <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-mist-500">
-                Windows service/process, local port, TCP, and HTTP checks evaluated on each endpoint every collection
-                cycle (agent 0.14.0+). Check failures open alerts and resolve automatically when the target recovers.
+                Windows service and process checks, plus local port, TCP, and HTTP checks available on Windows, Linux,
+                and macOS, evaluated on each endpoint every collection cycle (agent 0.14.0+). Check failures open
+                alerts and resolve automatically when the target recovers.
               </p>
             </div>
           </div>
@@ -629,7 +630,7 @@ function MonitoringPage() {
                   const failing = openCheckRuleKeys.has("check:" + check.id);
                   const scopeName = check.deviceId
                     ? data.devices.find((device) => device.id === check.deviceId)?.name ?? "Specific device"
-                    : "All Windows endpoints";
+                    : "All endpoints";
                   return (
                     <tr key={check.id} className="border-t border-line align-top text-xs" data-testid="monitoring-check-row" data-check-id={check.id}>
                       <td className="px-5 py-3">
@@ -785,7 +786,7 @@ function MonitoringPage() {
 
           {data.devices.length === 0 ? (
             <div className="px-5 py-10 text-center text-xs leading-relaxed text-mist-500">
-              Enroll a Windows endpoint to start collecting CPU, memory, and disk telemetry.
+              Enroll an endpoint to start collecting CPU, memory, and disk telemetry on Windows, Linux, or macOS.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -1156,6 +1157,10 @@ function MonitoringPage() {
                 <legend className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
                   Windows event logs
                 </legend>
+                <p className="mt-1 text-[11px] leading-relaxed text-mist-500">
+                  Event log collection applies to Windows endpoints. Linux and macOS agents report CPU, memory, disk,
+                  and HTTP/TCP/port checks.
+                </p>
                 <div className="mt-2 grid gap-2 sm:grid-cols-2">
                   {(
                     [
@@ -1250,7 +1255,7 @@ function MonitoringPage() {
                 <div>
                   <label htmlFor="monitoring-check-device" className="label">Scope</label>
                   <select id="monitoring-check-device" className="input" value={checkForm.deviceId} data-testid="monitoring-check-device" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, deviceId: event.target.value, error: null } : previous)}>
-                    <option value="">All Windows endpoints</option>
+                    <option value="">All endpoints</option>
                     {data.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
                   </select>
                 </div>

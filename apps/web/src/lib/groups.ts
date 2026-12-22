@@ -89,6 +89,18 @@ export const PREDEFINED_OS_GROUPS: readonly PredefinedOsGroup[] = [
     description: "Every Windows endpoint in the workspace.",
   },
   {
+    id: "sys:os-linux",
+    key: "linux",
+    name: "All Linux",
+    description: "Every Linux endpoint in the workspace.",
+  },
+  {
+    id: "sys:os-macos",
+    key: "darwin",
+    name: "All macOS",
+    description: "Every macOS endpoint in the workspace.",
+  },
+  {
     id: "sys:os-windows-11",
     key: "windows-11",
     name: "Windows 11",

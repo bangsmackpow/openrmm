@@ -23,19 +23,36 @@ export function DeviceQuickActions({
 }) {
   const access = useAppAccess();
   const canRemote = access.permissions.remoteAccess;
-  const supportsRemote = device.os ? resolveDeviceCapabilities({ os: device.os, capabilities: device.capabilities }).remoteDesktop : true;
+  const resolved = device.os
+    ? resolveDeviceCapabilities({ os: device.os, capabilities: device.capabilities })
+    : null;
+  const supportsRemote = resolved?.remoteDesktop ?? true;
+  const supportsSoftware = resolved?.softwareManagement ?? true;
   return (
     <div className="flex items-center gap-1.5" role="group" aria-label={`Quick actions for ${device.name}`}>
-      <Link
-        to="/software"
-        search={{ device: device.id }}
-        className="btn btn-sm btn-icon no-underline"
-        title={`Install software on ${device.name}`}
-        aria-label={`Install software on ${device.name}`}
-        data-testid={`device-install-${device.id}`}
-      >
-        <Package className="h-3.5 w-3.5" />
-      </Link>
+      {supportsSoftware ? (
+        <Link
+          to="/software"
+          search={{ device: device.id }}
+          className="btn btn-sm btn-icon no-underline"
+          title={`Install software on ${device.name}`}
+          aria-label={`Install software on ${device.name}`}
+          data-testid={`device-install-${device.id}`}
+        >
+          <Package className="h-3.5 w-3.5" />
+        </Link>
+      ) : (
+        <button
+          type="button"
+          className="btn btn-sm btn-icon"
+          disabled
+          title="Software deployment is not supported on this platform yet (Windows only)"
+          aria-label={`Install software unavailable on ${device.name} (Windows only)`}
+          data-testid={`device-install-${device.id}`}
+        >
+          <Package className="h-3.5 w-3.5" />
+        </button>
+      )}
       <Link
         to="/scripts"
         search={{ device: device.id }}
