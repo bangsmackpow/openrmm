@@ -64,6 +64,33 @@ The canonical GoVNC release workflow has matching optional signing secrets:
 - macOS: `APPLE_DEVELOPER_ID_P12_BASE64`, `APPLE_DEVELOPER_ID_P12_PASSWORD`, optional `APPLE_DEVELOPER_ID_APPLICATION_IDENTITY` / `APPLE_DEVELOPER_ID_INSTALLER_IDENTITY`, `APPLE_TEAM_ID`, `APPLE_NOTARY_APPLE_ID`, `APPLE_NOTARY_PASSWORD` (signs binaries/apps, rebuilds signed packages/zips, notarizes and staples via `scripts/sign-darwin.sh`).
 - Linux: `LINUX_GPG_PRIVATE_KEY_BASE64`, optional `LINUX_GPG_KEY_ID`, `LINUX_GPG_PASSPHRASE` (detached `.asc` signatures via `scripts/sign-linux.sh`).
 
+## Native agent packages
+
+CI builds native packages on real package toolchains:
+
+- `agent-packages-linux`: compiles Linux amd64/arm64 agent binaries and builds `.deb` + `.rpm` with nFPM via
+  `scripts/build-linux-agent-packages.sh`.
+- `agent-packages-darwin`: builds a universal macOS agent and `OpenRMMAgent-<version>-universal.pkg` via
+  `scripts/build-darwin-agent-pkg.sh`.
+
+Upload those artifacts as `agent-packages-linux` / `agent-packages-darwin`. To stage them for download:
+
+```bash
+mkdir -p .local/agent-packages/<version>
+# copy the five package files here, or set RMM_AGENT_PACKAGES_DIR to a directory containing them
+pnpm stage:agent-packages
+# optional signing hook runs per package before hashing:
+# RMM_ARTIFACT_SIGN_COMMAND='...' pnpm stage:agent-packages
+```
+
+`stage-agent-packages` requires the complete set (`linux-amd64-deb`, `linux-amd64-rpm`, `linux-arm64-deb`,
+`linux-arm64-rpm`, `darwin-universal-pkg`) when any package is present, stages them under `/download/packages/`
+with `.sha256` files, and writes the signed `/download/rmm-agent-packages.json`. With no source packages it removes
+stale staged package output and exits 0 unless `RMM_REQUIRE_AGENT_PACKAGES=1` is set. `pnpm verify:release` verifies
+the package manifest signature and every package size/SHA-256 when present. The macOS agent package currently
+installs the LaunchDaemon/agent only; `OpenRMMRemote.app` continues to be verified and staged at runtime from the
+signed GoVNC manifest (stable `/Applications/OpenRMMRemote.app` path) rather than bundled into the agent `.pkg`.
+
 ## Portal viewer packages
 
 `stage-govnc.mjs` writes the unchanged agent-signature payload (`rmm-govnc-manifest-v2`) and adds an optional, unsigned `viewers` list for portal download links when the release provides packages:
@@ -84,7 +111,8 @@ The portal fallback version in `apps/web/src/lib/govnc.ts` must match `scripts/g
 4. Update `GOVNC_VERSION` in `apps/web/src/lib/govnc.ts` to the same version.
 5. Run `pnpm stage:govnc` (with `RMM_ARTIFACT_VERIFY_COMMAND` when signatures are available). This stages platform binaries/app bundles, viewer packages, legacy and v2 manifests.
 6. Run `pnpm stage:agent` (with `RMM_ARTIFACT_SIGN_COMMAND` when signing). This builds/signs agent 0.18.0 binaries and writes legacy/v2 manifests.
-7. Run `pnpm verify:release`. It verifies both legacy and v2 manifest signatures with the embedded Ed25519 key, version pins, and every referenced artifact's size and SHA-256.
+7. Place built native packages under `.local/agent-packages/<version>/` and run `pnpm stage:agent-packages` (with `RMM_ARTIFACT_SIGN_COMMAND` when signing).
+8. Run `pnpm verify:release`. It verifies legacy/v2 manifest signatures with the embedded Ed25519 key, version pins, package index signatures, and every referenced artifact's size and SHA-256.
 8. Commit any intended GoVNC staged asset/version changes in `apps/web/public/govnc` and the pin/portal changes.
 9. Deploy the Worker with `pnpm deploy` (`stage:agent` and `verify:release` run automatically). Verify the deployed endpoints:
    - `/govnc/manifest.json`
@@ -115,6 +143,6 @@ The portal fallback version in `apps/web/src/lib/govnc.ts` must match `scripts/g
 
 - Configure real certificate secrets for the implemented Authenticode/macOS signing/notarization/Linux GPG workflow steps and invoke the agent staging sign hook in release automation.
 - Validate signed `GoVNC.app`, `OpenRMMRemote.app`, and their packages on real hardware and settle the TCC identity decision before broad rollout.
-- Linux package/repository signing and staging of native agent `.deb`/`.rpm`/`.pkg` packages.
+- Real-host validation of packaged Linux `.deb`/`.rpm` install/service/self-update and macOS `.pkg` install/launchd/self-update paths (CI builds the packages, but live installs still need test hosts).
 - Real-host validation of macOS collectors/`softwareupdate`/LaunchDaemon/TCC and Linux systemd/package/self-update paths.
 - GoVNC viewer parity items listed in the canonical roadmap (Linux/macOS cursor pseudo-encoding, OS-layout input mapping, screenshot/Send keys/telemetry/preferences) and any Wayland scope decision.

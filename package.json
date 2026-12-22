@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "pnpm stage:agent && pnpm --filter @rmm/web dev",
     "build": "pnpm --filter @rmm/web build",
-    "deploy": "pnpm stage:agent && pnpm verify:release && pnpm --filter @rmm/web run deploy",
+    "deploy": "pnpm stage:agent && pnpm stage:agent-packages && pnpm verify:release && pnpm --filter @rmm/web run deploy",
     "stage:agent": "node scripts/stage-agent.mjs",
+    "stage:agent-packages": "node scripts/stage-agent-packages.mjs",
     "stage:govnc": "node scripts/stage-govnc.mjs",
     "verify:release": "node scripts/verify-release-assets.mjs",
     "preview": "pnpm --filter @rmm/web preview",

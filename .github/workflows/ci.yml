@@ -66,3 +66,71 @@ jobs:
             goarch="${target#*/}"
             CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -o "/tmp/rmm-agent-${goos}-${goarch}" ./cmd/rmm-agent
           done
+
+  agent-packages-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache: true
+          cache-dependency-path: agent/go.sum
+      - name: Read agent version
+        id: version
+        run: |
+          version=$(sed -n 's/.*const AgentVersion = "\([^"]*\)".*/\1/p' agent/internal/agent/agent.go)
+          if [ -z "$version" ]; then
+            echo "Could not read AgentVersion" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build Linux agent binaries
+        run: |
+          mkdir -p dist/linux
+          (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../dist/linux/rmm-agent-linux-amd64 ./cmd/rmm-agent)
+          (cd agent && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o ../dist/linux/rmm-agent-linux-arm64 ./cmd/rmm-agent)
+      - name: Install nFPM
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Build .deb and .rpm packages
+        run: scripts/build-linux-agent-packages.sh "${{ steps.version.outputs.version }}" amd64 arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-packages-linux
+          path: |
+            dist/linux/*.deb
+            dist/linux/*.rpm
+
+  agent-packages-darwin:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+          cache: true
+          cache-dependency-path: agent/go.sum
+      - name: Read agent version
+        id: version
+        run: |
+          version=$(sed -n 's/.*const AgentVersion = "\([^"]*\)".*/\1/p' agent/internal/agent/agent.go)
+          if [ -z "$version" ]; then
+            echo "Could not read AgentVersion" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build universal macOS agent binary
+        run: |
+          mkdir -p dist/darwin
+          (cd agent && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o ../dist/darwin/rmm-agent-darwin-amd64 ./cmd/rmm-agent)
+          (cd agent && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o ../dist/darwin/rmm-agent-darwin-arm64 ./cmd/rmm-agent)
+          lipo -create dist/darwin/rmm-agent-darwin-amd64 dist/darwin/rmm-agent-darwin-arm64 -output dist/darwin/rmm-agent-darwin-universal
+          chmod +x dist/darwin/rmm-agent-darwin-universal
+      - name: Build universal .pkg
+        run: scripts/build-darwin-agent-pkg.sh "${{ steps.version.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-packages-darwin
+          path: dist/darwin/OpenRMMAgent-*.pkg

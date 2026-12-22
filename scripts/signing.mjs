@@ -60,6 +60,16 @@ export function agentManifestV2Payload(version, platforms) {
   return lines.join("\n");
 }
 
+/** Signed index of staged native agent packages (.deb/.rpm/.pkg). */
+export function agentPackageManifestPayload(version, packages) {
+  const lines = ["rmm-agent-packages-v1", version];
+  for (const key of Object.keys(packages).sort()) {
+    const entry = packages[key];
+    lines.push(key, entry.platform, entry.kind, entry.file, entry.sha256, String(entry.size));
+  }
+  return lines.join("\n");
+}
+
 export function govncManifestPayload(version, serverFile, serverSha256, serverSize) {
   return `rmm-govnc-manifest-v1\n${version}\n${serverFile}\n${serverSha256}\n${serverSize}`;
 }

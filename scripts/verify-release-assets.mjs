@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import {
   agentManifestPayload,
   agentManifestV2Payload,
+  agentPackageManifestPayload,
   govncManifestPayload,
   govncManifestV2Payload,
 } from "./signing.mjs";
@@ -126,6 +127,49 @@ function verifyAgentAssets(publicKey) {
     verifyArtifact(downloadDir, artifact, `agent ${platform}`);
   }
   console.log(`Verified agent ${agentVersion} manifests and ${Object.keys(v2.platforms).length + 1} artifacts`);
+
+  const packageManifestPath = path.join(downloadDir, "rmm-agent-packages.json");
+  const packageDir = path.join(downloadDir, "packages");
+  if (!fs.existsSync(packageManifestPath)) {
+    if (process.env.RMM_REQUIRE_AGENT_PACKAGES === "1") {
+      throw new Error(`Missing native agent package manifest: ${packageManifestPath}`);
+    }
+    console.log("Native agent package manifest not staged (pre-package build)");
+    return;
+  }
+  const packageManifest = readJson(packageManifestPath, "agent package manifest");
+  if (packageManifest.schema !== 1) {
+    throw new Error(`Agent package manifest schema must be 1 (got ${packageManifest.schema})`);
+  }
+  if (packageManifest.version !== agentVersion) {
+    throw new Error(
+      `Agent package manifest version ${packageManifest.version} does not match AgentVersion ${agentVersion}`,
+    );
+  }
+  if (!packageManifest.packages || typeof packageManifest.packages !== "object") {
+    throw new Error("Agent package manifest has no packages");
+  }
+  const expectedPackageKeys = [
+    "linux-amd64-deb",
+    "linux-amd64-rpm",
+    "linux-arm64-deb",
+    "linux-arm64-rpm",
+    "darwin-universal-pkg",
+  ];
+  const missingPackageKeys = expectedPackageKeys.filter((key) => !packageManifest.packages[key]);
+  if (missingPackageKeys.length > 0) {
+    throw new Error(`Agent package manifest is missing entries: ${missingPackageKeys.join(", ")}`);
+  }
+  verifyManifest(
+    publicKey,
+    "agent package manifest",
+    agentPackageManifestPayload(packageManifest.version, packageManifest.packages),
+    packageManifest.signature,
+  );
+  for (const [key, artifact] of Object.entries(packageManifest.packages)) {
+    verifyArtifact(packageDir, artifact, `agent package ${key}`);
+  }
+  console.log(`Verified agent ${agentVersion} package manifest and ${Object.keys(packageManifest.packages).length} packages`);
 }
 
 function verifyGovncAssets(publicKey) {
