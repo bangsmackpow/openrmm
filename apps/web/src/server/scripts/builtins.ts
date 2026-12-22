@@ -10,6 +10,8 @@ export interface BuiltInScriptView {
   engine: ScriptEngine;
   timeoutSeconds: number;
   script: string;
+  /** Optional Bash implementation for Linux/macOS endpoints (engine becomes bash). */
+  unixScript?: string;
   /** True when the script changes endpoint state and the UI should confirm. */
   mutates: boolean;
 }
@@ -408,6 +410,22 @@ if ($code -ne 0) {
     throw "rmm-agent update exited with code $code."
 }
 "The update check finished. If a newer agent build was staged, $serviceName restarts in about 8 seconds and reconnects with the new version."`,
+    unixScript: String.raw`set -eu
+exe="\${RMM_AGENT_PATH:-}"
+if [ -z "$exe" ]; then
+  exe="$(command -v rmm-agent || true)"
+fi
+if [ -z "$exe" ] || [ ! -x "$exe" ]; then
+  echo "Installed rmm-agent was not found. Reinstall the agent from the console." >&2
+  exit 1
+fi
+echo "Installed agent: $("$exe" version)"
+if [ -n "\${RMM_STATE_DIR:-}" ]; then
+  "$exe" update --state-dir "$RMM_STATE_DIR" --delay-seconds 8
+else
+  "$exe" update --delay-seconds 8
+fi
+echo "The update check finished. If a newer agent build was staged, the service restarts in about 8 seconds and reconnects with the new version."`,
   },
   {
     id: "spooler-clear-restart",
@@ -441,4 +459,14 @@ if ($code -ne 0) {
 
 export function getBuiltInScript(id: string): BuiltInScriptView | undefined {
   return BUILTIN_SCRIPTS.find((script) => script.id === id);
+}
+
+/** Picks the platform-appropriate implementation for a built-in script. */
+export function getBuiltInScriptForOs(id: string, os: string | null | undefined): BuiltInScriptView | undefined {
+  const script = getBuiltInScript(id);
+  if (!script) return undefined;
+  if (os && os !== "windows" && script.unixScript) {
+    return { ...script, engine: "bash", script: script.unixScript };
+  }
+  return script;
 }

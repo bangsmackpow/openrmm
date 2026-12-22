@@ -36,7 +36,7 @@ import { autoInstallApps, compareVersions, getSoftwareDefinition } from "#/serve
 import { mintSoftwareDownloadToken } from "./crypto";
 import { isSoftwareRolloutEligible } from "#/lib/software-rollout";
 import { reconcileSoftwarePolicies } from "#/server/software/policies";
-import { BUILTIN_SCRIPTS } from "#/server/scripts/builtins";
+import { getBuiltInScriptForOs } from "#/server/scripts/builtins";
 import { isoNow, JOB_OUTPUT_PREVIEW_BYTES, stripAnsi, type JobRow } from "./shared";
 import { decryptJobRow, sealText } from "#/server/security/data-crypto";
 import { signJob } from "#/server/security/job-signing";
@@ -799,8 +799,7 @@ export class Gateway extends DurableObject<Env> {
    * promptly instead of waiting for each agent's 6-hour updater poll.
    */
   async nudgeOutdatedAgents(minVersion: string): Promise<{ dispatched: number }> {
-    const builtin = BUILTIN_SCRIPTS.find((entry) => entry.id === "update-rmm-agent");
-    if (!builtin) return { dispatched: 0 };
+    if (!getBuiltInScriptForOs("update-rmm-agent", "windows")) return { dispatched: 0 };
     const seen = new Set<string>();
     let dispatched = 0;
     for (const ws of this.ctx.getWebSockets()) {
@@ -816,11 +815,13 @@ export class Gateway extends DurableObject<Env> {
         continue;
       }
       const device = await this.env.DB.prepare(
-        "SELECT agent_version FROM devices WHERE id = ? AND tenant_id = ?",
+        "SELECT agent_version, os FROM devices WHERE id = ? AND tenant_id = ?",
       )
         .bind(att.deviceId, att.tenantId)
-        .first<{ agent_version: string }>();
+        .first<{ agent_version: string; os: string | null }>();
       if (!device) continue;
+      const updateScript = getBuiltInScriptForOs("update-rmm-agent", device.os);
+      if (!updateScript) continue;
       if (compareVersions(device.agent_version, minVersion) >= 0) continue;
       if (compareVersions(device.agent_version, "0.10.0") < 0) continue;
       const nowMs = Date.now();
@@ -886,9 +887,9 @@ export class Gateway extends DurableObject<Env> {
         tenantId: att.tenantId,
         deviceId: att.deviceId,
         kind: "command",
-        engine: builtin.engine,
-        script: builtin.script,
-        timeoutSeconds: builtin.timeoutSeconds,
+        engine: updateScript.engine,
+        script: updateScript.script,
+        timeoutSeconds: updateScript.timeoutSeconds,
         createdAt,
       };
       await this.env.DB.prepare(
@@ -900,9 +901,9 @@ export class Gateway extends DurableObject<Env> {
           jobId,
           att.tenantId,
           att.deviceId,
-          builtin.engine,
-          await sealText(this.env, builtin.script),
-          builtin.timeoutSeconds,
+          updateScript.engine,
+          await sealText(this.env, updateScript.script),
+          updateScript.timeoutSeconds,
           createdAt,
         )
         .run();
