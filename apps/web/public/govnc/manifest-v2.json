@@ -1,65 +1,65 @@
 {
   "schema": 2,
-  "version": "2.0.0-dev",
+  "version": "2.0.0-dev.2",
   "platforms": {
     "windows-amd64": {
       "client": {
         "file": "GoVNC.exe",
-        "sha256": "6d104c681d63c1e88b1148778f0c0cec2994bf2ee7ad1cde3f13848d0ab842bd",
+        "sha256": "f2c1da59ba42f0dc6721dfb33f2be1826da84e8c04ed5c67597fe9c7051bc813",
         "size": 12577792
       },
       "server": {
         "file": "GoVNCServer.exe",
-        "sha256": "7160c1827c58e874e2ed1e57a5b1150ba4e7bf57b871c0b560a271d2cec3660a",
-        "size": 6143488
+        "sha256": "8dcd14569709170839ba36b7be599bc61eb77dc843d6ae22b3cdffa174d0967e",
+        "size": 6145536
       }
     },
     "linux-amd64": {
       "client": {
         "file": "govnc-linux-amd64",
-        "sha256": "070890ce5c92520b09dad2c50ea3f41c233d3d39b8596ef83e1b227c4d2fddc8",
+        "sha256": "5629019401ceeb65be82261947f426bdb10a11fde89bc945cd56b7e01aab3ebc",
         "size": 13350640
       },
       "server": {
         "file": "govnc-server-linux-amd64",
-        "sha256": "39dd2fe7e6a7c596daf8e5dcc656d4be9b23917573105be2ca4d793479f05f4d",
-        "size": 6357154
+        "sha256": "8ffa7b283c1070e91884a9d781d723026cb4b562a0c72c2e3c91fd247e176d23",
+        "size": 6361250
       }
     },
     "linux-arm64": {
       "client": {
         "file": "govnc-linux-arm64",
-        "sha256": "ce9f399d63cad04f090c17e722712e977017099e9924535dae2ada0f5fd18b0a",
+        "sha256": "a5e8fde700802b6b92fca68435883c8a4eda3de9a7f6b721e4eac91bd499f895",
         "size": 12404512
       },
       "server": {
         "file": "govnc-server-linux-arm64",
-        "sha256": "829244e94fed3022c89352f7c12f507741c638ca9c4d913ebd9da6358fba812f",
+        "sha256": "4665dc921d11858d7fb238bac5be7951faa92d427ce5609aacbd912ff69a17d9",
         "size": 5898402
       }
     },
     "darwin-amd64": {
       "client": {
         "file": "govnc-darwin-universal",
-        "sha256": "5b1e764a2c9d3ff8659ba0415961f691e427b3eecdcd6fe812ae7f892d02ce92",
+        "sha256": "33fcaf4c2f1d1211e009b391ad7d53c1578f17529c39fc470d7e4bad71aa230f",
         "size": 24176162
       },
       "server": {
-        "file": "OpenRMMRemote-2.0.0-dev-universal.zip",
-        "sha256": "384b2280142037e0584ebaf1c7dfc766512e43de019a387c044c2590e5bf580c",
-        "size": 4961223
+        "file": "OpenRMMRemote-2.0.0-dev.2-universal.zip",
+        "sha256": "077d6297664cdd1a33d5d7b23908c5bba55c894f91de021f415d09a4744acb53",
+        "size": 4961054
       }
     },
     "darwin-arm64": {
       "client": {
         "file": "govnc-darwin-universal",
-        "sha256": "5b1e764a2c9d3ff8659ba0415961f691e427b3eecdcd6fe812ae7f892d02ce92",
+        "sha256": "33fcaf4c2f1d1211e009b391ad7d53c1578f17529c39fc470d7e4bad71aa230f",
         "size": 24176162
       },
       "server": {
-        "file": "OpenRMMRemote-2.0.0-dev-universal.zip",
-        "sha256": "384b2280142037e0584ebaf1c7dfc766512e43de019a387c044c2590e5bf580c",
-        "size": 4961223
+        "file": "OpenRMMRemote-2.0.0-dev.2-universal.zip",
+        "sha256": "077d6297664cdd1a33d5d7b23908c5bba55c894f91de021f415d09a4744acb53",
+        "size": 4961054
       }
     }
   },
@@ -69,57 +69,57 @@
       "platform": "windows",
       "label": "Windows (x64)",
       "file": "GoVNC.exe",
-      "sha256": "6d104c681d63c1e88b1148778f0c0cec2994bf2ee7ad1cde3f13848d0ab842bd",
+      "sha256": "f2c1da59ba42f0dc6721dfb33f2be1826da84e8c04ed5c67597fe9c7051bc813",
       "size": 12577792
     },
     {
       "key": "windows-amd64-msi",
       "platform": "windows",
       "label": "Windows (x64) MSI",
-      "file": "GoVNC-2.0.0-dev-x64.msi",
-      "sha256": "d5ecdc45ab1a3d01c1517d015eea16dfcf883390c3f4571f46192413daf628ad",
+      "file": "GoVNC-2.0.0-dev.2-x64.msi",
+      "sha256": "6dbd7fe45624ea17cf7ddd656fda311444fb6d72d133b59cde675c403c803b28",
       "size": 4063232
     },
     {
       "key": "linux-amd64-deb",
       "platform": "linux",
       "label": "Linux amd64 (Debian/Ubuntu .deb)",
-      "file": "govnc-2.0.0-dev-amd64.deb",
-      "sha256": "23fdea1b9b9274f4f62fab2fdf41938ab6dbf073cf5aeb2602a25aa5e4f2a683",
-      "size": 8148094
+      "file": "govnc-2.0.0-dev.2-amd64.deb",
+      "sha256": "751c88a5843423d29d6c9d9dee0805461d1754eaa11d0d6a40ebb0f6c5b362f4",
+      "size": 8148576
     },
     {
       "key": "linux-amd64-rpm",
       "platform": "linux",
       "label": "Linux amd64 (RHEL/Fedora .rpm)",
-      "file": "govnc-2.0.0-dev-amd64.rpm",
-      "sha256": "c53b4f91b523826b7ac9c07a68e9356b7d981b79667942a1b789ca74a229f836",
-      "size": 8361773
+      "file": "govnc-2.0.0-dev.2-amd64.rpm",
+      "sha256": "1b51b1f4e2ed41407e71f0ef7590abe9d5cd1ae8b473f8ae66d8bf961812b5ed",
+      "size": 8359655
     },
     {
       "key": "linux-arm64-deb",
       "platform": "linux",
       "label": "Linux arm64 (Debian/Ubuntu .deb)",
-      "file": "govnc-2.0.0-dev-arm64.deb",
-      "sha256": "f62b3708f4eeb4fe0903b0d8f9c7d545c8a1acdd46bab081b6fb3f13880bc4c9",
-      "size": 7467632
+      "file": "govnc-2.0.0-dev.2-arm64.deb",
+      "sha256": "45325d4ceceb949a16d47722157225ccba4900cdd0b048ae7f82c80bfad84cd6",
+      "size": 7468778
     },
     {
       "key": "linux-arm64-rpm",
       "platform": "linux",
       "label": "Linux arm64 (RHEL/Fedora .rpm)",
-      "file": "govnc-2.0.0-dev-arm64.rpm",
-      "sha256": "b49ecd8cdb59bfaabce0d0935c5aa3a589029032a0a9f007119a17a7fadf8a2f",
-      "size": 7643476
+      "file": "govnc-2.0.0-dev.2-arm64.rpm",
+      "sha256": "db9aa50ba5813031c22eb42113070b692677f850043d57202e7a154c63a92a05",
+      "size": 7644228
     },
     {
       "key": "macos-universal",
       "platform": "macos",
       "label": "macOS (Intel + Apple Silicon) app",
-      "file": "GoVNC-2.0.0-dev-universal.zip",
-      "sha256": "436e2d42bbc71773a57a1c51465e3427200fb106a5ff578b28ec7062b182ed3e",
-      "size": 9817130
+      "file": "GoVNC-2.0.0-dev.2-universal.zip",
+      "sha256": "934c2e01360c9b735c5f658aceb40423e0a1c19c09198c23bc08e4f10c04def9",
+      "size": 9817143
     }
   ],
-  "signature": "YqowsHBdHcmldF7P+Tg9OVv9Vyaa8GG+2g4bUPjD/NN4WU2rwT8uk8OpGDCdwGf6y2nwoF+8HQXRsGI3ZNc5Dg=="
+  "signature": "BUVpArRXJgtGq6v8wTTtGMC6HUui/DjBE6IFHnYk+l1DvWRCSZVL9waLGceAfBM7xXsEqciOMpKHgWKPb+ZuDw=="
 }
