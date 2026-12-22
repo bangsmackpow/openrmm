@@ -1,7 +1,10 @@
 import { env } from "cloudflare:workers";
 import { randomUUID } from "node:crypto";
 import type { MonitoringCheckKind, MonitoringCheckSeverity } from "@rmm/protocol";
-import { normalizeMonitoringCheckTarget } from "#/lib/monitoring-checks";
+import {
+  normalizeMonitoringCheckTarget,
+  type MonitoringCheckPreset,
+} from "#/lib/monitoring-checks";
 import { writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
 import { gatewayStub } from "#/server/gateway/stub";
@@ -114,6 +117,75 @@ export async function saveMonitoringCheck(
     metadata: { name, kind: input.kind, target: normalized.target, expected: normalized.expected, severity: input.severity, enabled: input.enabled, deviceId, pushed: push.pushed },
   });
   return { id: checkId, pushed: push.pushed, warning: push.warning };
+}
+
+export interface ApplyMonitoringPresetResult extends MonitoringManageResult {
+  created: number;
+  skipped: number;
+}
+
+export async function applyMonitoringPreset(
+  ctx: MonitoringManageContext,
+  preset: MonitoringCheckPreset,
+  deviceIdInput: string | null,
+): Promise<ApplyMonitoringPresetResult> {
+  const deviceId = deviceIdInput ?? null;
+  if (deviceId) {
+    const device = await env.DB.prepare("SELECT id FROM devices WHERE id = ? AND tenant_id = ?")
+      .bind(deviceId, ctx.tenantId)
+      .first<{ id: string }>();
+    if (!device) throw new Error("Selected device was not found in this workspace.");
+  }
+  const existingRows = await env.DB.prepare(
+    "SELECT lower(name) AS name FROM monitoring_checks WHERE tenant_id = ?",
+  )
+    .bind(ctx.tenantId)
+    .all<{ name: string }>();
+  const existingNames = new Set((existingRows.results ?? []).map((row) => row.name));
+
+  const now = isoNow();
+  const createdNames: string[] = [];
+  let skipped = 0;
+  for (const check of preset.checks) {
+    const name = cleanCheckName(check.name);
+    if (existingNames.has(name.toLowerCase())) {
+      skipped += 1;
+      continue;
+    }
+    const normalized = normalizeMonitoringCheckTarget(check.kind, check.target, check.expected);
+    const checkId = "chk_" + randomUUID();
+    const cols = ["id", "tenant_id", "device_id", "name", "kind", "target", "expected", "severity", "enabled", "created_by", "created_at", "updated_at"];
+    const insertSql = "INSERT INTO monitoring_checks (" + cols.join(", ") + ") VALUES (" + cols.map(() => "?").join(", ") + ")";
+    await env.DB.prepare(insertSql)
+      .bind(
+        checkId,
+        ctx.tenantId,
+        deviceId,
+        name,
+        check.kind,
+        normalized.target,
+        normalized.expected,
+        check.severity,
+        1,
+        ctx.userId,
+        now,
+        now,
+      )
+      .run();
+    existingNames.add(name.toLowerCase());
+    createdNames.push(name);
+  }
+
+  const push = createdNames.length > 0 ? await pushChecksToAgents(ctx.tenantId) : { pushed: false, warning: null };
+  await writeAudit({
+    tenantId: ctx.tenantId,
+    actorUserId: ctx.userId,
+    action: "monitoring.preset_applied",
+    targetType: "monitoring_preset",
+    targetId: preset.id,
+    metadata: { presetId: preset.id, presetName: preset.name, created: createdNames.length, skipped, deviceId, pushed: push.pushed },
+  });
+  return { id: preset.id, created: createdNames.length, skipped, pushed: push.pushed, warning: push.warning };
 }
 
 export async function deleteMonitoringCheck(

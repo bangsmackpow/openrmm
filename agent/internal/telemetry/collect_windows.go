@@ -163,6 +163,7 @@ func collectMetricSample(sampler *cpuSampler) (protocol.MetricSample, error) {
 // deduplicates by device/channel/record id.
 const eventCollectorHeader = `[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
 $since = [DateTime]::UtcNow.AddSeconds(-150)
 $out = New-Object System.Collections.Generic.List[object]
 function Add-CollectedEvents {
@@ -230,8 +231,15 @@ func collectEvents(ctx context.Context, policy protocol.MonitoringPolicy) ([]pro
 	if _, err := os.Stat(powershell); err != nil {
 		powershell = "powershell.exe"
 	}
-	cmd := exec.CommandContext(runCtx, powershell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-")
-	cmd.Stdin = strings.NewReader(buildEventCollectorScript(policy))
+	// Multi-line scripts fed via `-Command -` on stdin are not executed
+	// reliably by Windows PowerShell 5.1 (stdout is silently dropped), so pass
+	// the collector as an encoded command instead.
+	script := buildEventCollectorScript(policy)
+	cmd := exec.CommandContext(
+		runCtx, powershell,
+		"-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+		"-EncodedCommand", encodePowerShellCommand(script),
+	)
 	cmd.Env = winenv.ForWindowsPowerShell(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 	output, err := cmd.Output()

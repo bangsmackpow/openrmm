@@ -25,8 +25,13 @@ import {
   MONITORING_CHECK_KIND_HELP,
   MONITORING_CHECK_KIND_LABELS,
   MONITORING_CHECK_KINDS,
+  MONITORING_CHECK_PRESETS,
+  MONITORING_DEFENDER_TARGETS,
+  type MonitoringCheckPreset,
+  type MonitoringDefenderTarget,
 } from "#/lib/monitoring-checks";
 import {
+  applyMonitoringPresetFn,
   clearDeviceMaintenanceFn,
   deleteMonitoringCheckFn,
   getMonitoringPageFn,
@@ -149,6 +154,33 @@ function checkTargetPlaceholder(kind: MonitoringCheckKind): string {
       return "https://example.test/health";
     case "tcp":
       return "host:port, e.g. 10.0.0.10:443";
+    case "certificate":
+      return "host[:port], e.g. example.test or example.test:8443";
+    case "backup_file":
+      return "C:\\Backups\\nightly.bak or /var/backups/nightly";
+    case "scheduled_task":
+      return "\\Backup\\Nightly or MyTask";
+    case "defender":
+      return "full";
+  }
+}
+
+function defaultCheckTarget(kind: MonitoringCheckKind): string {
+  return kind === "defender" ? "full" : "";
+}
+
+function defaultCheckExpected(kind: MonitoringCheckKind): string {
+  switch (kind) {
+    case "service":
+      return "running";
+    case "certificate":
+      return "30";
+    case "backup_file":
+      return "24";
+    case "defender":
+      return "7";
+    default:
+      return "";
   }
 }
 
@@ -180,6 +212,10 @@ function MonitoringPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [checkForm, setCheckForm] = useState<CheckFormState | null>(null);
   const [checkBusy, setCheckBusy] = useState<string | null>(null);
+  const [presetOpen, setPresetOpen] = useState(false);
+  const [presetDeviceId, setPresetDeviceId] = useState("");
+  const [presetBusy, setPresetBusy] = useState<string | null>(null);
+  const [presetError, setPresetError] = useState<string | null>(null);
   const [maintenanceForm, setMaintenanceForm] = useState<MaintenanceFormState | null>(null);
   const [maintenanceBusy, setMaintenanceBusy] = useState<string | null>(null);
 
@@ -295,6 +331,41 @@ function MonitoringPage() {
     });
   }
 
+  function openPresets() {
+    setNotice(null);
+    setPresetError(null);
+    setPresetOpen(true);
+  }
+
+  async function addPreset(preset: MonitoringCheckPreset) {
+    if (presetBusy) return;
+    setPresetBusy(preset.id);
+    setPresetError(null);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await applyMonitoringPresetFn({
+        data: { presetId: preset.id, deviceId: presetDeviceId || null },
+      });
+      setData(result.page);
+      setPresetOpen(false);
+      const skippedText =
+        result.skipped > 0 ? ` ${result.skipped} existing check${result.skipped === 1 ? "" : "s"} skipped.` : "";
+      if (result.created === 0) {
+        setNotice(`All ${preset.name} checks already exist; no checks added.`);
+      } else {
+        setNotice(
+          result.warning ??
+            `Added ${result.created} check${result.created === 1 ? "" : "s"} from ${preset.name}.${skippedText}`,
+        );
+      }
+    } catch (cause) {
+      setPresetError(friendlyError(cause));
+    } finally {
+      setPresetBusy(null);
+    }
+  }
+
   function openEditCheck(check: MonitoringCheckView) {
     setNotice(null);
     setCheckForm(checkFormFromView(check));
@@ -311,7 +382,7 @@ function MonitoringPage() {
           name: checkForm.name,
           kind: checkForm.kind,
           target: checkForm.target,
-          expected: checkForm.kind === "service" ? checkForm.expected : "",
+          expected: checkForm.expected,
           severity: checkForm.severity,
           enabled: checkForm.enabled,
           deviceId: checkForm.deviceId || null,
@@ -590,9 +661,10 @@ function MonitoringPage() {
             <div>
               <h2 className="text-sm font-semibold text-mist-100">Endpoint checks</h2>
               <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-mist-500">
-                Windows service and process checks, plus local port, TCP, and HTTP checks available on Windows, Linux,
-                and macOS, evaluated on each endpoint every collection cycle (agent 0.14.0+). Check failures open
-                alerts and resolve automatically when the target recovers.
+                Windows service, process, scheduled-task, and Defender checks, TLS certificate expiry and backup
+                freshness, plus local port, TCP, and HTTP checks on Windows, Linux, and macOS, evaluated on each
+                endpoint every collection cycle (agent 0.19.0+). Check failures open alerts and resolve automatically
+                when the target recovers.
               </p>
             </div>
           </div>
@@ -601,16 +673,22 @@ function MonitoringPage() {
               {data.checks.length} check{data.checks.length === 1 ? "" : "s"}
             </span>
             {data.canManagePolicy && (
-              <button type="button" className="btn btn-primary btn-sm" onClick={openNewCheck} data-testid="monitoring-check-new">
-                <Plus className="h-3.5 w-3.5" /> Add check
-              </button>
+              <>
+                <button type="button" className="btn btn-sm" onClick={openPresets} data-testid="monitoring-preset-open">
+                  Add preset
+                </button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={openNewCheck} data-testid="monitoring-check-new">
+                  <Plus className="h-3.5 w-3.5" /> Add check
+                </button>
+              </>
             )}
           </div>
         </div>
         {data.checks.length === 0 ? (
           <div className="px-5 py-7 text-center text-xs leading-relaxed text-mist-500">
-            No endpoint checks yet. Add a check such as the Spooler service, a SQL Server process, a listening port, or
-            an HTTP health URL.
+            No endpoint checks yet. Add a check such as the Spooler service, a TLS certificate expiry threshold, a
+            backup file age, a listening port, or an HTTP health URL — or start from a SQL Server, IIS, AD DS, DNS,
+            DHCP, or Hyper-V preset.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -641,6 +719,19 @@ function MonitoringPage() {
                         <code className="break-all rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-mist-200">{check.target}</code>
                         {check.kind === "service" && (
                           <p className="mt-0.5 text-[11px] text-mist-500">Expected {check.expected || "running"}</p>
+                        )}
+                        {check.kind === "certificate" && (
+                          <p className="mt-0.5 text-[11px] text-mist-500">Warn within {check.expected || "30"} days</p>
+                        )}
+                        {check.kind === "backup_file" && (
+                          <p className="mt-0.5 text-[11px] text-mist-500">Max age {check.expected || "24"}h</p>
+                        )}
+                        {check.kind === "defender" && (
+                          <p className="mt-0.5 text-[11px] text-mist-500">
+                            {check.target === "realtime"
+                              ? "Real-time protection"
+                              : `Signatures ≤ ${check.expected || "7"} days`}
+                          </p>
                         )}
                       </td>
                       <td className="px-3 py-3 text-mist-300">{scopeName}</td>
@@ -1223,6 +1314,68 @@ function MonitoringPage() {
         </div>
       )}
 
+      {presetOpen && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true" aria-label="Monitoring check presets">
+          <div className="panel max-h-[92vh] w-full max-w-2xl overflow-y-auto p-5" data-testid="monitoring-preset-dialog">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-brand-300">Check presets</p>
+                <h2 className="mt-1 text-base font-semibold text-mist-100">Add application checks</h2>
+                <p className="mt-1 text-xs leading-relaxed text-mist-500">
+                  Presets add the Windows service, process, and port checks for a server role. Existing checks with the
+                  same name are skipped; new checks are enabled immediately.
+                </p>
+              </div>
+              <button type="button" className="rounded p-1 text-mist-500 hover:text-mist-100" onClick={() => setPresetOpen(false)} disabled={presetBusy !== null} aria-label="Close presets dialog">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4">
+              <label htmlFor="monitoring-preset-device" className="label">Scope</label>
+              <select id="monitoring-preset-device" className="input" value={presetDeviceId} data-testid="monitoring-preset-device" disabled={presetBusy !== null} onChange={(event) => setPresetDeviceId(event.target.value)}>
+                <option value="">All endpoints</option>
+                {data.devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+              </select>
+            </div>
+            {presetError && (
+              <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs text-red-200">
+                <CircleAlert className="mt-0.5 h-3.5 w-3.5 flex-none" />
+                <span>{presetError}</span>
+              </div>
+            )}
+            <ul className="mt-4 space-y-2">
+              {MONITORING_CHECK_PRESETS.map((preset) => (
+                <li key={preset.id} className="rounded-lg border border-line bg-sunken/40 p-3" data-testid={`monitoring-preset-${preset.id}`}>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-mist-100">{preset.name}</p>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-mist-500">{preset.description}</p>
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {preset.checks.map((check) => (
+                          <span key={check.name} className="badge badge-muted" title={`${check.kind}: ${check.target}`}>
+                            {check.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm flex-none"
+                      disabled={presetBusy !== null}
+                      onClick={() => void addPreset(preset)}
+                      data-testid={`monitoring-preset-add-${preset.id}`}
+                    >
+                      {presetBusy === preset.id ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                      Add {preset.checks.length} check{preset.checks.length === 1 ? "" : "s"}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
       {checkForm && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-overlay p-4" role="dialog" aria-modal="true" aria-label="Endpoint check">
           <div className="panel max-h-[92vh] w-full max-w-xl overflow-y-auto p-5" data-testid="monitoring-check-dialog">
@@ -1248,7 +1401,7 @@ function MonitoringPage() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="monitoring-check-kind" className="label">Check type</label>
-                  <select id="monitoring-check-kind" className="input" value={checkForm.kind} data-testid="monitoring-check-kind" disabled={checkForm.submitting} onChange={(event) => { const kind = event.target.value as MonitoringCheckKind; setCheckForm((previous) => previous ? { ...previous, kind, expected: kind === "service" ? (previous.expected || "running") : "", error: null } : previous); }}>
+                  <select id="monitoring-check-kind" className="input" value={checkForm.kind} data-testid="monitoring-check-kind" disabled={checkForm.submitting} onChange={(event) => { const kind = event.target.value as MonitoringCheckKind; setCheckForm((previous) => previous ? { ...previous, kind, target: defaultCheckTarget(kind), expected: defaultCheckExpected(kind), error: null } : previous); }}>
                     {MONITORING_CHECK_KINDS.map((kind) => <option key={kind} value={kind}>{MONITORING_CHECK_KIND_LABELS[kind]}</option>)}
                   </select>
                 </div>
@@ -1260,11 +1413,21 @@ function MonitoringPage() {
                   </select>
                 </div>
               </div>
-              <div>
-                <label htmlFor="monitoring-check-target" className="label">Target</label>
-                <input id="monitoring-check-target" className="input font-mono text-xs" value={checkForm.target} maxLength={500} placeholder={checkTargetPlaceholder(checkForm.kind)} data-testid="monitoring-check-target" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, target: event.target.value, error: null } : previous)} />
-                <p className="mt-1 text-[11px] leading-relaxed text-mist-500">{MONITORING_CHECK_KIND_HELP[checkForm.kind]}</p>
-              </div>
+              {checkForm.kind === "defender" ? (
+                <div>
+                  <label htmlFor="monitoring-check-target" className="label">Defender aspect</label>
+                  <select id="monitoring-check-target" className="input" value={checkForm.target || "full"} data-testid="monitoring-check-target" disabled={checkForm.submitting} onChange={(event) => { const target = event.target.value as MonitoringDefenderTarget; setCheckForm((previous) => previous ? { ...previous, target, expected: target === "realtime" ? "" : previous.expected || "7", error: null } : previous); }}>
+                    {MONITORING_DEFENDER_TARGETS.map((target) => <option key={target} value={target}>{target === "full" ? "Full status (antivirus, real-time, signatures)" : target === "realtime" ? "Real-time protection" : "Signature age"}</option>)}
+                  </select>
+                  <p className="mt-1 text-[11px] leading-relaxed text-mist-500">{MONITORING_CHECK_KIND_HELP[checkForm.kind]}</p>
+                </div>
+              ) : (
+                <div>
+                  <label htmlFor="monitoring-check-target" className="label">Target</label>
+                  <input id="monitoring-check-target" className="input font-mono text-xs" value={checkForm.target} maxLength={500} placeholder={checkTargetPlaceholder(checkForm.kind)} data-testid="monitoring-check-target" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, target: event.target.value, error: null } : previous)} />
+                  <p className="mt-1 text-[11px] leading-relaxed text-mist-500">{MONITORING_CHECK_KIND_HELP[checkForm.kind]}</p>
+                </div>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
                 {checkForm.kind === "service" && (
                   <div>
@@ -1273,6 +1436,24 @@ function MonitoringPage() {
                       <option value="running">Running</option>
                       <option value="stopped">Stopped</option>
                     </select>
+                  </div>
+                )}
+                {checkForm.kind === "certificate" && (
+                  <div>
+                    <label htmlFor="monitoring-check-expected" className="label">Warn within (days)</label>
+                    <input id="monitoring-check-expected" type="number" min={1} max={3650} className="input" value={checkForm.expected} data-testid="monitoring-check-expected" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, expected: event.target.value, error: null } : previous)} />
+                  </div>
+                )}
+                {checkForm.kind === "backup_file" && (
+                  <div>
+                    <label htmlFor="monitoring-check-expected" className="label">Maximum age (hours)</label>
+                    <input id="monitoring-check-expected" type="number" min={1} max={8760} className="input" value={checkForm.expected} data-testid="monitoring-check-expected" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, expected: event.target.value, error: null } : previous)} />
+                  </div>
+                )}
+                {checkForm.kind === "defender" && checkForm.target !== "realtime" && (
+                  <div>
+                    <label htmlFor="monitoring-check-expected" className="label">Max signature age (days)</label>
+                    <input id="monitoring-check-expected" type="number" min={1} max={365} className="input" value={checkForm.expected} data-testid="monitoring-check-expected" disabled={checkForm.submitting} onChange={(event) => setCheckForm((previous) => previous ? { ...previous, expected: event.target.value, error: null } : previous)} />
                   </div>
                 )}
                 <div>

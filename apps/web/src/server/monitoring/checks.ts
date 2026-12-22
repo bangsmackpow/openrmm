@@ -72,7 +72,7 @@ export async function loadAgentMonitoringChecks(
        JOIN devices d ON d.id = ? AND d.tenant_id = c.tenant_id
       WHERE c.tenant_id = ? AND c.enabled = 1
         AND (c.device_id IS NULL OR c.device_id = ?)
-        AND (c.kind NOT IN ('service', 'process') OR lower(d.os) LIKE '%windows%')
+        AND (c.kind NOT IN ('service', 'process', 'scheduled_task', 'defender') OR lower(d.os) LIKE '%windows%')
       ORDER BY c.name COLLATE NOCASE
       LIMIT 50`,
   )

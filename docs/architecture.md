@@ -125,7 +125,7 @@ All application tables include `tenant_id` (the Better Auth organization id). Cr
 | `device_health` | One latest health sample per device (heartbeat overwrite; read by Monitoring). |
 | `metric_rollups` | Agent-computed 5-minute aggregates keyed by `(device_id, bucket_start)`; retention 30 days. |
 | `monitoring_policies` | Per-tenant monitoring policy JSON + revision; absent rows fall back to protocol defaults. |
-| `monitoring_checks` | Tenant-configured endpoint checks (name, optional `device_id` scope or all Windows endpoints, kind `service`/`process`/`port`/`http`/`tcp`, target, expected service state, severity, enabled, creator/timestamps); merged into each agent's pushed policy. |
+| `monitoring_checks` | Tenant-configured endpoint checks (name, optional `device_id` scope or all Windows endpoints, kind `service`/`process`/`port`/`http`/`tcp`/`certificate`/`backup_file`/`scheduled_task`/`defender`, target, expected state/threshold/age, severity, enabled, creator/timestamps); merged into each agent's pushed policy. Monitoring v3 adds certificate expiry, backup freshness, Windows scheduled-task/Defender checks, and SQL/IIS/AD/DNS/DHCP/Hyper-V presets (agent 0.19.0; see `docs/monitoring-v3.md`). |
 | `device_maintenance_windows` | Per-device maintenance windows (`starts_at`/`ends_at`, optional reason, creator) that suppress alert and recovery emails while still recording alerts in the console. |
 | `metric_hourly_rollups` | Server-merged hourly CPU/memory aggregates per device/hour retained 90 days for long-range device history graphs (5-minute `metric_rollups` retained 30 days). |
 | `alerts` | Current alert state per device/rule fingerprint, including optional `evidence_json` from edge transitions. |

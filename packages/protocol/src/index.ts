@@ -166,8 +166,18 @@ export const monitoringPolicySchema = z.object({
 });
 export type MonitoringPolicy = z.infer<typeof monitoringPolicySchema>;
 
-/** Tenant-configured endpoint checks evaluated by agent 0.14.0+ on each cycle. */
-export const monitoringCheckKindSchema = z.enum(["service", "process", "port", "http", "tcp"]);
+/** Tenant-configured endpoint checks evaluated by agent 0.19.0+ on each cycle. */
+export const monitoringCheckKindSchema = z.enum([
+  "service",
+  "process",
+  "port",
+  "http",
+  "tcp",
+  "certificate",
+  "backup_file",
+  "scheduled_task",
+  "defender",
+]);
 export type MonitoringCheckKind = z.infer<typeof monitoringCheckKindSchema>;
 export const monitoringCheckSeveritySchema = z.enum(["warning", "critical"]);
 export type MonitoringCheckSeverity = z.infer<typeof monitoringCheckSeveritySchema>;
@@ -176,9 +186,16 @@ export const monitoringAgentCheckSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(100),
   kind: monitoringCheckKindSchema,
-  /** Service name, process name, port number, URL, or host:port. */
+  /**
+   * Service/process/task name, port number, URL, host:port, absolute backup
+   * path, or Defender aspect (full, realtime, signatures).
+   */
   target: z.string().min(1).max(500),
-  /** Service checks: running or stopped. Empty for other kinds. */
+  /**
+   * Service: running or stopped. Certificate/defender signatures: maximum
+   * days remaining or signature age. Backup file: maximum age in hours.
+   * Empty for other kinds.
+   */
   expected: z.string().max(64).default(""),
 });
 export type MonitoringAgentCheck = z.infer<typeof monitoringAgentCheckSchema>;

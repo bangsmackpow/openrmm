@@ -7,6 +7,7 @@ import {
   type MonitoringPolicy,
 } from "@rmm/protocol";
 import { z } from "zod";
+import { MONITORING_CHECK_PRESETS } from "#/lib/monitoring-checks";
 import { parseAlertRecipientList, type TenantSettings } from "#/lib/settings";
 import { isAdminRole, requireAdmin, requireMember, requirePermission, writeAudit } from "#/server/authz";
 import { isoNow } from "#/server/gateway/shared";
@@ -28,6 +29,7 @@ import {
   type ActiveMaintenanceView,
 } from "#/server/monitoring/maintenance";
 import {
+  applyMonitoringPreset,
   clearDeviceMaintenance,
   deleteMonitoringCheck,
   saveMonitoringCheck,
@@ -415,6 +417,32 @@ export const saveMonitoringCheckFn = createServerFn({ method: "POST" })
     const result = await saveMonitoringCheck({ tenantId: ctx.tenant.id, userId: ctx.user.id }, data);
     return {
       page: await loadMonitoringPage(ctx.tenant.id, true),
+      pushed: result.pushed,
+      warning: result.warning,
+    };
+  });
+
+export interface MonitoringPresetApplyResult extends MonitoringPolicyUpdateResult {
+  created: number;
+  skipped: number;
+}
+
+export const applyMonitoringPresetFn = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z.object({
+      presetId: z.string().min(1).max(64),
+      deviceId: z.string().min(1).nullable().optional(),
+    }).parse(data),
+  )
+  .handler(async ({ data }): Promise<MonitoringPresetApplyResult> => {
+    const ctx = await requireAdmin();
+    const preset = MONITORING_CHECK_PRESETS.find((candidate) => candidate.id === data.presetId);
+    if (!preset) throw new Error("Monitoring check preset not found.");
+    const result = await applyMonitoringPreset({ tenantId: ctx.tenant.id, userId: ctx.user.id }, preset, data.deviceId ?? null);
+    return {
+      page: await loadMonitoringPage(ctx.tenant.id, true),
+      created: result.created,
+      skipped: result.skipped,
       pushed: result.pushed,
       warning: result.warning,
     };

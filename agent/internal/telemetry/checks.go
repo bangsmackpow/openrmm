@@ -2,11 +2,16 @@ package telemetry
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,8 +20,10 @@ import (
 )
 
 const (
-	checkProbeTimeout = 6 * time.Second
-	checkDetailLimit  = 700
+	checkProbeTimeout      = 6 * time.Second
+	checkRunTimeout        = 30 * time.Second
+	checkPowerShellTimeout = 25 * time.Second
+	checkDetailLimit       = 700
 )
 
 type checkObservation struct {
@@ -62,7 +69,7 @@ func (s *Sender) evaluateChecks(ctx context.Context, policy protocol.MonitoringP
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			probeCtx, cancel := context.WithTimeout(ctx, checkProbeTimeout)
+			probeCtx, cancel := context.WithTimeout(ctx, checkRunTimeout)
 			defer cancel()
 			obs := probeCheck(probeCtx, check)
 			mu.Lock()
@@ -140,9 +147,214 @@ func probeCheck(ctx context.Context, check protocol.MonitoringCheck) checkObserv
 		return probeTCP(ctx, target)
 	case "http":
 		return probeHTTP(ctx, target)
+	case "certificate":
+		return probeCertificate(ctx, target, check.Expected)
+	case "backup_file":
+		return probeBackupFile(ctx, target, check.Expected)
+	case "scheduled_task":
+		return probeScheduledTask(ctx, target, check.Expected)
+	case "defender":
+		return probeDefender(ctx, target, check.Expected)
 	default:
 		return failedCheck("%s check has unsupported kind %q.", check.Name, check.Kind)
 	}
+}
+
+func parseExpectedInt(value string, fallback, min, max int) int {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < min || parsed > max {
+		return fallback
+	}
+	return parsed
+}
+
+func splitHostPortDefault(target, defaultPort string) (string, string, error) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", "", fmt.Errorf("empty host")
+	}
+	if host, port, err := net.SplitHostPort(target); err == nil {
+		if host == "" || port == "" {
+			return "", "", fmt.Errorf("host and port are required")
+		}
+		portNumber, parseErr := strconv.Atoi(port)
+		if parseErr != nil || portNumber < 1 || portNumber > 65535 {
+			return "", "", fmt.Errorf("port must be between 1 and 65535")
+		}
+		return host, port, nil
+	}
+	if strings.HasPrefix(target, "[") && strings.HasSuffix(target, "]") {
+		host := strings.TrimSuffix(strings.TrimPrefix(target, "["), "]")
+		if host == "" {
+			return "", "", fmt.Errorf("empty IPv6 host")
+		}
+		return host, defaultPort, nil
+	}
+	if strings.Contains(target, ":") {
+		return "", "", fmt.Errorf("IPv6 addresses must be bracketed")
+	}
+	if strings.ContainsAny(target, " \t/\r\n") {
+		return "", "", fmt.Errorf("invalid host")
+	}
+	return target, defaultPort, nil
+}
+
+func probeCertificate(ctx context.Context, target, expected string) checkObservation {
+	thresholdDays := parseExpectedInt(expected, 30, 1, 3650)
+	host, port, err := splitHostPortDefault(target, "443")
+	if err != nil {
+		return failedCheck("Certificate check target %q is invalid: %v", target, err)
+	}
+	address := net.JoinHostPort(host, port)
+	dialer := &net.Dialer{Timeout: checkProbeTimeout}
+	rawConn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return failedCheck("TLS %s could not connect: %v", address, err)
+	}
+	conn := tls.Client(rawConn, &tls.Config{
+		// Expiry checks should also work for internal or self-signed endpoints;
+		// this check intentionally reports certificate lifetime, not trust-chain
+		// validation.
+		InsecureSkipVerify: true, //nolint:gosec
+		MinVersion:         tls.VersionTLS12,
+		ServerName:         host,
+	})
+	defer func() { _ = conn.Close() }()
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return failedCheck("TLS handshake with %s failed: %v", address, err)
+	}
+	state := conn.ConnectionState()
+	if len(state.PeerCertificates) == 0 {
+		return failedCheck("TLS %s did not present a certificate.", address)
+	}
+	cert := state.PeerCertificates[0]
+	label := strings.TrimSpace(cert.Subject.CommonName)
+	if label == "" && len(cert.DNSNames) > 0 {
+		label = cert.DNSNames[0]
+	}
+	if label == "" {
+		label = address
+	}
+	now := time.Now()
+	notBefore := cert.NotBefore.UTC().Format(time.RFC3339)
+	if now.Before(cert.NotBefore) {
+		return failedCheck("Certificate for %s (%s) is not valid until %s.", address, label, notBefore)
+	}
+	notAfter := cert.NotAfter.UTC().Format(time.RFC3339)
+	remaining := cert.NotAfter.Sub(now)
+	if remaining <= 0 {
+		return failedCheck("Certificate for %s (%s) expired on %s.", address, label, notAfter)
+	}
+	daysRemaining := int(remaining.Hours() / 24)
+	if remaining <= time.Duration(thresholdDays)*24*time.Hour {
+		return failedCheck(
+			"Certificate for %s (%s) expires on %s (in %d day(s); threshold %d day(s)).",
+			address, label, notAfter, daysRemaining, thresholdDays,
+		)
+	}
+	return healthyCheck(fmt.Sprintf(
+		"Certificate for %s (%s) is valid until %s (%d day(s) remaining; threshold %d day(s)).",
+		address, label, notAfter, daysRemaining, thresholdDays,
+	))
+}
+
+func probeBackupFile(ctx context.Context, target, expected string) checkObservation {
+	maxAgeHours := parseExpectedInt(expected, 24, 1, 8760)
+	maxAge := time.Duration(maxAgeHours) * time.Hour
+	info, err := os.Stat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return failedCheck("Backup path %q was not found.", target)
+		}
+		return failedCheck("Backup path %q could not be inspected: %v", target, err)
+	}
+	newest := info.ModTime()
+	if info.IsDir() {
+		newest, err = newestFileModTime(ctx, target)
+		if err != nil {
+			return failedCheck("Backup directory %q could not be inspected: %v", target, err)
+		}
+		if newest.IsZero() {
+			return failedCheck("Backup directory %q contains no files.", target)
+		}
+	}
+	age := time.Since(newest)
+	if age < 0 {
+		age = 0
+	}
+	if age > maxAge {
+		return failedCheck(
+			"Backup path %q was last modified %s ago, older than the %s threshold.",
+			target, formatCheckAge(age), formatCheckAge(maxAge),
+		)
+	}
+	return healthyCheck(fmt.Sprintf(
+		"Backup path %q was last modified %s ago (threshold %s).",
+		target, formatCheckAge(age), formatCheckAge(maxAge),
+	))
+}
+
+func newestFileModTime(ctx context.Context, root string) (time.Time, error) {
+	var newest time.Time
+	const maxEntries = 50000
+	entries := 0
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if path == root {
+				return walkErr
+			}
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		entries++
+		if entries > maxEntries {
+			return fs.SkipAll
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			return nil
+		}
+		if info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	return newest, nil
+}
+
+func formatCheckAge(duration time.Duration) string {
+	if duration < time.Minute {
+		return fmt.Sprintf("%ds", int(duration.Seconds()))
+	}
+	if duration < time.Hour {
+		return fmt.Sprintf("%dm", int(duration.Minutes()))
+	}
+	if duration < 24*time.Hour {
+		hours := int(duration.Hours())
+		minutes := int(duration.Minutes()) % 60
+		if minutes == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	}
+	days := int(duration.Hours()) / 24
+	hours := int(duration.Hours()) % 24
+	if hours == 0 {
+		return fmt.Sprintf("%dd", days)
+	}
+	return fmt.Sprintf("%dd %dh", days, hours)
 }
 
 func probeLocalPort(ctx context.Context, target string) checkObservation {

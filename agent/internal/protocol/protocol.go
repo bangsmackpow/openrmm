@@ -98,8 +98,10 @@ type SoftwareMessage struct {
 }
 
 // MonitoringCheck is a tenant-configured endpoint check pushed with the policy.
-// Kind is service, process, port, http, or tcp. Expected is running/stopped for
-// service checks and empty for other kinds.
+// Kind is service, process, port, http, tcp, certificate, backup_file,
+// scheduled_task, or defender. Expected carries the service state, certificate
+// threshold in days, backup max age in hours, or Defender signature max age in
+// days; it is empty for other kinds.
 type MonitoringCheck struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
