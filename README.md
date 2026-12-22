@@ -448,6 +448,7 @@ scripts/build-linux-agent-packages.sh  Build OpenRMM agent .deb/.rpm packages wi
 scripts/build-darwin-agent-pkg.sh      Build universal macOS agent .pkg with pkgbuild
 docs/architecture.md       Architecture decisions, software lifecycle design, event profile, roadmap
 docs/milestone-5-rollout.md Signing hooks, GoVNC/agent promotion sequence, compatibility matrix, and rollback runbook
+docs/macos-validation.md   Step-by-step unsigned local validation on a real Mac (GoVNC 2.0 + agent 0.18.0)
 ```
 
 ## Architecture at a glance
