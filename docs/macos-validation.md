@@ -181,7 +181,14 @@ sudo tccutil reset Accessibility com.builtnetwork.openrmm.remote
 
 ## 6. Collect diagnostics
 
-Run this after testing (save the output file and send it back):
+For a quick check while a failure is on screen:
+
+```bash
+sudo tail -n 80 "/Library/Application Support/OpenRMM/remote/logs/"rem_*.log
+sudo log show --last 5m --style compact --predicate 'process == "govnc-server" OR process == "govnc-helper" OR subsystem == "com.apple.TCC"'
+```
+
+Run the full collector after testing (save the output file and send it back):
 
 ```bash
 cd ~/dev/rmm

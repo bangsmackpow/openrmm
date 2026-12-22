@@ -30,8 +30,16 @@ remote_app="/Applications/OpenRMMRemote.app"
   echo "== Agent log (tail) =="
   tail -n 160 "$state_dir/agent.log" 2>&1 || true
   echo
+  echo "== Display =="
+  system_profiler SPDisplaysDataType 2>/dev/null | head -n 60 || true
+  echo
   echo "== Remote app bundle =="
-  ls -la "$remote_app/Contents/MacOS" 2>&1 || true
+  ls -la "$remote_app/Contents" "$remote_app/Contents/MacOS" 2>&1 || true
+  plutil -p "$remote_app/Contents/Info.plist" 2>&1 || true
+  ls -la "$remote_app/Contents/_CodeSignature" 2>&1 || true
+  if [ -f "$state_dir/remote/govnc-remote-darwin.zip" ]; then
+    shasum -a 256 "$state_dir/remote/govnc-remote-darwin.zip" 2>&1 || true
+  fi
   codesign -dv --verbose=4 "$remote_app" 2>&1 || true
   codesign --verify --deep --strict --verbose=2 "$remote_app" 2>&1 || true
   echo
@@ -48,8 +56,8 @@ remote_app="/Applications/OpenRMMRemote.app"
   ps ax -o pid,command 2>/dev/null | grep -E 'govnc-server|govnc-helper' | grep -v grep || echo "no govnc server/helper processes"
   lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | grep -E 'govnc' || echo "no govnc TCP listeners"
   echo
-  echo "== Recent unified log for govnc =="
-  log show --last 15m --style compact --predicate 'process == "govnc-server" OR process == "govnc-helper"' 2>/dev/null | tail -n 100 || true
+  echo "== Recent unified log for govnc/TCC =="
+  log show --last 15m --style compact --predicate 'process == "govnc-server" OR process == "govnc-helper" OR subsystem == "com.apple.TCC" OR eventMessage CONTAINS[c] "OpenRMMRemote"' 2>/dev/null | tail -n 150 || true
 } > "$out" 2>&1
 
 echo "Wrote $out"

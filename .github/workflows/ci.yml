@@ -95,7 +95,7 @@ jobs:
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build .deb and .rpm packages
-        run: scripts/build-linux-agent-packages.sh "${{ steps.version.outputs.version }}" amd64 arm64
+        run: bash scripts/build-linux-agent-packages.sh "${{ steps.version.outputs.version }}" amd64 arm64
       - uses: actions/upload-artifact@v4
         with:
           name: agent-packages-linux
@@ -104,7 +104,7 @@ jobs:
             dist/linux/*.rpm
 
   agent-packages-darwin:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -129,7 +129,7 @@ jobs:
           lipo -create dist/darwin/rmm-agent-darwin-amd64 dist/darwin/rmm-agent-darwin-arm64 -output dist/darwin/rmm-agent-darwin-universal
           chmod +x dist/darwin/rmm-agent-darwin-universal
       - name: Build universal .pkg
-        run: scripts/build-darwin-agent-pkg.sh "${{ steps.version.outputs.version }}"
+        run: bash scripts/build-darwin-agent-pkg.sh "${{ steps.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
           name: agent-packages-darwin
