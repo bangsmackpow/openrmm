@@ -1,65 +1,65 @@
 {
   "schema": 2,
-  "version": "2.0.0-dev.4",
+  "version": "2.0.0-dev.5",
   "platforms": {
     "windows-amd64": {
       "client": {
         "file": "GoVNC.exe",
-        "sha256": "41f1f7b3cd4c90f164dcdb5a64bbe7ddf25a1b9aac2224eeb37e61cd5d5413d1",
-        "size": 12577792
+        "sha256": "a28365a16bc8d053b36ea8d8cd1c2f073c659d4e447b1fe3c9562291a1f1b043",
+        "size": 12763648
       },
       "server": {
         "file": "GoVNCServer.exe",
-        "sha256": "f487c0556f3fb1ca3b8dc976ced99a654e076c25d044d0052945ea86f081cfa0",
-        "size": 6161408
+        "sha256": "71c0e554a568cdc3c945f56395bbe0eb6fdb2cb9e4d644a0a85cc583d33411a3",
+        "size": 6171648
       }
     },
     "linux-amd64": {
       "client": {
         "file": "govnc-linux-amd64",
-        "sha256": "f67e65180f8581c434cade1baebeb26936421819e0047cfb54b8ce498fcfb3cb",
-        "size": 13350640
+        "sha256": "2b040990026435d81a494d857ec5b79052c3db72bb6ba7d66988f86b80ce4773",
+        "size": 13436784
       },
       "server": {
         "file": "govnc-server-linux-amd64",
-        "sha256": "9f76c25395290f60e60b3ac29c51fd101ad59d9a577efa902fa1f1901e39ea84",
+        "sha256": "cd716210cc783c20eded989ee50ee792ef906a1995317875aa6c8f2285726e3c",
         "size": 6377634
       }
     },
     "linux-arm64": {
       "client": {
         "file": "govnc-linux-arm64",
-        "sha256": "6625edab10a0220b7a60573a4ea3d200df5f0c7ae14e4707b19d1e6985a47f04",
-        "size": 12404512
+        "sha256": "0b5ba949efd31ef44c8b685e6a6788b3b459ec2a53aaa4cbd72c99d0d3e72567",
+        "size": 12470144
       },
       "server": {
         "file": "govnc-server-linux-arm64",
-        "sha256": "c4e0c791253a9caa6f181314a2e8f3421ad39b426ecde6661a27111e05df0288",
+        "sha256": "7710febab8d144351f90d077bc6caf362353df2490001fda51a5c29df9c53297",
         "size": 5898402
       }
     },
     "darwin-amd64": {
       "client": {
         "file": "govnc-darwin-universal",
-        "sha256": "76ae276ac13211f3ce44078f7ca9388f2978479d9687d076356a1241c5573ac2",
-        "size": 24176162
+        "sha256": "1b9f870de2a031b0bf94cc511f51bea86001931ae86cb1853910a14768f5f09a",
+        "size": 24340738
       },
       "server": {
-        "file": "OpenRMMRemote-2.0.0-dev.4-universal.zip",
-        "sha256": "e80a86f094e6572cfa29a6bdfb6c524e0368b2ee05c2bc7664a7cc579e406d6f",
-        "size": 4973639
+        "file": "OpenRMMRemote-2.0.0-dev.5-universal.zip",
+        "sha256": "c1a59c2fa450281e4cfc1b4c86f209bd90782d2c70e209085e9c7e5fa086dc24",
+        "size": 4973645
       }
     },
     "darwin-arm64": {
       "client": {
         "file": "govnc-darwin-universal",
-        "sha256": "76ae276ac13211f3ce44078f7ca9388f2978479d9687d076356a1241c5573ac2",
-        "size": 24176162
+        "sha256": "1b9f870de2a031b0bf94cc511f51bea86001931ae86cb1853910a14768f5f09a",
+        "size": 24340738
       },
       "server": {
-        "file": "OpenRMMRemote-2.0.0-dev.4-universal.zip",
-        "sha256": "e80a86f094e6572cfa29a6bdfb6c524e0368b2ee05c2bc7664a7cc579e406d6f",
-        "size": 4973639
+        "file": "OpenRMMRemote-2.0.0-dev.5-universal.zip",
+        "sha256": "c1a59c2fa450281e4cfc1b4c86f209bd90782d2c70e209085e9c7e5fa086dc24",
+        "size": 4973645
       }
     }
   },
@@ -69,57 +69,57 @@
       "platform": "windows",
       "label": "Windows (x64)",
       "file": "GoVNC.exe",
-      "sha256": "41f1f7b3cd4c90f164dcdb5a64bbe7ddf25a1b9aac2224eeb37e61cd5d5413d1",
-      "size": 12577792
+      "sha256": "a28365a16bc8d053b36ea8d8cd1c2f073c659d4e447b1fe3c9562291a1f1b043",
+      "size": 12763648
     },
     {
       "key": "windows-amd64-msi",
       "platform": "windows",
       "label": "Windows (x64) MSI",
-      "file": "GoVNC-2.0.0-dev.4-x64.msi",
-      "sha256": "036c29541a63f31e75b01f0f26391432e4b357ff0ff1c092c90d9ef6665cd6aa",
-      "size": 4059136
+      "file": "GoVNC-2.0.0-dev.5-x64.msi",
+      "sha256": "fec9f6fe96a9c19d7a0a39993b00167fe17735708c35e4dde6c86ba45da0ffd9",
+      "size": 4124672
     },
     {
       "key": "linux-amd64-deb",
       "platform": "linux",
       "label": "Linux amd64 (Debian/Ubuntu .deb)",
-      "file": "govnc-2.0.0-dev.4-amd64.deb",
-      "sha256": "a8110255ebb66b81af263dc51b0bcbe1088fb6a3e39631116c690b85d696a7c1",
-      "size": 8154852
+      "file": "govnc-2.0.0-dev.5-amd64.deb",
+      "sha256": "e86dce472783d556ffa579941d9315fd5de7f2926739fc0be0e0822f5136ff5d",
+      "size": 8188728
     },
     {
       "key": "linux-amd64-rpm",
       "platform": "linux",
       "label": "Linux amd64 (RHEL/Fedora .rpm)",
-      "file": "govnc-2.0.0-dev.4-amd64.rpm",
-      "sha256": "99ee780e52ff91a103b7c9d51c2a2541a09375451dcc3c9122674e27316378cc",
-      "size": 8366565
+      "file": "govnc-2.0.0-dev.5-amd64.rpm",
+      "sha256": "6934a71506318f56f68c1a93896f928f6f558e8bf754b443e52561bb8c010de7",
+      "size": 8398693
     },
     {
       "key": "linux-arm64-deb",
       "platform": "linux",
       "label": "Linux arm64 (Debian/Ubuntu .deb)",
-      "file": "govnc-2.0.0-dev.4-arm64.deb",
-      "sha256": "2f15aee6a5ece19d983205cf408eb6898b98fe40b061e93b7827d57f87cc364e",
-      "size": 7472660
+      "file": "govnc-2.0.0-dev.5-arm64.deb",
+      "sha256": "ce39ad8df76b3bb3e1de31dd75d3e6cafcbefa9b5019f8ba3bea2d27e29901ed",
+      "size": 7512828
     },
     {
       "key": "linux-arm64-rpm",
       "platform": "linux",
       "label": "Linux arm64 (RHEL/Fedora .rpm)",
-      "file": "govnc-2.0.0-dev.4-arm64.rpm",
-      "sha256": "94c8c6a96766f98ac15b727aca0ae87484356a757fdc7ddfa12a7738a492ef91",
-      "size": 7648822
+      "file": "govnc-2.0.0-dev.5-arm64.rpm",
+      "sha256": "c59e1c4fc73fd54ca136ddfc820bdaf86c9a2f2e0e2f07b97c8c8e4be51a5f68",
+      "size": 7686828
     },
     {
       "key": "macos-universal",
       "platform": "macos",
       "label": "macOS (Intel + Apple Silicon) app",
-      "file": "GoVNC-2.0.0-dev.4-universal.zip",
-      "sha256": "def07e4f498dc663c15841e048401a284f6666bba8d49d116ecd3cab80b510bd",
-      "size": 9817065
+      "file": "GoVNC-2.0.0-dev.5-universal.zip",
+      "sha256": "8aee38f66634834325a5729c32ac8e3c046805d27e8887751e4e4c731361bbca",
+      "size": 9885546
     }
   ],
-  "signature": "xjtfMcfiScwNgaZGOim/gJRLfrBjiTSUg6fcnJuTeBkcQxhR3NAapin9ExXYaYGP0TQSuWSZHN4lLbvhcTcmAQ=="
+  "signature": "62Cu1aRdMxCDWeE0FxXgysY638/Cobf3DDILRq9YnLZEmyKrteDagGAbaq2AfpFhOVUatx/jEXQ+euQkANbzCQ=="
 }
