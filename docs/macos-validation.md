@@ -1,6 +1,6 @@
 # macOS validation runbook (unsigned local test build)
 
-Purpose: validate agent 0.18.1 + GoVNC 2.0 on a real Mac **today** without waiting for code-signing certificates. Everything here uses an unsigned/ad-hoc local test build and a local OpenRMM dev Worker.
+Purpose: validate agent 0.18.2 + GoVNC 2.0 on a real Mac **today** without waiting for code-signing certificates. Everything here uses an unsigned/ad-hoc local test build and a local OpenRMM dev Worker.
 
 > This is not a production release. Ad-hoc signed bundles may require Screen Recording/Accessibility re-grants later when Developer ID signing is introduced. Do not commit local release artifacts or staged local GoVNC assets.
 
@@ -87,7 +87,7 @@ pnpm verify:release
 git checkout main -- apps/web/public/govnc scripts/govnc-release.json apps/web/src/lib/govnc.ts
 ```
 
-`verify:release` should report agent 0.18.1 and GoVNC 2.0.0-dev verified. Native package verification is skipped unless packages are staged.
+`verify:release` should report agent 0.18.2 and GoVNC 2.0.0-dev verified. Native package verification is skipped unless packages are staged.
 
 ## 3. Start the local OpenRMM Worker and create an enrollment token
 
@@ -98,7 +98,7 @@ pnpm dev
 
 Open `http://localhost:3000` in Safari/Chrome on the Mac. Complete first-admin/workspace setup if this is a fresh local database, then go to **Devices -> Enroll device** and create a one-time token.
 
-## 4. Install and validate agent 0.18.1
+## 4. Install and validate agent 0.18.2
 
 ### Option A: one-line installer (recommended first)
 
@@ -122,7 +122,7 @@ ls -la "/Library/Application Support/OpenRMM"
 Expected:
 
 - Device appears Online in the console within a few seconds.
-- Agent version `0.18.1`, OS `darwin`, architecture `arm64` or `amd64`.
+- Agent version `0.18.2`, OS `darwin`, architecture `arm64` or `amd64`.
 - Capabilities include `serviceManager: launchd`, `bashVersion`, `remoteDesktop`, `readOnlyPatchMonitoring`, `terminal`.
 - CPU/memory/disk metrics and history populate.
 - Patches page shows read-only macOS update inventory (run **Scan now** if needed).
@@ -137,10 +137,10 @@ mkdir -p dist/darwin
 (cd agent && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o ../dist/darwin/rmm-agent-darwin-arm64 ./cmd/rmm-agent)
 lipo -create dist/darwin/rmm-agent-darwin-amd64 dist/darwin/rmm-agent-darwin-arm64 -output dist/darwin/rmm-agent-darwin-universal
 chmod +x dist/darwin/rmm-agent-darwin-universal
-scripts/build-darwin-agent-pkg.sh 0.18.1
+scripts/build-darwin-agent-pkg.sh 0.18.2
 
 # Stop/uninstall the installer-based test first, or use a clean state dir below.
-sudo installer -pkg dist/darwin/OpenRMMAgent-0.18.1-universal.pkg -target /
+sudo installer -pkg dist/darwin/OpenRMMAgent-0.18.2-universal.pkg -target /
 sudo /usr/local/bin/rmm-agent enroll \
   --server http://localhost:3000 \
   --token 'rmm_enr_...' \
