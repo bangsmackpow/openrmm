@@ -103,16 +103,26 @@ Older manifests without `viewers` still fall back to the per-platform client bin
 
 The portal fallback version in `apps/web/src/lib/govnc.ts` must match `scripts/govnc-release.json`. `stage-govnc.mjs` fails if the pin is bumped without updating `GOVNC_VERSION`.
 
+## Unsigned validation builds (signing deferred)
+
+Until certificates are purchased, produce full-platform unsigned candidate artifacts through the canonical GoVNC Release workflow's `workflow_dispatch` trigger:
+
+1. Run `Release` in `bangsmackpow/govnc` on `main` with `version` set to the candidate version (for example `2.0.0-dev`). With no signing secrets configured, the workflow builds Windows, Linux amd64/arm64, and macOS universal artifacts unsigned. Manual runs do not publish a GitHub Release; they upload a flat `govnc-release-<version>` artifact containing `govnc-release-manifest.json`, `SHA256SUMS`, and every platform artifact.
+2. Download and extract that artifact into `.local/govnc-release/<version>/` (the manifest, checksums, and artifacts must sit directly in that directory).
+3. For a local staging trial without changing the commit, run `GOVNC_RELEASE_DIR=.local/govnc-release/<version> GOVNC_RELEASE_VERSION=<version> pnpm stage:govnc`. Restore `apps/web/public/govnc` afterwards.
+4. For production promotion, continue with the promotion sequence below (bump the pin and `GOVNC_VERSION`, stage, verify, commit, deploy). Keep `2.0.0-dev` as an epoch-style unsigned candidate version until signed `v2.0.0` replaces it.
+
+Local Mac-only builds remain available with `govnc/scripts/build-local-macos-release.sh [version]` (see `docs/macos-validation.md`) for host validation without CI. `SHA256SUMS` uses the same flat artifact basenames as the downloaded bundle and GitHub Release assets.
+
 ## Promotion sequence
 
-1. Validate the GoVNC release locally/CI and download its release directory.
+1. Validate the GoVNC candidate locally/CI and download its release directory (a tagged GitHub Release, or a `workflow_dispatch` unsigned bundle as above).
 2. Place the release files in `.local/govnc-release/<version>/` (or set `GOVNC_RELEASE_DIR`).
-3. Bump `scripts/govnc-release.json` (`version` and `tag`).
-4. Update `GOVNC_VERSION` in `apps/web/src/lib/govnc.ts` to the same version.
-5. Run `pnpm stage:govnc` (with `RMM_ARTIFACT_VERIFY_COMMAND` when signatures are available). This stages platform binaries/app bundles, viewer packages, legacy and v2 manifests.
-6. Run `pnpm stage:agent` (with `RMM_ARTIFACT_SIGN_COMMAND` when signing). This builds/signs agent 0.18.0 binaries and writes legacy/v2 manifests.
-7. Place built native packages under `.local/agent-packages/<version>/` and run `pnpm stage:agent-packages` (with `RMM_ARTIFACT_SIGN_COMMAND` when signing).
-8. Run `pnpm verify:release`. It verifies legacy/v2 manifest signatures with the embedded Ed25519 key, version pins, package index signatures, and every referenced artifact's size and SHA-256.
+3. Bump `scripts/govnc-release.json` (`version` and `tag`) and update `GOVNC_VERSION` in `apps/web/src/lib/govnc.ts` to the same version.
+4. Run `pnpm stage:govnc` (with `RMM_ARTIFACT_VERIFY_COMMAND` when signatures are available). This stages platform binaries/app bundles, viewer packages, legacy and v2 manifests.
+5. Run `pnpm stage:agent` (with `RMM_ARTIFACT_SIGN_COMMAND` when signing). This builds/signs agent 0.18.0 binaries and writes legacy/v2 manifests.
+6. Place built native packages under `.local/agent-packages/<version>/` and run `pnpm stage:agent-packages` (with `RMM_ARTIFACT_SIGN_COMMAND` when signing).
+7. Run `pnpm verify:release`. It verifies legacy/v2 manifest signatures with the embedded Ed25519 key, version pins, package index signatures, and every referenced artifact's size and SHA-256.
 8. Commit any intended GoVNC staged asset/version changes in `apps/web/public/govnc` and the pin/portal changes.
 9. Deploy the Worker with `pnpm deploy` (`stage:agent` and `verify:release` run automatically). Verify the deployed endpoints:
    - `/govnc/manifest.json`
@@ -141,6 +151,7 @@ The portal fallback version in `apps/web/src/lib/govnc.ts` must match `scripts/g
 
 ## Validation log
 
+- **Unsigned GoVNC 2.0 dry-run bundle (2026-12-22):** GoVNC Release workflow run `51106031207` (`workflow_dispatch`, `version=2.0.0-dev`, commit `fce2be0`) built unsigned Windows EXE/MSI, Linux amd64/arm64 binaries + `.deb`/`.rpm`, and macOS universal viewer/server/helper apps + zips/pkgs, and uploaded the flat `govnc-release-2.0.0-dev` artifact (23 files). All `SHA256SUMS` entries matched. `pnpm stage:govnc` staged all five platforms and 7 viewer downloads, and a temporary pin plus `pnpm verify:release` verified both signed manifests and 17 GoVNC artifacts. The bundle is retained in `.local/govnc-release/2.0.0-dev-ci` (ignored) for promotion after macOS validation and approval; production remains on GoVNC 1.3.8. The workflow’s macOS job moved from `macos-15` (scheduled ARM64 runner queue timed out after 15 minutes) to `macos-15-intel`, which cross-builds the universal binaries successfully.
 - **Windows local E2E (2026-12-22):** full `pnpm e2e` passed against the local dev Worker with agent 0.18.0 and a locally built GoVNC `2.0.0-dev` server. The remote-session step launched the Go server through the agent, connected through the `RemoteSession` DO relay, and passed ZRLE frame decode, cursor pseudo-encoding, UTF-8 clipboard both ways, and endpoint pointer injection. Found and fixed two issues: the GoVNC Windows backend now opts into per-monitor DPI awareness before screen metrics/capture/SendInput (previously scaled displays caused mismatched capture/input coordinates), and an E2E assertion was updated to the current “Installable on this device” copy.
 - **Linux live host connectivity (2026-12-22):** Ubuntu 24.04.5 LTS (`sr1.builtnetworks.com`, amd64) enrolled with agent 0.18.0, reported `systemd` + `bash` + `remoteDesktop` + `readOnlyPatchMonitoring`, uploaded CPU/memory/disk telemetry and a successful read-only apt patch inventory (58 updates, 1 security). Remote-session attempts correctly failed with `govnc manifest-v2 has no server for linux-amd64` because production still serves the pinned 1.3.8 Windows-only manifest; this should clear once unsigned GoVNC 2.0 platform artifacts are staged.
 

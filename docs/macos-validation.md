@@ -68,6 +68,10 @@ codesign --verify --deep --strict --verbose=2 build/local-macos/OpenRMMRemote.ap
 
 ## 2. Stage local Worker assets
 
+Temporarily point the release pin and portal fallback version at the local candidate: set `version` in
+`scripts/govnc-release.json` to `2.0.0-dev` and `GOVNC_VERSION` in `apps/web/src/lib/govnc.ts` to `2.0.0-dev`.
+Do not commit these edits (`verify:release` checks the staged manifests against the pin).
+
 ```bash
 cd ~/dev/rmm
 GOVNC_RELEASE_DIR="$PWD/../govnc/build/local-macos-release/2.0.0-dev" \
@@ -77,7 +81,11 @@ pnpm stage:agent
 pnpm verify:release
 ```
 
-`stage:govnc` rewrites tracked files in `apps/web/public/govnc/`. Do not commit them; restore later with `git checkout main -- apps/web/public/govnc`.
+`stage:govnc` rewrites tracked files in `apps/web/public/govnc/`. Also do not commit those; restore all local staging edits later with:
+
+```bash
+git checkout main -- apps/web/public/govnc scripts/govnc-release.json apps/web/src/lib/govnc.ts
+```
 
 `verify:release` should report agent 0.18.0 and GoVNC 2.0.0-dev verified. Native package verification is skipped unless packages are staged.
 
@@ -187,9 +195,9 @@ The default output path is `artifacts/macos-validation-<timestamp>.txt`; the exp
 - This local build is ad-hoc signed, not Developer ID signed/notarized. Production signing is deferred.
 - macOS captures the main display with the cursor embedded in frames; Linux X11 uses RFB cursor pseudo-encoding via XFIXES.
 - Non-US keyboard layouts still need real-host validation.
-- Local GoVNC staging overwrites `apps/web/public/govnc`; restore before committing:
+- Local GoVNC staging overwrites `apps/web/public/govnc`, and validation temporarily edits the release pin/portal version; restore before committing:
   ```bash
-  git checkout main -- apps/web/public/govnc
+  git checkout main -- apps/web/public/govnc scripts/govnc-release.json apps/web/src/lib/govnc.ts
   ```
 - Uninstall the test agent when done:
   ```bash

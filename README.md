@@ -282,17 +282,25 @@ go build ./cmd/govnc ./cmd/govnc-server
 Then from this repository, import a pinned release directory. GoVNC 2.0 tagged releases are produced by
 `.github/workflows/release.yml` in the canonical repo (Windows EXE/MSI, Linux amd64/arm64 `.deb`/`.rpm` and
 binaries, macOS universal `GoVNC.app` and `OpenRMMRemote.app` server/helper zips/pkgs, `govnc-release-manifest.json`
-and `SHA256SUMS`); the current production pin is still legacy 1.3.8:
+and `SHA256SUMS`); the current production pin is still legacy 1.3.8. For unsigned validation without certificates,
+run that workflow manually (`workflow_dispatch`) with a `version` input (default `2.0.0-dev`): it uploads a flat
+`govnc-release-<version>` artifact containing the manifest, checksums, and all platform artifacts without
+publishing a GitHub Release. Extract it into `.local/govnc-release/<version>/`, then stage:
 
 ```powershell
+# local trial without changing the committed production pin:
+$env:GOVNC_RELEASE_DIR = ".local/govnc-release/2.0.0-dev"
+$env:GOVNC_RELEASE_VERSION = "2.0.0-dev"
+pnpm stage:govnc
+# production promotion: bump scripts/govnc-release.json + GOVNC_VERSION first, then run without env overrides
 pnpm stage:govnc     # stages binaries + legacy manifest.json + signed manifest-v2.json into apps/web/public/govnc
 ```
 
 The staged executables/manifests are committed under `apps/web/public/govnc` because Cloudflare's Linux build
 image cannot run Windows `csc.exe`; `scripts/stage-agent.mjs` builds the Go agent separately. `stage-govnc.mjs`
-currently stages `client`/`server` plus optional `package`/`rpm`/`viewerApp` metadata; the macOS `serverApp`
-(`OpenRMMRemote.app` zip) and `serverPackage` recorded in the GoVNC release manifest are reserved for the
-Milestone 2/4 agent launch work and are not consumed by Windows agents yet.
+stages `client`/`server` plus optional `package`/`rpm`/`viewerApp` metadata; for macOS the `serverApp`
+(`OpenRMMRemote.app` zip) becomes the signed manifest's `server` artifact so Unix agents can extract and launch the
+complete helper bundle.
 
 ## Endpoint file transfer
 
