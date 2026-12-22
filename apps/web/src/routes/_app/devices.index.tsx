@@ -31,6 +31,11 @@ import {
   type DeviceSortDir,
   type DeviceSortKey,
 } from "#/lib/device-fleet";
+import {
+  buildUnixInstallCommand,
+  buildWindowsInstallCommand,
+  type EnrollmentInstallPlatform,
+} from "#/lib/enrollment-commands";
 import { friendlyError, formatDateTime, formatRelativeTime } from "#/lib/format";
 import type { DeviceGroupView } from "#/lib/groups";
 import { useGatewayEvents } from "#/lib/use-gateway-events";
@@ -164,6 +169,7 @@ function DevicesPage() {
   const [tokenMode, setTokenMode] = useState<"single" | "multiple">("single");
   const [maxDevices, setMaxDevices] = useState("");
   const [token, setToken] = useState<{ id: string; token: string; expiresAt: string; maxUses: number } | null>(null);
+  const [installPlatform, setInstallPlatform] = useState<EnrollmentInstallPlatform>("windows");
   const [revokingTokenId, setRevokingTokenId] = useState<string | null>(null);
   const [enrolling, setEnrolling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -302,9 +308,9 @@ function DevicesPage() {
     }
   }
 
-  const installCommand = token
-    ? `powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm '${origin}/install.ps1'))) -Server '${origin}' -Token '${token.token}'"`
-    : "";
+  const windowsInstallCommand = token ? buildWindowsInstallCommand(origin, token.token) : "";
+  const unixInstallCommand = token ? buildUnixInstallCommand(origin, token.token) : "";
+  const installCommand = installPlatform === "windows" ? windowsInstallCommand : unixInstallCommand;
 
   function applyFleetQuery(patch: Partial<DeviceFleetQuery>) {
     const next = { ...query, q: searchText, ...patch };
@@ -399,13 +405,13 @@ function DevicesPage() {
               <KeyRound className="h-4 w-4" />
             </span>
             <div>
-              <h2 className="text-sm font-semibold text-mist-100">Enroll a Windows endpoint</h2>
+              <h2 className="text-sm font-semibold text-mist-100">Enroll an endpoint</h2>
               <p className="mt-0.5 text-xs leading-relaxed text-mist-500">
-                Generate a token, then run the install command in an elevated PowerShell on the endpoint. Single-use
-                tokens enroll one device; reusable tokens work on multiple endpoints until they expire, reach their
-                limit, or are revoked — treat them like a password. It installs the OpenRMMAgent Windows service,
-                enrolls the device, and starts automatically at boot. The token is shown only now and expires after 24
-                hours.
+                Generate a token, then run the install command in an elevated PowerShell on Windows or a sudo terminal
+                on Linux/macOS. Single-use tokens enroll one device; reusable tokens work on multiple endpoints until
+                they expire, reach their limit, or are revoked - treat them like a password. It installs the platform
+                agent service (Windows service, systemd unit, or macOS LaunchDaemon), enrolls the device, and starts
+                automatically at boot. The token is shown only now and expires after 24 hours.
               </p>
             </div>
           </div>
@@ -484,8 +490,8 @@ function DevicesPage() {
                   <Terminal className="h-5 w-5 text-mist-500" />
                   <p className="mt-2 text-sm font-medium text-mist-300">Your install command appears here</p>
                   <p className="mt-1 max-w-sm text-xs leading-relaxed text-mist-500">
-                    The endpoint needs outbound HTTPS access to {origin}. You&apos;ll run the generated command in an
-                    elevated PowerShell window on the endpoint.
+                    The endpoint needs outbound HTTPS access to {origin}. Run the generated command in an elevated
+                    PowerShell window on Windows or a sudo terminal on Linux/macOS.
                   </p>
                 </div>
               ) : (
@@ -510,10 +516,31 @@ function DevicesPage() {
                   </div>
 
                   <div className="rounded-xl border border-line bg-sunken p-3.5">
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
-                        1 · Open PowerShell as Administrator on the endpoint and run
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex rounded-lg border border-line bg-ink-900/60 p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setInstallPlatform("windows")}
+                          className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                            installPlatform === "windows"
+                              ? "bg-surface-hover text-mist-100"
+                              : "text-mist-500 hover:text-mist-300"
+                          }`}
+                        >
+                          Windows
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInstallPlatform("unix")}
+                          className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                            installPlatform === "unix"
+                              ? "bg-surface-hover text-mist-100"
+                              : "text-mist-500 hover:text-mist-300"
+                          }`}
+                        >
+                          Linux / macOS
+                        </button>
+                      </div>
                       <button
                         type="button"
                         className="btn btn-sm"
@@ -522,6 +549,13 @@ function DevicesPage() {
                         {copied === "install" ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
                         {copied === "install" ? "Copied" : "Copy"}
                       </button>
+                    </div>
+                    <div className="mt-2.5">
+                      <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-mist-500">
+                        {installPlatform === "windows"
+                          ? "1 · Open PowerShell as Administrator on the endpoint and run"
+                          : "1 · Run in a terminal with sudo on the Linux or macOS endpoint"}
+                      </span>
                     </div>
                     <pre className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-[12px] leading-relaxed text-mist-300">
                       {installCommand}
@@ -534,16 +568,34 @@ function DevicesPage() {
                         2 · What happens next
                       </span>
                     </div>
-                    <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-mist-300">
-                      <li>PowerShell downloads and SHA-256-verifies <span className="break-all font-mono text-mist-300">{origin}/download/rmm-agent.exe</span> over HTTPS.</li>
-                      <li>It installs the <span className="font-mono text-mist-300">OpenRMMAgent</span> service under LocalSystem with automatic startup.</li>
-                      <li>The service enrolls this endpoint with the token, then deletes the bootstrap file. For a reusable token, run the same command on each endpoint until it reaches its limit, expires, or is revoked.</li>
-                      <li>You can close PowerShell. The device appears <strong className="font-semibold text-mist-200">Online</strong> in Devices, and reconnects automatically after reboots.</li>
-                    </ol>
-                    <p className="mt-2.5 text-[11px] leading-relaxed text-mist-500">
-                      Requires administrator rights and outbound HTTPS (443) to {origin}. The build is checksum-verified
-                      but not Authenticode-signed yet.
-                    </p>
+                    {installPlatform === "windows" ? (
+                      <>
+                        <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-mist-300">
+                          <li>PowerShell downloads and SHA-256-verifies <span className="break-all font-mono text-mist-300">{origin}/download/rmm-agent.exe</span> over HTTPS.</li>
+                          <li>It installs the <span className="font-mono text-mist-300">OpenRMMAgent</span> service under LocalSystem with automatic startup.</li>
+                          <li>The service enrolls this endpoint with the token, then deletes the bootstrap file. For a reusable token, run the same command on each endpoint until it reaches its limit, expires, or is revoked.</li>
+                          <li>You can close PowerShell. The device appears <strong className="font-semibold text-mist-200">Online</strong> in Devices, and reconnects automatically after reboots.</li>
+                        </ol>
+                        <p className="mt-2.5 text-[11px] leading-relaxed text-mist-500">
+                          Requires administrator rights and outbound HTTPS (443) to {origin}. The build is
+                          checksum-verified but not Authenticode-signed yet.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <ol className="mt-2 list-decimal space-y-1.5 pl-4 text-[12px] leading-relaxed text-mist-300">
+                          <li>The installer downloads and SHA-256-verifies <span className="break-all font-mono text-mist-300">{origin}/download/rmm-agent-&lt;os&gt;-&lt;arch&gt;</span> (<span className="font-mono text-mist-300">linux</span>/<span className="font-mono text-mist-300">darwin</span>, <span className="font-mono text-mist-300">amd64</span>/<span className="font-mono text-mist-300">arm64</span>) over HTTPS.</li>
+                          <li>It enrolls this endpoint and installs the <span className="font-mono text-mist-300">openrmm-agent.service</span> systemd unit on Linux or <span className="font-mono text-mist-300">com.builtnetwork.openrmm.agent</span> LaunchDaemon on macOS with automatic startup.</li>
+                          <li>For a reusable token, run the same command on each endpoint until it reaches its limit, expires, or is revoked.</li>
+                          <li>The device appears <strong className="font-semibold text-mist-200">Online</strong> in Devices, and reconnects automatically after reboots.</li>
+                        </ol>
+                        <p className="mt-2.5 text-[11px] leading-relaxed text-mist-500">
+                          Requires root/sudo and outbound HTTPS (443) to {origin}. Supports Ubuntu/Debian and
+                          Rocky/Alma/RHEL 9+ (apt/dnf) plus current macOS releases. The build is checksum-verified but
+                          unsigned; Linux .deb/.rpm and macOS .pkg packaging scripts are available in the repository.
+                        </p>
+                      </>
+                    )}
                   </div>
                 </>
               )}
@@ -602,7 +654,8 @@ function DevicesPage() {
             </div>
             <h2 className="mt-4 text-base font-semibold text-mist-100">No devices yet</h2>
             <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-mist-500">
-              Enroll your first Windows machine to start sending PowerShell commands and streaming output in real time.
+              Enroll your first Windows, Linux, or macOS endpoint to start managing devices, running commands, and
+              streaming output in real time.
             </p>
             {initial.canAdmin ? (
               <button type="button" onClick={() => setEnrollOpen(true)} className="btn btn-primary mt-5">
