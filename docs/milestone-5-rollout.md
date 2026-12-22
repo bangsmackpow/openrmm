@@ -139,6 +139,11 @@ The portal fallback version in `apps/web/src/lib/govnc.ts` must match `scripts/g
 | Rocky/Alma/RHEL 9+ | 0.18.0 | 2.x Linux X11 | `.rpm` (or standalone binary) | X11/Xorg only; `dnf` patch inventory is read-only |
 | macOS 14+ Intel + Apple Silicon | 0.18.0 | 2.x `OpenRMMRemote.app` | `GoVNC.app` zip (or standalone binary) | Console user + Screen Recording/Accessibility grants; unsigned bundles may need re-grant after signing |
 
+## Validation log
+
+- **Windows local E2E (2026-12-22):** full `pnpm e2e` passed against the local dev Worker with agent 0.18.0 and a locally built GoVNC `2.0.0-dev` server. The remote-session step launched the Go server through the agent, connected through the `RemoteSession` DO relay, and passed ZRLE frame decode, cursor pseudo-encoding, UTF-8 clipboard both ways, and endpoint pointer injection. Found and fixed two issues: the GoVNC Windows backend now opts into per-monitor DPI awareness before screen metrics/capture/SendInput (previously scaled displays caused mismatched capture/input coordinates), and an E2E assertion was updated to the current “Installable on this device” copy.
+- **Linux live host connectivity (2026-12-22):** Ubuntu 24.04.5 LTS (`sr1.builtnetworks.com`, amd64) enrolled with agent 0.18.0, reported `systemd` + `bash` + `remoteDesktop` + `readOnlyPatchMonitoring`, uploaded CPU/memory/disk telemetry and a successful read-only apt patch inventory (58 updates, 1 security). Remote-session attempts correctly failed with `govnc manifest-v2 has no server for linux-amd64` because production still serves the pinned 1.3.8 Windows-only manifest; this should clear once unsigned GoVNC 2.0 platform artifacts are staged.
+
 ## Known gaps to finish in Milestone 5
 
 - Configure real certificate secrets for the implemented Authenticode/macOS signing/notarization/Linux GPG workflow steps and invoke the agent staging sign hook in release automation.

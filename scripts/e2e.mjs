@@ -769,7 +769,7 @@ async function main() {
     });
     await page.locator('[data-page="software"][data-hydrated="true"]').waitFor({ timeout: 30_000 });
     await page.getByRole("heading", { name: new RegExp(`Software for\\s+${deviceName}`) }).waitFor({ timeout: 20_000 });
-    await page.getByRole("heading", { name: "Installable on this computer" }).waitFor({ timeout: 20_000 });
+    await page.getByRole("heading", { name: "Installable on this device" }).waitFor({ timeout: 20_000 });
     await page.screenshot({ path: path.join(ARTIFACTS, "e2e-device-software.png"), fullPage: true });
 
     await page.getByRole("button", { name: "All applications" }).click();
